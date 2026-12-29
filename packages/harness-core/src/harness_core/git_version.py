@@ -57,9 +57,7 @@ def _order(version: str) -> tuple[list[int], bool]:
 def how_to_get() -> str:
     if sys.platform == "darwin":
         return f"Run `{ON_MACOS}`, and make sure that your shell finds the new one."
-    return (
-        f"On Ubuntu or WSL run `{' && '.join(ON_UBUNTU)}`, elsewhere see {ELSEWHERE}."
-    )
+    return f"On Ubuntu or WSL run `{' && '.join(ON_UBUNTU)}`, elsewhere see {ELSEWHERE}."
 
 
 def older() -> str:

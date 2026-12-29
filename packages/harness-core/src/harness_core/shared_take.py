@@ -72,9 +72,7 @@ def _visit(config: paths.HarnessPaths) -> Row:
         raise
 
 
-def _only_one_clone(
-    config: paths.HarnessPaths, main: Path, who: str, asked: Row
-) -> None:
+def _only_one_clone(config: paths.HarnessPaths, main: Path, who: str, asked: Row) -> None:
     clone, clones = asked.get("clone"), asked.get("clones")
     if not isinstance(clone, str) or not isinstance(clones, list):
         raise No("the question can't be read")
@@ -125,9 +123,7 @@ def has(main: Path, who: str) -> _Has:
 def lies(config: paths.HarnessPaths) -> dict[str, dict[str, Row]]:
     found: dict[str, dict[str, Row]] = {}
     for main in shared.repositories(config).values():
-        raw = parity.read(
-            main, "for-each-ref", "--format=%(refname)", f"{shared.AREA}/"
-        )
+        raw = parity.read(main, "for-each-ref", "--format=%(refname)", f"{shared.AREA}/")
         for name in map(shared.named, os.fsdecode(raw).split("\n")):
             if name:
                 none = {HEADS: 0, OPEN: 0, BEFORE: 0, "since": 0.0}
@@ -162,11 +158,7 @@ def _take(
     new = {oid for name, oid in wants.items() if name not in last.now}
     there = {*own_changes.here(main, new)}
     done = there - outside(main, there, line)
-    lacks = {
-        name: oid
-        for name, oid in wants.items()
-        if name in moved or name not in last.now and oid not in done
-    }
+    lacks = {name: oid for name, oid in wants.items() if name in moved or name not in last.now and oid not in done}
     old = {last.now[name] for name in (*moved, *gone)}
     alone = outside(main, old, line)
     kept = {(name._replace(over=""), oid) for name, oid in last.before.items()}
@@ -187,17 +179,11 @@ def _take(
     return said | {"damaged": sorted(last.damaged)}
 
 
-def _tidy(
-    main: Path, who: str, wants: Mapping[Name, str], moved: Collection[Name]
-) -> None:
+def _tidy(main: Path, who: str, wants: Mapping[Name, str], moved: Collection[Name]) -> None:
     if not moved:
         return
     base = {name for name in moved if name.kind == HEADS}
-    left = {
-        name: oid
-        for name, oid in has(main, who).before.items()
-        if name._replace(over="") in base
-    }
+    left = {name: oid for name, oid in has(main, who).before.items() if name._replace(over="") in base}
     alone = outside(main, {*left.values()}, {wants[name] for name in base})
     shared_git.update(
         main,

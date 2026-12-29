@@ -31,8 +31,8 @@ _AGAIN: Final = "prepared-run.retry"
 _NO_LAUNCH: Final = "OrchestrationV2ThreadLaunchError"
 _BUSY: Final = "still running background agents or commands"
 
-type Ask = Literal["threadHandoff.start", "threadHandoff.cancel", "orchestration.dispatchCommand", "orchestration.launchThread", "server.refreshProviders"]  # fmt: skip
-type Order = Literal["thread.stop", "queue.resume", "queued-run.edit", "queued-run.cancel", "delegated_task.completion-delivery.dispose", "message.dispatch"]  # fmt: skip
+type Ask = Literal["threadHandoff.start", "threadHandoff.cancel", "orchestration.dispatchCommand", "orchestration.launchThread", "server.refreshProviders"]
+type Order = Literal["thread.stop", "queue.resume", "queued-run.edit", "queued-run.cancel", "delegated_task.completion-delivery.dispose", "message.dispatch"]
 type Give = Callable[[str, Mapping[str, object]], object]
 
 
@@ -55,9 +55,7 @@ class Lost(Exception):
 
 
 _COLOURS: Final = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-_HEAD: Final = re.compile(
-    r"(?:\[[\d:.]+\]\s*)?(?:ERRORS?|FATAL)\b\s*(?:\(#\d+\))?:?\s*"
-)
+_HEAD: Final = re.compile(r"(?:\[[\d:.]+\]\s*)?(?:ERRORS?|FATAL)\b\s*(?:\(#\d+\))?:?\s*")
 _PLACE: Final = re.compile(r"at (?:.*:\d+:\d+\)?$|file://)")
 _LONG: Final = re.compile(
     r"""(?<=[?&])[\w-]+=[^\s&]+
@@ -71,7 +69,7 @@ def reason(said: str) -> str:
     from harness_core import credential_text, threads
 
     text = _COLOURS.sub("", said)
-    lines = [one for line in text.splitlines() if (one := line.strip()) and not _PLACE.match(one)]  # fmt: skip
+    lines = [one for line in text.splitlines() if (one := line.strip()) and not _PLACE.match(one)]
     first = next((at for at, one in enumerate(lines) if _HEAD.match(one)), 0)
     said_ = [_HEAD.sub("", one, count=1) for one in lines[first:] + lines[:first]]
     if not (one := next(filter(None, said_), "")):
@@ -130,10 +128,7 @@ class _Line:
         top, _, self.rest = self.rest.partition(b"\r\n\r\n")
         lines = top.decode("latin-1").split("\r\n")
         proof = base64.b64encode(hashlib.sha1((key + _GUID).encode()).digest()).decode()
-        if " 101 " not in lines[0] or not any(
-            one.lower().startswith("sec-websocket-accept:") and one.endswith(proof)
-            for one in lines
-        ):
+        if " 101 " not in lines[0] or not any(one.lower().startswith("sec-websocket-accept:") and one.endswith(proof) for one in lines):
             raise Changed("T3 does not open the line")
 
     def _more(self) -> None:
@@ -158,13 +153,7 @@ class _Line:
 
     def send(self, data: bytes, kind: int = 1) -> None:
         size = len(data)
-        long = (
-            bytes([0x80 | size])
-            if size < 126
-            else b"\xfe" + struct.pack(">H", size)
-            if size < 1 << 16
-            else b"\xff" + struct.pack(">Q", size)
-        )
+        long = bytes([0x80 | size]) if size < 126 else b"\xfe" + struct.pack(">H", size) if size < 1 << 16 else b"\xff" + struct.pack(">Q", size)
         mask = os.urandom(4)
         body = bytes(one ^ mask[at % 4] for at, one in enumerate(data))
         self.socket.sendall(bytes([0x80 | kind]) + long + mask + body)
@@ -200,9 +189,7 @@ class _Session:
         number, until = str(self.count), time.monotonic() + seconds
         message = {"_tag": "Request", "id": number, "tag": what}
         try:
-            self.line.send(
-                json.dumps(message | {"payload": dict(about), "headers": []}).encode()
-            )
+            self.line.send(json.dumps(message | {"payload": dict(about), "headers": []}).encode())
         except OSError:
             raise Lost("the line broke") from None
         while True:
@@ -248,9 +235,7 @@ def _signed_in() -> Generator[_Session]:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(request, timeout=_ANSWER_S) as answer:
             ticket = json.loads(answer.read())["ticket"]
-        line = _Line(
-            host, port, f"/ws?wsTicket={quote(ticket, safe='')}&orchestrationProtocol=2"
-        )
+        line = _Line(host, port, f"/ws?wsTicket={quote(ticket, safe='')}&orchestrationProtocol=2")
         try:
             asked = _Session(line)
             _understood(asked)
@@ -297,11 +282,11 @@ def read_limits(instances: Iterable[str]) -> None:
     with _signed_in() as asked:
         for one in instances:
             with suppress(Changed, Lost):
-                asked.ask("server.refreshProviders", {"instanceId": one, "limitsOnly": True, "fresh": True}, _READS_S)  # fmt: skip
+                asked.ask("server.refreshProviders", {"instanceId": one, "limitsOnly": True, "fresh": True}, _READS_S)
 
 
 def order(thread: str, what: Order) -> None:
-    with _orders(what, {"stopDelegatedTasks": False} if what == "thread.stop" else {}) as give:  # fmt: skip
+    with _orders(what, {"stopDelegatedTasks": False} if what == "thread.stop" else {}) as give:
         give(thread, {})
 
 
@@ -319,7 +304,7 @@ def _orders(what: Order, more: Mapping[str, object]) -> Generator[Give]:
 def _known(asked: _Session, what: Order, more: Mapping[str, object]) -> Give:
 
     def give(whom: str, its: Mapping[str, object]) -> object:
-        about = {"type": what, "threadId": whom, "commandId": f"harness:{secrets.token_hex(12)}"}  # fmt: skip
+        about = {"type": what, "threadId": whom, "commandId": f"harness:{secrets.token_hex(12)}"}
         return asked.ask(_ORDER, {**about, **more, **its}, _ANSWER_S)
 
     try:
@@ -330,11 +315,11 @@ def _known(asked: _Session, what: Order, more: Mapping[str, object]) -> Give:
     raise Changed("T3 does not understand the request as it did")
 
 
-def drop(thread: str, run: str, parent: str, task: str, may: Callable[[Literal["go", "hush"]], bool]) -> None:  # fmt: skip
+def drop(thread: str, run: str, parent: str, task: str, may: Callable[[Literal["go", "hush"]], bool]) -> None:
     with _signed_in() as asked:
         cancel = _known(asked, "queued-run.cancel", {"runId": _NOBODY})
         its = {"parentThreadId": _NOBODY, "taskId": _NOBODY}
-        hush = _known(asked, "delegated_task.completion-delivery.dispose", its) if parent else None  # fmt: skip
+        hush = _known(asked, "delegated_task.completion-delivery.dispose", its) if parent else None
         if may("go"):
             cancel(thread, {"runId": run})
             if hush and may("hush"):
@@ -344,15 +329,13 @@ def drop(thread: str, run: str, parent: str, task: str, may: Callable[[Literal["
 _MESSAGE: Final[Mapping[str, object]] = {
     **{"createdBy": "agent", "creationSource": "mcp", "attachments": [], "text": "", "messageId": _NOBODY},
     "dispatchMode": {"type": "queue_after_active"},
-}  # fmt: skip
+}
 
 
-def says(
-    thread: str, what: str, text: str, model: Mapping[str, object], anew: str = ""
-) -> None:
+def says(thread: str, what: str, text: str, model: Mapping[str, object], anew: str = "") -> None:
     text, fresh = (f"{text}\n\n{anew}", {"freshContext": True}) if anew else (text, {})
     with _orders("message.dispatch", {**_MESSAGE, **fresh}) as give:
-        give(thread, {"commandId": what, "messageId": f"{what}:message", "text": text, "modelSelection": model})  # fmt: skip
+        give(thread, {"commandId": what, "messageId": f"{what}:message", "text": text, "modelSelection": model})
 
 
 class New(NamedTuple):
@@ -373,10 +356,10 @@ def launch(new: New) -> bool:
         **{"creationSource": "mcp", "modelSelection": new.model, "runtimeMode": "full-access", "interactionMode": "default"},
         "workspaceStrategy": {"type": "worktree", "baseRef": new.base, "startFromOrigin": new.fetch, "branch": new.branch} if new.base else {"type": "root"},
         "initialMessage": {"messageId": f"{new.order}:first", "text": new.text, "attachments": []},
-    }  # fmt: skip
+    }
     with _signed_in() as asked:
         try:
-            nobody = {"commandId": f"harness:{secrets.token_hex(12)}", "threadId": f"harness:{secrets.token_hex(12)}", "projectId": _NOBODY}  # fmt: skip
+            nobody = {"commandId": f"harness:{secrets.token_hex(12)}", "threadId": f"harness:{secrets.token_hex(12)}", "projectId": _NOBODY}
             asked.ask(_LAUNCH, about | nobody, _ANSWER_S)
         except Refused as no:
             if no.args[0] != _LAUNCH:
@@ -388,7 +371,7 @@ def launch(new: New) -> bool:
             raise Changed("T3 does not say which thread it has begun")
         page = cast(dict[str, Any], said)
         if page.get("resumed") and (run := _stuck(page["projection"])):
-            its = {"type": _AGAIN, "commandId": f"harness:{secrets.token_hex(12)}", "threadId": new.thread, "runId": run}  # fmt: skip
+            its = {"type": _AGAIN, "commandId": f"harness:{secrets.token_hex(12)}", "threadId": new.thread, "runId": run}
             asked.ask(_ORDER, its, _ANSWER_S)
     return not page.get("resumed")
 
@@ -396,7 +379,7 @@ def launch(new: New) -> bool:
 def _stuck(page: Mapping[str, Any]) -> str:
     runs: list[dict[str, Any]] = page["runs"]
     items: list[dict[str, Any]] = page["turnItems"]
-    if len(runs) != 1 or runs[0]["status"] != "interrupted" or runs[0].get("startedAt"):  # fmt: skip
+    if len(runs) != 1 or runs[0]["status"] != "interrupted" or runs[0].get("startedAt"):
         return ""
     if any(one["type"] == "run_interrupt_request" for one in items):
         return ""
@@ -416,7 +399,7 @@ def take_along(waiting: Collection[Queued], same: Callable[[Queued], bool]) -> N
             if not same(one):
                 continue
             with suppress(Refused):
-                give(one.thread, {"runId": one.run, "text": one.text, "modelSelection": one.model})  # fmt: skip
+                give(one.thread, {"runId": one.run, "text": one.text, "modelSelection": one.model})
 
 
 def environments() -> list[dict[str, Any]]:

@@ -21,9 +21,7 @@ RESERVE = 33_000
 WINDOW = 500_000
 
 
-def entry(
-    event: str, root: Path, conf: dict[str, int], projects: Path
-) -> settings.Registration:
+def entry(event: str, root: Path, conf: dict[str, int], projects: Path) -> settings.Registration:
     marker = f"{MARKER}-{event}"
     argv = [
         sys.executable,
@@ -51,9 +49,7 @@ def entry(
         spec["matcher"] = "^(" + "|".join(compact.TOOLS) + ")$"
     elif event == "SessionStart":
         spec["matcher"] = "compact"
-    return settings.Registration(
-        event, (MARKER, "from harness_core.compact import hook"), spec, "hooks"
-    )
+    return settings.Registration(event, (MARKER, "from harness_core.compact import hook"), spec, "hooks")
 
 
 def load(root: Path) -> dict[str, int]:
@@ -81,13 +77,8 @@ def windows(path: Path) -> list[tuple[str, int]]:
     if type(top := data.get("autoCompactWindow")) is int:
         found.append(("autoCompactWindow", top))
     models = data.get("modelSettings")
-    for model, conf in cast(
-        dict[str, Any], models if isinstance(models, dict) else {}
-    ).items():
-        if (
-            isinstance(conf, dict)
-            and type(w := cast(dict[str, Any], conf).get("autoCompactWindow")) is int
-        ):
+    for model, conf in cast(dict[str, Any], models if isinstance(models, dict) else {}).items():
+        if isinstance(conf, dict) and type(w := cast(dict[str, Any], conf).get("autoCompactWindow")) is int:
             found.append((f"modelSettings.{model}", w))
     env = os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "")
     if env.isdigit():
@@ -95,9 +86,7 @@ def windows(path: Path) -> list[tuple[str, int]]:
     return found
 
 
-def for_home(
-    config: paths.HarnessPaths, path: Path, action: str, dry: bool, conf: dict[str, int]
-) -> bool:
+def for_home(config: paths.HarnessPaths, path: Path, action: str, dry: bool, conf: dict[str, int]) -> bool:
     root = config.state / "compact"
     projects = Path(os.path.realpath(path.parent / "projects"))
     remove = action == "remove"
@@ -119,11 +108,7 @@ def for_home(
         return False
     if preview:
         for ev, change in changes.items():
-            label = (
-                ("would remove" if remove else "would register")
-                if change.before != change.after
-                else "unchanged"
-            )
+            label = ("would remove" if remove else "would register") if change.before != change.after else "unchanged"
             if label == "unchanged" and change.receipt and not change.planned_stage:
                 label = "would refresh ownership receipt only"
             print(ev, label)
@@ -132,9 +117,7 @@ def for_home(
                 print(settings.compact({spec.container: {ev: [spec.entry]}}))
         return True
     cleanup = None
-    if remove and any(
-        c.before != c.after or c.removal_applied for c in changes.values()
-    ):
+    if remove and any(c.before != c.after or c.removal_applied for c in changes.values()):
         with fs.SafeDir.open(root, root=config.state) as area:
             cleanup = (
                 os.fstat(area.fd),
@@ -144,12 +127,7 @@ def for_home(
     if action in ("add", "remove"):
         for ev in order:
             change = plan(ev)
-            if (
-                change.before != change.after
-                or change.planned_stage
-                or change.receipt
-                or change.forget
-            ):
+            if change.before != change.after or change.planned_stage or change.receipt or change.forget:
                 config.ensure_state_dir(change.state)
                 change.save()
     if remove:
@@ -176,19 +154,13 @@ def _said(root: Path, path: Path, action: str, conf: dict[str, int]) -> bool:
     configured = windows(path)
     for name, window in configured:
         if window - RESERVE <= conf["soft"]:
-            print(
-                f"Warning: {name} = {window:,} compacts near {window - RESERVE:,}, at or below the advice point."
-            )
+            print(f"Warning: {name} = {window:,} compacts near {window - RESERVE:,}, at or below the advice point.")
         elif action == "status":
             print(f"{name} = {window:,}")
     if not configured:
-        print(
-            "No auto-compact window configured here; the effective threshold is unknown."
-        )
+        print("No auto-compact window configured here; the effective threshold is unknown.")
     if (root / "disabled").exists():
-        print(
-            "Compaction hooks are disabled by the compact/disabled file. No advice or checkpoints will run."
-        )
+        print("Compaction hooks are disabled by the compact/disabled file. No advice or checkpoints will run.")
         return action != "status"
     return True
 
@@ -228,9 +200,7 @@ def run(argv: Sequence[str]) -> int:
         if not os.path.lexists(path.parent):
             print("No agent home.")
             return 3
-        good = for_home(
-            config, path, opts.action, getattr(opts, "dry_run", False), conf
-        )
+        good = for_home(config, path, opts.action, getattr(opts, "dry_run", False), conf)
         if good and opts.action == "add" and not opts.dry_run:
             config.ensure_state_dir(root)
             files.update_state(root / "config.json", lambda _: {"v": 1, **conf})

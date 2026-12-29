@@ -108,9 +108,7 @@ def git(
             if missing and proc.returncode == 1:
                 return b""
     except subprocess.TimeoutExpired:
-        raise LeakError(
-            "leak_git_failed", rule="G.2", detail={"reason": "timeout"}
-        ) from None
+        raise LeakError("leak_git_failed", rule="G.2", detail={"reason": "timeout"}) from None
     except OSError, ValueError:
         pass
     raise LeakError("leak_git_failed", rule="G.2") from None
@@ -199,15 +197,8 @@ class Repository:
         return git(self.root, *args, data=data, missing=missing)
 
     def identity(self) -> tuple[str, str] | None:
-        pairs = self.run(
-            "config", "-z", "--get-regexp", r"^user\.(name|email)$", missing=True
-        )
-        values = {
-            k: os.fsdecode(v)
-            for row in pairs.split(b"\0")
-            if row
-            for k, _, v in [row.partition(b"\n")]
-        }
+        pairs = self.run("config", "-z", "--get-regexp", r"^user\.(name|email)$", missing=True)
+        values = {k: os.fsdecode(v) for row in pairs.split(b"\0") if row for k, _, v in [row.partition(b"\n")]}
         if values.get(b"user.name") and values.get(b"user.email"):
             return values[b"user.name"], values[b"user.email"]
         return None
@@ -234,16 +225,8 @@ class Repository:
 
     def tree_paths(self) -> list[str]:
         tracked = self.run("ls-files", "--stage", "-z")
-        paths = {
-            os.fsdecode(row.partition(b"\t")[2])
-            for row in tracked.split(b"\0")
-            if row and not row.startswith(b"160000 ")
-        }
-        paths.update(
-            os.fsdecode(p)
-            for p in self.run("ls-files", "-o", "--exclude-standard", "-z").split(b"\0")
-            if p and not p.endswith(b"/")
-        )
+        paths = {os.fsdecode(row.partition(b"\t")[2]) for row in tracked.split(b"\0") if row and not row.startswith(b"160000 ")}
+        paths.update(os.fsdecode(p) for p in self.run("ls-files", "-o", "--exclude-standard", "-z").split(b"\0") if p and not p.endswith(b"/"))
         present: set[str] = set()
         for name in paths:
             current = self.root
@@ -282,9 +265,7 @@ class Repository:
     def staged(self) -> Selection:
         merge = self.gitdir / "MERGE_HEAD"
         if merge.is_file():
-            parents = [
-                oid(value) for value in merge.read_text(encoding="ascii").splitlines()
-            ]
+            parents = [oid(value) for value in merge.read_text(encoding="ascii").splitlines()]
             tree = oid(self.run("write-tree").decode().strip())
             raw = self.run("diff", "-c", "-r", *_RAW, tree, "HEAD", *parents, "--")
         else:
@@ -301,9 +282,7 @@ class Repository:
         *,
         address: str = "",
     ) -> Selection:
-        selection = Selection(
-            refs=refs, range_hint=positive[0] if len(positive) == 1 else ""
-        )
+        selection = Selection(refs=refs, range_hint=positive[0] if len(positive) == 1 else "")
         if not positive:
             return selection
         queries = [*positive, *(s + "^{}" for s in positive), *negative]
@@ -317,9 +296,7 @@ class Repository:
             .splitlines()
         )
         n = len(positive)
-        if len(objects) != len(queries) or any(
-            row.endswith(" missing") for row in objects[: 2 * n]
-        ):
+        if len(objects) != len(queries) or any(row.endswith(" missing") for row in objects[: 2 * n]):
             raise LeakError("leak_missing_history", rule="G.2")
         roots: list[str] = []
         for row in objects[n : 2 * n]:
@@ -353,17 +330,11 @@ class Repository:
                 .decode()
                 .splitlines()
             )
-            selection.tags = [
-                oid(row.split()[0]) for row in kinds if row.endswith(" tag")
-            ]
+            selection.tags = [oid(row.split()[0]) for row in kinds if row.endswith(" tag")]
         if not roots:
             return selection
         past = objects[2 * n :]
-        exclude = [
-            "^" + oid(row.split()[0])
-            for row in past
-            if row.endswith((" commit", " tag"))
-        ]
+        exclude = ["^" + oid(row.split()[0]) for row in past if row.endswith((" commit", " tag"))]
         if selection.range_hint and len(exclude) == 1:
             selection.range_hint = exclude[0][1:] + ".." + selection.range_hint
         above = None
@@ -380,16 +351,12 @@ class Repository:
         selection.parse(self._changes(selection.commits))
         return selection
 
-    def _parents(
-        self, asked: Sequence[str], env: dict[str, str] | None = None
-    ) -> dict[str, list[str]]:
+    def _parents(self, asked: Sequence[str], env: dict[str, str] | None = None) -> dict[str, list[str]]:
         how = ("rev-list", "--topo-order", "--parents", "--stdin")
         rows = git(self.root, *how, data=lines(asked), env=env).decode().splitlines()
         return {commit: parents for commit, *parents in map(str.split, rows)}
 
-    def _beyond(
-        self, address: str, asked: list[str]
-    ) -> tuple[dict[str, list[str]] | None, str]:
+    def _beyond(self, address: str, asked: list[str]) -> tuple[dict[str, list[str]] | None, str]:
         ask = ("fetch", "--dry-run", "--porcelain", "--no-auto-maintenance", "--")
         refs = [f"refs/{kind}/*:refs/there/{kind}/*" for kind in ("heads", "tags")]
         words = ("-c", "credential.interactive=false", *ask, address, *refs)
@@ -416,14 +383,8 @@ class Repository:
         how = ("diff-tree", "--stdin", "--always", "--root", "-r", "-c", *_RAW)
         return self.run(*how, data=lines(asked)) if asked else b""
 
-    def _kept(
-        self, tips: list[str], above: Mapping[str, list[str]]
-    ) -> list[tuple[str, str, str, str]]:
-        pairs = [
-            (merge, sides)
-            for merge, parents in above.items()
-            for sides in combinations(dict.fromkeys(parents), 2)
-        ]
+    def _kept(self, tips: list[str], above: Mapping[str, list[str]]) -> list[tuple[str, str, str, str]]:
+        pairs = [(merge, sides) for merge, parents in above.items() for sides in combinations(dict.fromkeys(parents), 2)]
         edge = {c for parents in above.values() for c in parents} - above.keys()
         if not pairs or not edge:
             return []
@@ -447,12 +408,7 @@ class Repository:
             while new:
                 merge, pair = pairs[new.bit_length() // 2]
                 new ^= 1 << new.bit_length() - 1
-                rows += [
-                    (side, merge, commit, tip)
-                    for side in pair
-                    for n, tip in enumerate(tips)
-                    if ends[merge] >> n & 1
-                ]
+                rows += [(side, merge, commit, tip) for side in pair for n, tip in enumerate(tips) if ends[merge] >> n & 1]
         return rows
 
     def commit_range(self, expr: str) -> Selection:
@@ -460,14 +416,7 @@ class Repository:
         if len(parts) > 2 or not all(parts) or "..." in expr:
             raise LeakError("leak_range_invalid", rule="G.2")
         try:
-            ids = [
-                oid(
-                    self.run("rev-parse", "--verify", "--end-of-options", p)
-                    .decode()
-                    .strip()
-                )
-                for p in parts
-            ]
+            ids = [oid(self.run("rev-parse", "--verify", "--end-of-options", p).decode().strip()) for p in parts]
         except LeakError:
             raise LeakError("leak_range_invalid", rule="G.2") from None
         return self.revisions(ids[-1:], ids[:-1], [])
@@ -508,10 +457,7 @@ class Selection:
                 raise LeakError("leak_index_invalid", rule="G.2")
             change = self.changes.setdefault(group, Change())
             modes, ids = fields[: n + 1], fields[n + 1 : -1]
-            blobs = [
-                [] if mode in ("000000", "160000") else [BlobRef(path, oid(value))]
-                for mode, value in zip(modes, ids, strict=True)
-            ]
+            blobs = [[] if mode in ("000000", "160000") else [BlobRef(path, oid(value))] for mode, value in zip(modes, ids, strict=True)]
             if names:
                 after, *also, before = blobs
                 change.also = [a + b for a, b in zip(change.also or [[], []], also)]

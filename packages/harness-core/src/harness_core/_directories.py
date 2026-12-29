@@ -28,9 +28,7 @@ class Refused(Exception):
     def plain(self) -> BaseException:
         if self.error is not None:
             return self.error
-        return HarnessError(
-            "skill_tree_owner" if self.why == "owner" else "skill_tree_path"
-        )
+        return HarnessError("skill_tree_owner" if self.why == "owner" else "skill_tree_path")
 
 
 def open_folder(name: str, *, fd: int | None, owner: Owner, search: bool) -> int:
@@ -73,9 +71,7 @@ def steps(
     try:
         for depth, name in enumerate(names, 1):
             try:
-                child = open_folder(
-                    name, fd=current, owner=owner, search=depth < len(names)
-                )
+                child = open_folder(name, fd=current, owner=owner, search=depth < len(names))
             except Refused as refusal:
                 if refusal.why == "missing" and missing == "none":
                     if current != fd:
@@ -83,11 +79,7 @@ def steps(
                         os.close(previous)
                     yield None
                     return
-                if (
-                    sys.platform == "linux"
-                    and isinstance(refusal.error, PermissionError)
-                    and not os.access(".", os.X_OK, dir_fd=current, effective_ids=True)
-                ):
+                if sys.platform == "linux" and isinstance(refusal.error, PermissionError) and not os.access(".", os.X_OK, dir_fd=current, effective_ids=True):
                     depth -= 1
                     if depth:
                         denied = names[depth - 1]

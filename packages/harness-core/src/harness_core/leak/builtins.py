@@ -55,9 +55,7 @@ PATH_CLASSES: Final = (
 BINARY_CLASSES: Final = ("binary.not_allowed", "binary.store")
 DENYLIST_CLASS: Final = "denylist"
 
-ALL_CLASSES: Final = frozenset(
-    (*VALUE_CLASSES, *PATH_CLASSES, *BINARY_CLASSES, DENYLIST_CLASS)
-)
+ALL_CLASSES: Final = frozenset((*VALUE_CLASSES, *PATH_CLASSES, *BINARY_CLASSES, DENYLIST_CLASS))
 
 STRICT: Final = ALL_CLASSES
 
@@ -78,9 +76,7 @@ PRODUCT: Final = frozenset(
     )
 )
 
-AGENTS: Final = frozenset(
-    (*TOKEN_CLASSES, "file.env", "file.credential_location", DENYLIST_CLASS)
-)
+AGENTS: Final = frozenset((*TOKEN_CLASSES, "file.env", "file.credential_location", DENYLIST_CLASS))
 
 FIX_HINTS: Final = {
     "token": "remove the secret and rotate it; read it from the environment or a secret store at run time",
@@ -119,14 +115,10 @@ _PLACEHOLDER_WORDS: Final = frozenset(
 
 
 _VARIABLE: Final = r"[A-Za-z_][A-Za-z0-9_]*"
-_REFERENCE: Final = re.compile(
-    rf"\$(?:{_VARIABLE}|[0-9]+)|%{_VARIABLE}%|%\({_VARIABLE}\)s|%s"
-)
+_REFERENCE: Final = re.compile(rf"\$(?:{_VARIABLE}|[0-9]+)|%{_VARIABLE}%|%\({_VARIABLE}\)s|%s")
 _OPENER: Final = re.compile(r"(?:\${1,2}|#)?\{|\$\(")
 _AFFIX: Final = re.compile(r"[a-zA-Z_.-]*")
-_QUOTED: Final = (
-    r"""'(?:[^'\\]|\\.)*+'|"(?:[^"\\]|\\.)*+"|\x60(?:[^\x60\\]|\\.)*+\x60"""
-)
+_QUOTED: Final = r"""'(?:[^'\\]|\\.)*+'|"(?:[^"\\]|\\.)*+"|\x60(?:[^\x60\\]|\\.)*+\x60"""
 _LOOKUP: Final = r"(?:\[|\b(?:getenv|get)\s*\(|\bindex\s+[\w.$-]+)\s*"
 _LITERAL: Final = re.compile(
     rf"(?P<lookup>{_LOOKUP}(?:{_QUOTED}))|(?P<quoted>{_QUOTED})"
@@ -244,17 +236,13 @@ def _regex(
     return find
 
 
-_PREFIXED: Final = re.compile(
-    r"_(?:live|test|sess|verify|mcp|mcr)[_-]?(?P<tail>[A-Za-z0-9_-]{12,128})"
-)
+_PREFIXED: Final = re.compile(r"_(?:live|test|sess|verify|mcp|mcr)[_-]?(?P<tail>[A-Za-z0-9_-]{12,128})")
 _PREFIX_REVERSED: Final = re.compile(r"[a-z]{2,8}")
 _HEX_KEY: Final = re.compile(r"[0-9a-fA-F]{24,128}")
 _LONG_ALNUM: Final = re.compile(r"[A-Za-z0-9]{20,128}")
 _CAMEL_WORDS: Final = re.compile(r"(?:[A-Z][a-z]++|[0-9]++)++")
 _ANTHROPIC: Final = re.compile(r"s[k]-ant-[A-Za-z0-9_-]{20,255}")
-_OPENAI: Final = re.compile(
-    r"s[k]-(?:proj-[A-Za-z0-9_-]{20,255}|[A-Za-z0-9_-]{40,255})"
-)
+_OPENAI: Final = re.compile(r"s[k]-(?:proj-[A-Za-z0-9_-]{20,255}|[A-Za-z0-9_-]{40,255})")
 _GITHUB_CLASSIC: Final = re.compile(r"gh[pousr]_([A-Za-z0-9]{30,255})")
 _GITHUB_FINE: Final = re.compile(r"github_pat_([A-Za-z0-9_]{40,255})")
 _AWS: Final = re.compile(r"A[KS]IA([0-9A-Z]{16})(?![0-9A-Za-z])")
@@ -279,9 +267,7 @@ _AUTH_SCHEME: Final = re.compile(
 )
 _BEARER: Final = re.compile(r"[A-Za-z0-9._~+/\-=]{16,4096}")
 _BASIC: Final = re.compile(r"[A-Za-z0-9+/]{2,4096}")
-_JWT_HEADER: Final = re.compile(
-    rf"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{{3,{MAX_BUILTIN_WIDTH}}}+(?=\.)"
-)
+_JWT_HEADER: Final = re.compile(rf"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{{3,{MAX_BUILTIN_WIDTH}}}+(?=\.)")
 _JWT_TAIL: Final = re.compile(r"\.[A-Za-z0-9_-]++\.[A-Za-z0-9_-]++")
 _SCHEME_SEP: Final = re.compile("://")
 _SCHEME_REVERSED: Final = re.compile(
@@ -305,9 +291,7 @@ def _userinfo_end(text: str, start: int) -> int:
     return end + 1 if end > sep and text[end] == "@" else start
 
 
-_ATTRIBUTE_PATH: Final = re.compile(
-    r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+"
-)
+_ATTRIBUTE_PATH: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 
 
 def _varied(tail: str) -> bool:
@@ -333,9 +317,7 @@ def _aws_ok(_text: str, m: re.Match[str]) -> bool:
 def _brave_ok(_text: str, m: re.Match[str]) -> bool:
     tail = m.group()[3:]
     has_digit = any(c.isdigit() for c in tail)
-    return (
-        has_digit and any(c.islower() for c in tail) and any(c.isupper() for c in tail)
-    )
+    return has_digit and any(c.islower() for c in tail) and any(c.isupper() for c in tail)
 
 
 def _generic_ok(text: str, m: re.Match[str]) -> bool:
@@ -461,11 +443,7 @@ def _find_prefixed(text: str) -> Iterator[Span]:
         if _entropy(tail) < 3.5:
             if not _LONG_ALNUM.fullmatch(tail) or tail in (tail + tail)[1:-1]:
                 continue
-        mixed_case = (
-            any(c.isdigit() for c in tail)
-            and any(c.islower() for c in tail)
-            and any(c.isupper() for c in tail)
-        )
+        mixed_case = any(c.isdigit() for c in tail) and any(c.islower() for c in tail) and any(c.isupper() for c in tail)
         if _CAMEL_WORDS.fullmatch(tail):
             continue
         if mixed_case:
@@ -531,26 +509,18 @@ def _find_ipv4(text: str) -> Iterator[Span]:
         after = text[m.end() : m.end() + 2]
         if before == "." or (before and _word_char(before)):
             continue
-        if after[:1] and (
-            _word_char(after[0]) or (after[0] == "." and after[1:2].isdigit())
-        ):
+        if after[:1] and (_word_char(after[0]) or (after[0] == "." and after[1:2].isdigit())):
             continue
         if _VERSION_BEFORE.search(text[max(0, start - 24) : start]):
             continue
         octets = (int(text[start:i]), int(m.group(1)), int(m.group(2)), int(m.group(3)))
         cls = _ipv4_class(octets)
-        if cls in (None, "green") or _network_literal(
-            text, m.end(), text[start : m.end()]
-        ):
+        if cls in (None, "green") or _network_literal(text, m.end(), text[start : m.end()]):
             continue
         if cls == "public":
             line_start = text.rfind("\n", max(0, start - 512), start) + 1
             prefix = text[max(line_start, start - 512) : start]
-            if not (
-                prefix.endswith("://")
-                or prefix.endswith("@")
-                or _SSH_BEFORE.search(prefix)
-            ):
+            if not (prefix.endswith("://") or prefix.endswith("@") or _SSH_BEFORE.search(prefix)):
                 continue
             cls = "addr.ipv4_target"
         yield (start, m.end(), cls)
@@ -564,10 +534,7 @@ _IPV6_CAUGHT: Final = (
     ipaddress.IPv6Network("fc00::/7"),
     ipaddress.IPv6Network("fe80::/10"),
 )
-_IPV4_PRIVATE_NETS: Final = tuple(
-    ipaddress.IPv4Network(n)
-    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
-)
+_IPV4_PRIVATE_NETS: Final = tuple(ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"))
 
 
 def _ipv6_address(candidate: str) -> ipaddress.IPv6Address | None:
@@ -587,11 +554,7 @@ def _find_ipv6(text: str) -> Iterator[Span]:
         if m.start() < covered:
             continue
         start = m.start()
-        while (
-            start > 0
-            and m.start() - start < _IPV6_MAX
-            and text[start - 1] in _IPV6_CHARS
-        ):
+        while start > 0 and m.start() - start < _IPV6_MAX and text[start - 1] in _IPV6_CHARS:
             start -= 1
         if (
             not m[0].startswith(":")
@@ -614,16 +577,12 @@ def _find_ipv6(text: str) -> Iterator[Span]:
         if _network_literal(text, stop, str(address)):
             continue
         mapped = address.ipv4_mapped
-        if any(address in net for net in _IPV6_CAUGHT) or (
-            mapped is not None and any(mapped in net for net in _IPV4_PRIVATE_NETS)
-        ):
+        if any(address in net for net in _IPV6_CAUGHT) or (mapped is not None and any(mapped in net for net in _IPV4_PRIVATE_NETS)):
             yield (start, stop, "addr.ipv6_private")
 
 
 _TSNET: Final = re.compile(r"\.ts\.net(?![A-Za-z0-9-])", re.IGNORECASE)
-_TAIL_REVERSED: Final = re.compile(
-    r"[a-z0-9]{1,32}liat\.[a-z0-9-]{1,63}", re.IGNORECASE
-)
+_TAIL_REVERSED: Final = re.compile(r"[a-z0-9]{1,32}liat\.[a-z0-9-]{1,63}", re.IGNORECASE)
 
 
 def _find_tailnet_host(text: str) -> Iterator[Span]:
@@ -701,18 +660,12 @@ def _uid_ok(text: str, m: re.Match[str]) -> bool:
 
 _AT: Final = re.compile("@")
 _LOCAL_REVERSED: Final = re.compile(r"[A-Za-z0-9._%+\-]{1,64}")
-_DOMAIN: Final = re.compile(
-    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,8}[A-Za-z]{2,24}(?![A-Za-z0-9-])"
-)
+_DOMAIN: Final = re.compile(r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,8}[A-Za-z]{2,24}(?![A-Za-z0-9-])")
 _EXACT_EXAMPLE_DOMAIN: Final = "acme.com"
 _EXAMPLE_DOMAINS: Final = ("example.com", "example.org", "example.net")
 _RESERVED_TLDS: Final = frozenset(("example", "invalid", "test", "localhost"))
-_IMAGE_TLDS: Final = frozenset(
-    ("png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "avif", "bmp")
-)
-NOREPLY_ROLE_ADDRESSES: Final = frozenset(
-    ("noreply@anthropic.com", "noreply@" + "openai.com", "noreply@github.com")
-)
+_IMAGE_TLDS: Final = frozenset(("png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "avif", "bmp"))
+NOREPLY_ROLE_ADDRESSES: Final = frozenset(("noreply@anthropic.com", "noreply@" + "openai.com", "noreply@github.com"))
 _NOREPLY_DOMAIN: Final = "users.noreply.github.com"
 
 
@@ -722,9 +675,7 @@ def _email_allowed(local: str, domain: str, after: str) -> bool:
         return True
     if d == _NOREPLY_DOMAIN or d.endswith("." + _NOREPLY_DOMAIN):
         return True
-    if d == _EXACT_EXAMPLE_DOMAIN or any(
-        d == e or d.endswith("." + e) for e in _EXAMPLE_DOMAINS
-    ):
+    if d == _EXACT_EXAMPLE_DOMAIN or any(d == e or d.endswith("." + e) for e in _EXAMPLE_DOMAINS):
         return True
     tld = d.rsplit(".", 1)[-1]
     if tld in _RESERVED_TLDS or tld in _IMAGE_TLDS:
@@ -745,11 +696,7 @@ def _find_email(text: str) -> Iterator[Span]:
         previous = i
         if sep >= 0:
             end = _userinfo_end(text, sep + 3)
-            reference_at = (
-                end - 1
-                if end > sep + 3 and _reference(_split_pair(text[sep + 3 : end - 1])[2])
-                else -1
-            )
+            reference_at = end - 1 if end > sep + 3 and _reference(_split_pair(text[sep + 3 : end - 1])[2]) else -1
         if i == reference_at:
             continue
         local = lm.group()[::-1]
@@ -764,9 +711,7 @@ _T3_TASK: Final = re.compile(r"(?:thread|node):delegated-task:")
 _T3_LAUNCH: Final = re.compile(r"mcp:launch:[0-9a-f]{8}")
 
 _DEFAULT_PASSWORDS: Final = frozenset(("pw", "admin", "root", "postgres", "guest"))
-_DSN_HOST: Final = re.compile(
-    r"\[([^\]\s]{1,63})\]|([A-Za-z0-9._-]{1,254})(?![A-Za-z0-9._-])"
-)
+_DSN_HOST: Final = re.compile(r"\[([^\]\s]{1,63})\]|([A-Za-z0-9._-]{1,254})(?![A-Za-z0-9._-])")
 _PARAMETER: Final = re.compile(r"[a-z][a-z0-9_]*=")
 _VERSION: Final = re.compile(r"[0-9]{1,2}(?=[._-]|$)")
 _WORDS: Final = re.compile(r"[A-Za-z]++(?:[._-][A-Za-z]++)++[.]?")
@@ -806,36 +751,22 @@ def _password_label(value: str) -> bool:
     if not re.fullmatch(r"[a-z]+(?:[-_][a-z]+)*", value, re.IGNORECASE | re.ASCII):
         return False
     words = re.split("[-_]", value.lower())
-    return (
-        "".join(words) == "changeme"
-        or not _PLACEHOLDER_WORDS.isdisjoint(words)
-        or words[-1].endswith(("password", "passwd"))
-    )
+    return "".join(words) == "changeme" or not _PLACEHOLDER_WORDS.isdisjoint(words) or words[-1].endswith(("password", "passwd"))
 
 
 def _dsn_field(value: str) -> str:
     return value if _REFERENCE.fullmatch(value) else unquote(value)
 
 
-def _example_password(
-    password: str, *, user: str = "", strict: bool = False, default: bool = False
-) -> bool:
+def _example_password(password: str, *, user: str = "", strict: bool = False, default: bool = False) -> bool:
     if _placeholder(password):
         return True
     if strict:
         return False
-    return (
-        _password_label(password)
-        or password == user
-        or password.casefold() in _DEFAULT_PASSWORDS
-        or (default and password == "app")
-        or password == "…"
-    )
+    return _password_label(password) or password == user or password.casefold() in _DEFAULT_PASSWORDS or (default and password == "app") or password == "…"
 
 
-def _example_pair(
-    user: str, password: str, *, local: bool = False, strict: bool = False
-) -> bool:
+def _example_pair(user: str, password: str, *, local: bool = False, strict: bool = False) -> bool:
     for field in (user, password):
         if any(any(rule.find(field)) for rule in _KEY_RULES):
             return False
@@ -851,9 +782,7 @@ def _example_pair(
     return _example_password(password, user=user, strict=strict)
 
 
-def is_example(
-    text: str, start: int, end: int, cls: str, logins: frozenset[str] | None
-) -> bool:
+def is_example(text: str, start: int, end: int, cls: str, logins: frozenset[str] | None) -> bool:
     if cls == "token.dsn":
         user, _, password = _split_pair(text[start : end - 1].split("://", 1)[1])
         return _example_pair(
@@ -873,22 +802,15 @@ def is_example(
     if logins is None:
         return False
     if cls == "path.home":
-        return (
-            text[start:end].replace("\\", "/").rsplit("/", 1)[-1].casefold()
-            not in logins
-        )
+        return text[start:end].replace("\\", "/").rsplit("/", 1)[-1].casefold() not in logins
     if cls == "addr.ipv4_tailnet":
         prefix = _CIDR.match(text, end)
-        return text[start:end] == "100." + "64.0.0" or (
-            prefix is not None and int(prefix[1]) <= 32
-        )
+        return text[start:end] == "100." + "64.0.0" or (prefix is not None and int(prefix[1]) <= 32)
     if cls != "token.generic":
         return False
     if auth is not None:
         value = text[auth.end() : end]
-        if _PARAMETER.fullmatch(value) and text.startswith(
-            ('"', "'", '\\"', "\\'"), end
-        ):
+        if _PARAMETER.fullmatch(value) and text.startswith(('"', "'", '\\"', "\\'"), end):
             return True
     else:
         generic = _GENERIC.fullmatch(text, start, end)
@@ -930,20 +852,14 @@ def _when_present(pattern: str, rule: ValueRule, flags: int = 0) -> ValueRule:
     ascii_candidate = re.compile(pattern)
 
     def find(text: str) -> Iterator[Span]:
-        found = (
-            ascii_candidate.search(text.lower())
-            if text.isascii()
-            else candidate.search(text)
-        )
+        found = ascii_candidate.search(text.lower()) if text.isascii() else candidate.search(text)
         if found:
             yield from rule.find(text)
 
     return ValueRule(rule.classes, find, (*rule.regexes, candidate), rule.helpers)
 
 
-_ASSIGNMENT = (
-    r"""(?:key(?:[_-]?id)?|token|secret|passw(?:ord|d)|pwd)["']?[ \t]{0,8}[:=]"""
-)
+_ASSIGNMENT = r"""(?:key(?:[_-]?id)?|token|secret|passw(?:ord|d)|pwd)["']?[ \t]{0,8}[:=]"""
 _SCHEME_WORD = r"b(?:asic|earer)[ \t]"
 
 
@@ -975,9 +891,7 @@ VALUE_RULES: Final = (
         (_SCHEME_SEP, _SCHEME_REVERSED),
         (_USER_END, _PASSWORD_END),
     ),
-    _when_present(
-        _ASSIGNMENT, _rule("token.generic", _GENERIC, _generic_ok, word_start=False)
-    ),
+    _when_present(_ASSIGNMENT, _rule("token.generic", _GENERIC, _generic_ok, word_start=False)),
     _when_present(
         _SCHEME_WORD,
         ValueRule(("token.generic",), _find_auth, (_AUTH_SCHEME, _BASIC, _BEARER)),
@@ -991,9 +905,7 @@ VALUE_RULES: Final = (
     ),
     ValueRule(("addr.ipv6_private",), _find_ipv6, (_IPV6_ANCHOR, _IPV6_ZONE)),
     ValueRule(("addr.tailnet_host",), _find_tailnet_host, (_TSNET, _TAIL_REVERSED)),
-    _rule(
-        "path.home", _HOME_LINUX, _home_checker(_HOME_ALLOWED_LINUX), word_start=False
-    ),
+    _rule("path.home", _HOME_LINUX, _home_checker(_HOME_ALLOWED_LINUX), word_start=False),
     _rule("path.home", _HOME_MAC, _home_checker(_HOME_ALLOWED_MAC), word_start=False),
     ValueRule(("path.home",), _find_windows_home, (_WINDOWS_HOME,), (_DRIVE_BEFORE,)),
     _rule("path.uid_runtime", _UID_RUNTIME, _uid_ok, word_start=False),
@@ -1036,11 +948,7 @@ _GENERIC_NAMES: Final = frozenset(
     )
 )
 _AUTH_JSON: Final = re.compile(r"auth[._-][^/]*\.json")
-_LOCAL_STATE_SUFFIXES: Final = tuple(
-    f"{ext}{tail}"
-    for ext in (".sqlite", ".sqlite3", ".db")
-    for tail in ("", "-wal", "-shm", "-journal")
-)
+_LOCAL_STATE_SUFFIXES: Final = tuple(f"{ext}{tail}" for ext in (".sqlite", ".sqlite3", ".db") for tail in ("", "-wal", "-shm", "-journal"))
 
 
 def _has_sequence(dirs: tuple[str, ...], seq: tuple[str, ...]) -> bool:
@@ -1049,9 +957,7 @@ def _has_sequence(dirs: tuple[str, ...], seq: tuple[str, ...]) -> bool:
 
 
 def path_classes(path: str, *, product: bool = False) -> list[str]:
-    parts = tuple(
-        p for p in path.replace("\\", "/").lower().split("/") if p not in ("", ".")
-    )
+    parts = tuple(p for p in path.replace("\\", "/").lower().split("/") if p not in ("", "."))
     if not parts:
         return []
     name = parts[-1]
@@ -1067,11 +973,7 @@ def path_classes(path: str, *, product: bool = False) -> list[str]:
         or name in _CREDENTIAL_NAMES
     ):
         found.append("file.credential_location")
-    if (
-        name in _GENERIC_NAMES
-        or _AUTH_JSON.fullmatch(name)
-        or (dirs[-1:] == ("compact",) and name.endswith(".md"))
-    ):
+    if name in _GENERIC_NAMES or _AUTH_JSON.fullmatch(name) or (dirs[-1:] == ("compact",) and name.endswith(".md")):
         found.append("file.generic_name")
     if "profile" in dirs:
         found.append("file.browser_profile")
@@ -1079,9 +981,7 @@ def path_classes(path: str, *, product: bool = False) -> list[str]:
         found.append("file.local_state")
     if "db-dumps" in dirs or name.endswith(".dump"):
         found.append("file.db_dump")
-    if any(
-        dirs[i] == "lanes" and dirs[i + 2] == "exports" for i in range(len(dirs) - 2)
-    ):
+    if any(dirs[i] == "lanes" and dirs[i + 2] == "exports" for i in range(len(dirs) - 2)):
         found.append("file.export")
     return found
 

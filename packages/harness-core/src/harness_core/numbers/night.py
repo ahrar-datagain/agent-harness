@@ -12,7 +12,7 @@ from harness_core.installation import runs_from_installed
 from harness_core.numbers import alarm, days
 from harness_core.user_timer import Timer, environment, quoted, systemctl
 
-_NIGHTLY: Final = Timer("numbers", "# Written by the harness. A change here is overwritten.")  # fmt: skip
+_NIGHTLY: Final = Timer("numbers", "# Written by the harness. A change here is overwritten.")
 
 
 def units() -> dict[str, str]:
@@ -52,13 +52,13 @@ def run(config: paths.HarnessPaths) -> tuple[list[str], list[str], bool]:
 
     def answers() -> None:
         found = labels.label(config.state)
-        said.append(f"{sum(found.done.values())} answers sorted, {found.tokens:,} tokens.")  # fmt: skip
+        said.append(f"{sum(found.done.values())} answers sorted, {found.tokens:,} tokens.")
         if found.left:
             trouble.append(f"{found.left} answers have to wait: {found.why}")
 
     def counted() -> None:
         row, more = days.count(config, time.time())
-        said.append(f"{len(row['projects'])} projects and {len(row['repos'])} repositories counted up to {row['until']}.")  # fmt: skip
+        said.append(f"{len(row['projects'])} projects and {len(row['repos'])} repositories counted up to {row['until']}.")
         trouble.extend(more)
         good[0] = True
 
@@ -76,5 +76,5 @@ def run(config: paths.HarnessPaths) -> tuple[list[str], list[str], bool]:
         try:
             step()
         except (HarnessError, OSError, ValueError, KeyError) as exc:
-            trouble.append(f"{name}: {exc.code if isinstance(exc, HarnessError) else exc!r}")  # fmt: skip
+            trouble.append(f"{name}: {exc.code if isinstance(exc, HarnessError) else exc!r}")
     return said, trouble, good[0]

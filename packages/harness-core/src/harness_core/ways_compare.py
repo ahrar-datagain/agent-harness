@@ -54,7 +54,7 @@ class Difference(NamedTuple):
 
     @property
     def kind(self) -> tuple[str, str, str, str]:
-        return self.file, self.where, template(self.old or "\0"), template(self.new or "\0")  # fmt: skip
+        return self.file, self.where, template(self.old or "\0"), template(self.new or "\0")
 
     def line(self) -> str:
         place = f"{self.file} {self.where}".strip()
@@ -113,9 +113,7 @@ def _stretches(a: Sequence[str], b: Sequence[str]) -> Iterator[Stretch]:
             yield i, j, k, m
 
 
-def _anchors(
-    a: Sequence[str], b: Sequence[str], i: int, j: int, k: int, m: int
-) -> list[tuple[int, int]]:
+def _anchors(a: Sequence[str], b: Sequence[str], i: int, j: int, k: int, m: int) -> list[tuple[int, int]]:
     ones, twos = Counter(a[i:j]), Counter(b[k:m])
     there = {b[y]: y for y in range(k, m) if twos[b[y]] == 1}
     pairs = [(x, there[a[x]]) for x in range(i, j) if ones[a[x]] == 1 and a[x] in there]
@@ -144,9 +142,7 @@ def _rows(path: Path) -> list[str]:
     with path.open("rb") as f:
         if f.read(16) != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
             raise ValueError
-        width, height, depth, colour, _, _, interlace = struct.unpack(
-            ">IIBBBBB", f.read(13)
-        )
+        width, height, depth, colour, _, _, interlace = struct.unpack(">IIBBBBB", f.read(13))
         if depth != 8 or colour not in (2, 6) or interlace or not width or not height:
             raise ValueError
         step = 1 + width * (3 if colour == 2 else 4)
@@ -181,9 +177,7 @@ def picture(old: Path, repeat: Path, new: Path) -> dict[str, Any]:
                     now[i : i + 2] = before[i : i + 2]
         else:
             noise = {(i, j) for i, j, _, _ in _stretches(before, other)}
-    diff = [
-        (i, j, k, m) for i, j, k, m in _stretches(before, now) if (i, j) not in noise
-    ]
+    diff = [(i, j, k, m) for i, j, k, m in _stretches(before, now) if (i, j) not in noise]
     if not diff:
         return {}
     sizes = [max(j - i, m - k) for i, j, k, m in diff]
@@ -199,14 +193,12 @@ def _alike(a: Counter[str], b: Counter[str]) -> float:
 def _telling(key: str) -> Counter[str]:
     with suppress(ValueError, RecursionError):
         if key[:1] == "{" and isinstance(one := json.loads(key), dict):
-            values = json.dumps([*cast(dict[str, Any], one).values()], ensure_ascii=False)  # fmt: skip
-            return Counter(x for x in _WORD.findall(template(values)) if _kind(x) != "mark")  # fmt: skip
+            values = json.dumps([*cast(dict[str, Any], one).values()], ensure_ascii=False)
+            return Counter(x for x in _WORD.findall(template(values)) if _kind(x) != "mark")
     return Counter(_WORD.findall(template(key)))
 
 
-def _pairs(
-    a: Sequence[str], b: Sequence[str]
-) -> Iterator[tuple[int | None, int | None]]:
+def _pairs(a: Sequence[str], b: Sequence[str]) -> Iterator[tuple[int | None, int | None]]:
     if len(a) * len(b) > _PAIRED or not a or not b:
         both = min(len(a), len(b))
         yield from ((x, x) for x in range(both))
@@ -220,9 +212,7 @@ def _pairs(
         for y in reversed(range(len(b))):
             alike = _alike(words[0][x], words[1][y])
             near[x][y] = alike if alike >= _ALIKE else -1.0
-            best[x][y] = max(
-                best[x + 1][y], best[x][y + 1], near[x][y] + best[x + 1][y + 1]
-            )
+            best[x][y] = max(best[x + 1][y], best[x][y + 1], near[x][y] + best[x + 1][y + 1])
     x = y = 0
     while x < len(a) and y < len(b):
         if near[x][y] > 0 and best[x][y] == near[x][y] + best[x + 1][y + 1]:
@@ -269,7 +259,7 @@ def changes(a: Any, b: Any, loose: Known, at: Place = ()) -> Iterator[Change]:
         for key in two:
             if key not in one:
                 yield Change((*at, key), GONE, _said(two[key]))
-    elif isinstance(a, list) and isinstance(b, list) and isinstance(a, Lines) == isinstance(b, Lines):  # fmt: skip
+    elif isinstance(a, list) and isinstance(b, list) and isinstance(a, Lines) == isinstance(b, Lines):
         yield from _in_list(cast(list[Any], a), cast(list[Any], b), loose, at)
     elif isinstance(a, Num) and isinstance(b, Num):
         if a != b:
@@ -279,7 +269,7 @@ def changes(a: Any, b: Any, loose: Known, at: Place = ()) -> Iterator[Change]:
 
 
 def _keys(those: Sequence[Any]) -> list[str]:
-    return [one if type(one) is str else json.dumps(one, ensure_ascii=False) for one in those]  # fmt: skip
+    return [one if type(one) is str else json.dumps(one, ensure_ascii=False) for one in those]
 
 
 def _by_kind(keys: Sequence[str]) -> list[int]:
@@ -290,7 +280,7 @@ def _blank(one: Any, key: str, vary: Mapping[str, set[Any]]) -> str:
     if type(one) is str:
         if not (those := vary.get(template(one))):
             return key
-        return " ".join("0" if i in those else word for i, word in enumerate(_WORD.findall(one)))  # fmt: skip
+        return " ".join("0" if i in those else word for i, word in enumerate(_WORD.findall(one)))
     if not (paths := vary.get("")) or not isinstance(one, (dict, list)):
         return key
     copy: Any = json.loads(key)
@@ -306,7 +296,7 @@ def _blank(one: Any, key: str, vary: Mapping[str, set[Any]]) -> str:
 def _has(inside: Any, step: Any) -> bool:
     if isinstance(inside, dict):
         return step in inside
-    return isinstance(inside, list) and isinstance(step, int) and step < len(cast(list[Any], inside))  # fmt: skip
+    return isinstance(inside, list) and isinstance(step, int) and step < len(cast(list[Any], inside))
 
 
 def _in_list(a: list[Any], b: list[Any], loose: Known, at: Place) -> Iterator[Change]:
@@ -367,7 +357,7 @@ def _apart(
             lost = "\n".join(one for _, one in those)
             yield Change((*at, (those[0][0], "gone")), lost, GONE, instead=bool(came))
         if came:
-            yield Change((*at, (since, "new" if text else "member")), GONE, "\n".join(came))  # fmt: skip
+            yield Change((*at, (since, "new" if text else "member")), GONE, "\n".join(came))
         gone.clear()
         came.clear()
 
@@ -391,10 +381,10 @@ def _in_line(a: str, b: str, at: Place) -> Iterator[Change]:
     ones, twos = list(_WORD.finditer(a)), list(_WORD.finditer(b))
     words = [one[0] for one in ones], [two[0] for two in twos]
     if words[0] == words[1]:
-        yield Change((*at, "spaces"), a, b, (_around(a, 0, 0), _around(b, 0, 0)), (a, b))  # fmt: skip
+        yield Change((*at, "spaces"), a, b, (_around(a, 0, 0), _around(b, 0, 0)), (a, b))
         return
     if len(words[0]) == len(words[1]):
-        cuts = [(i, i + 1, i, i + 1) for i, (x, y) in enumerate(zip(*words, strict=True)) if x != y]  # fmt: skip
+        cuts = [(i, i + 1, i, i + 1) for i, (x, y) in enumerate(zip(*words, strict=True)) if x != y]
     else:
         cuts = list(_stretches(*words))
     for i, j, k, m in cuts:
@@ -415,7 +405,7 @@ def _piece(text: str, words: Sequence[re.Match[str]], i: int, j: int) -> str:
 def _around(text: str, start: int, end: int) -> str:
     left = max(0, start - 60)
     right = min(len(text), max(end + 60, left + CUT))
-    return (("…" if left else "") + text[left:right] + ("…" if right < len(text) else "")).strip()  # fmt: skip
+    return (("…" if left else "") + text[left:right] + ("…" if right < len(text) else "")).strip()
 
 
 def _loose(trees: Sequence[Any], at: Place = ()) -> Iterator[Place]:
@@ -427,9 +417,7 @@ def _loose(trees: Sequence[Any], at: Place = ()) -> Iterator[Place]:
     elif isinstance(first, list) and all(isinstance(one, list) for one in trees):
         size = len(cast(list[Any], first))
         sides = [[template(key) for key in _keys(one)] for one in trees]
-        if any(one != sides[0] for one in sides) and all(
-            sorted(one) == sorted(sides[0]) for one in sides
-        ):
+        if any(one != sides[0] for one in sides) and all(sorted(one) == sorted(sides[0]) for one in sides):
             yield at
         elif not isinstance(first, Lines) and all(len(one) == size for one in trees):
             for i in range(size):
@@ -462,7 +450,7 @@ class _Noise:
     def __init__(self, runs: int) -> None:
         self.others = runs - 1
         self.places: set[Place] = set()
-        self.words: dict[Place, dict[int, set[str | None]]] = defaultdict(lambda: defaultdict(set))  # fmt: skip
+        self.words: dict[Place, dict[int, set[str | None]]] = defaultdict(lambda: defaultdict(set))
         self.texts: dict[Place, list[list[str]]] = defaultdict(list)
         self.lost: set[Place] = set()
         self.swapped: set[Place] = set()
@@ -470,7 +458,7 @@ class _Noise:
 
     def vary(self, tree: Any) -> dict[Place, dict[str, set[Any]]]:
         out: dict[Place, dict[str, set[Any]]] = defaultdict(lambda: defaultdict(set))
-        whole = [place for place in self.places if place and not isinstance(place[-1], tuple)]  # fmt: skip
+        whole = [place for place in self.places if place and not isinstance(place[-1], tuple)]
         for place, words in [*self.words.items(), *((place, None) for place in whole)]:
             inside: Any = tree
             for depth, step in enumerate(place):
@@ -500,7 +488,7 @@ class _Noise:
             if change.new is None:
                 self.lost.add(place)
             self.without[place] += 1
-            self.texts[place] += [x.split("\n") for x in (change.old, change.new) if x is not None]  # fmt: skip
+            self.texts[place] += [x.split("\n") for x in (change.old, change.new) if x is not None]
 
     def left(self, change: Change) -> Iterator[tuple[Change, _Points | None]]:
         place, tail = change.place, _tail(change.place)
@@ -513,17 +501,17 @@ class _Noise:
                 line = (*here, tail[0] + i)
                 return line in self.lost or (change.instead and line in self.swapped)
 
-            for seen_to_go, those in groupby(range(len(lines)), seen):  # fmt: skip
+            for seen_to_go, those in groupby(range(len(lines)), seen):
                 if not seen_to_go:
                     i, *more = those
                     text = "\n".join(lines[i : i + 1 + len(more)])
-                    yield change._replace(place=(*here, (tail[0] + i, "gone")), old=text), None  # fmt: skip
+                    yield change._replace(place=(*here, (tail[0] + i, "gone")), old=text), None
             return
         if tail[1:] in (("new",), ("member",)):
             yield from self._came(change, one_by_one=tail[1] == "member")
             return
         if _words(place):
-            points = _word_by_word([change], self.words.get(here, {}), once=self._once(place))  # fmt: skip
+            points = _word_by_word([change], self.words.get(here, {}), once=self._once(place))
         elif place[-1:] == ("spaces",):
             points = CHANCE if here in self.words or place in self.places else None
         elif new is None:
@@ -535,11 +523,11 @@ class _Noise:
             yield change, points
 
     def _once(self, place: Place) -> bool:
-        return self.others > 0 and any(self.without[place[:n]] == self.others for n in range(1, len(place)))  # fmt: skip
+        return self.others > 0 and any(self.without[place[:n]] == self.others for n in range(1, len(place)))
 
-    def _came(self, change: Change, *, one_by_one: bool) -> Iterator[tuple[Change, _Points | None]]:  # fmt: skip
+    def _came(self, change: Change, *, one_by_one: bool) -> Iterator[tuple[Change, _Points | None]]:
         sure: list[str] = []
-        for line, points in _line_by_line((change.new or "").split("\n"), self.texts.get(change.place, [])):  # fmt: skip
+        for line, points in _line_by_line((change.new or "").split("\n"), self.texts.get(change.place, [])):
             if points is None and not one_by_one:
                 sure.append(line)
             elif points != CHANCE:
@@ -555,7 +543,7 @@ class _Noise:
         return size > 4 and len(those) > size / 2
 
 
-def _line_by_line(new: Sequence[str], runs: Sequence[Sequence[str]]) -> Iterator[tuple[str, _Points | None]]:  # fmt: skip
+def _line_by_line(new: Sequence[str], runs: Sequence[Sequence[str]]) -> Iterator[tuple[str, _Points | None]]:
     kinds: list[dict[str, list[str]]] = []
     for run in runs:
         kinds.append(defaultdict(list))
@@ -575,7 +563,7 @@ def _line_by_line(new: Sequence[str], runs: Sequence[Sequence[str]]) -> Iterator
         elif not there and all(len(run) == len(new) for run in runs):
             said = [run[i] for run in runs]
         points = _as_said(line, said) if said else None
-        yield line, points and frozenset(((kind, at, where), word) for where, word in points)  # fmt: skip
+        yield line, points and frozenset(((kind, at, where), word) for where, word in points)
 
 
 def _as_said(new: str, said: Iterable[str]) -> _Points | None:
@@ -587,7 +575,7 @@ def _as_said(new: str, said: Iterable[str]) -> _Points | None:
     return _word_by_word(_in_line(first, new, ()), seen, once=not others)
 
 
-def _word_by_word(those: Iterable[Change], seen: Mapping[int, set[str | None]], *, once: bool) -> _Points | None:  # fmt: skip
+def _word_by_word(those: Iterable[Change], seen: Mapping[int, set[str | None]], *, once: bool) -> _Points | None:
     out: set[tuple[Any, str]] = set()
     for change in those:
         if not (words := _words(change.place)):
@@ -604,7 +592,7 @@ def _word_by_word(those: Iterable[Change], seen: Mapping[int, set[str | None]], 
     return frozenset(out)
 
 
-def _could_say(change: Change, here: Sequence[Collection[str | None]]) -> Collection[str] | None:  # fmt: skip
+def _could_say(change: Change, here: Sequence[Collection[str | None]]) -> Collection[str] | None:
     old, new, seen = change.old, change.new, {x for one in here for x in one}
     if new in seen:
         return ()
@@ -619,28 +607,26 @@ def _could_say(change: Change, here: Sequence[Collection[str | None]]) -> Collec
         return [new]
     if all(_kind(word) == "number" for word in fresh):
         numbers = [word for word in every if _kind(word) == "number"]
-        if not numbers or (any(map(_LETTER.search, fresh)) and not any(map(_LETTER.search, numbers))):  # fmt: skip
+        if not numbers or (any(map(_LETTER.search, fresh)) and not any(map(_LETTER.search, numbers))):
             return None
-        times = (sum(any(_kind(word) == "number" for word in text) for text in one) for one in texts)  # fmt: skip
+        times = (sum(any(_kind(word) == "number" for word in text) for text in one) for one in texts)
         return () if max(times) > 1 else fresh
-    drawn = len(words) == len(here) == 1 and sum(len(x) == 1 and _kind(x[0]) == "word" for x in texts[0]) > 1  # fmt: skip
+    drawn = len(words) == len(here) == 1 and sum(len(x) == 1 and _kind(x[0]) == "word" for x in texts[0]) > 1
     return fresh if drawn else None
 
 
-def compare(
-    old: Sequence[Files], new: Sequence[Files], plain: Sequence[Plain]
-) -> Compared:
+def compare(old: Sequence[Files], new: Sequence[Files], plain: Sequence[Plain]) -> Compared:
     clean, cleaned = plain[: len(old)], plain[len(old) :]
-    steady, drawn = _names([{c(name) for name in one} for one, c in zip(old, clean, strict=True)])  # fmt: skip
-    olds = [_by_name(_plainly(one, c), steady, drawn) for one, c in zip(old, clean, strict=True)]  # fmt: skip
-    news = [_by_name(_plainly(one, c), steady, drawn) for one, c in zip(new, cleaned, strict=True)]  # fmt: skip
+    steady, drawn = _names([{c(name) for name in one} for one, c in zip(old, clean, strict=True)])
+    olds = [_by_name(_plainly(one, c), steady, drawn) for one, c in zip(old, clean, strict=True)]
+    news = [_by_name(_plainly(one, c), steady, drawn) for one, c in zip(new, cleaned, strict=True)]
     ways: list[list[_Found]] = [[] for _ in new]
     unsure: list[list[tuple[_Found, _Points]]] = [[] for _ in new]
     unread: set[str] = set()
     restless: set[str] = set()
     known = {name for one in olds for name in one}
     for name in sorted(known):
-        trees = [read(one[name], name, c) for one, c in zip(olds, clean, strict=True) if name in one]  # fmt: skip
+        trees = [read(one[name], name, c) for one, c in zip(olds, clean, strict=True) if name in one]
         keys: _Keys = {}
         _learn(trees, (), keys)
         trees = [_renamed(tree, (), keys) for tree in trees]
@@ -656,7 +642,7 @@ def compare(
         for way, maybe, one, c in zip(ways, unsure, news, cleaned, strict=True):
             if name not in one:
                 if len(trees) == len(old):
-                    way.append(_found(name, Change((), "", GONE), Difference(name, "", _cut(_said(first)), GONE), moves))  # fmt: skip
+                    way.append(_found(name, Change((), "", GONE), Difference(name, "", _cut(_said(first)), GONE), moves))
                 continue
             tree = _renamed(read(one[name], name, c), (), keys)
             for change in changes(first, tree, loose):
@@ -669,17 +655,17 @@ def compare(
                             unread.add(f"{name}: {tree.why}")
                     else:
                         at = name, change.place
-                        maybe.append((found, frozenset(((at, where), word) for where, word in points)))  # fmt: skip
+                        maybe.append((found, frozenset(((at, where), word) for where, word in points)))
     open_ = [{point for _, points in maybe for point in points} for maybe in unsure]
     where = [{at for at, _ in points} for points in open_]
     for way, maybe in zip(ways, unsure, strict=True):
         for found, points in maybe:
-            if any(all(one in its or one[0] not in at for its, at in zip(open_, where, strict=True)) for one in points):  # fmt: skip
+            if any(all(one in its or one[0] not in at for its, at in zip(open_, where, strict=True)) for one in points):
                 way.append(found)
     for way, one, c in zip(ways, news, cleaned, strict=True):
         for name in sorted(one.keys() - known):
             said = _cut(_said(read(one[name], name, c)))
-            way.append(_found(name, Change((), GONE, ""), Difference(name, "", GONE, said), set()))  # fmt: skip
+            way.append(_found(name, Change((), GONE, ""), Difference(name, "", GONE, said), set()))
     always, once = _twice(ways)
     return Compared(
         _together(always),
@@ -707,7 +693,7 @@ def _texts(change: Change) -> set[_Text]:
         sides = change.line if change.line and inside else ()
     elif not tail:
         sides = ()
-    return {(new, line) for new, side in enumerate(sides) for line in (side or "").split("\n") if line.strip()}  # fmt: skip
+    return {(new, line) for new, side in enumerate(sides) for line in (side or "").split("\n") if line.strip()}
 
 
 def _found(name: str, change: Change, said: Difference, moves: set[_Text]) -> _Found:
@@ -715,7 +701,7 @@ def _found(name: str, change: Change, said: Difference, moves: set[_Text]) -> _F
     parts: set[Any]
     offers: set[Any] = set()
     if tail[1:] == ("gone",):
-        spots = [(name, (*place[:-1], tail[0] + i)) for i in range((change.old or "").count("\n") + 1)]  # fmt: skip
+        spots = [(name, (*place[:-1], tail[0] + i)) for i in range((change.old or "").count("\n") + 1)]
         parts = offers = {("gone", spot) for spot in spots}
         asks = {(form, spot) for form in ("gone", "at", "in") for spot in spots}
         form, others = "line", ("line", "word")
@@ -751,9 +737,9 @@ def _found(name: str, change: Change, said: Difference, moves: set[_Text]) -> _F
     )
 
 
-def _twice(ways: Sequence[Sequence[_Found]]) -> tuple[list[Difference], list[Difference]]:  # fmt: skip
+def _twice(ways: Sequence[Sequence[_Found]]) -> tuple[list[Difference], list[Difference]]:
     parts = _in_all([{part for one in way for part in one.parts} for way in ways])
-    offers = [{x for one in way if not one.parts & parts for x in one.offers} for way in ways]  # fmt: skip
+    offers = [{x for one in way if not one.parts & parts for x in one.offers} for way in ways]
     twice: list[Difference] = []
     once: list[Difference] = []
     for run, way in enumerate(ways):
@@ -780,7 +766,7 @@ def _plainly(files: Files, plain: Plain) -> Iterator[tuple[str, bytes | Blob]]:
     return ((plain(file), data) for file, data in sorted(files.items()))
 
 
-def _by_name[T](those: Iterable[tuple[str, T]], steady: set[str], drawn: set[str]) -> dict[str, T]:  # fmt: skip
+def _by_name[T](those: Iterable[tuple[str, T]], steady: set[str], drawn: set[str]) -> dict[str, T]:
     out: dict[str, T] = {}
     many: Counter[str] = Counter()
     for name, data in those:
@@ -800,19 +786,19 @@ def _learn(trees: Sequence[Any], at: Place, keys: _Keys) -> None:
     todo: list[tuple[Place, list[list[Any]]]] = [(at, [[tree] for tree in trees])]
     while todo:
         at, runs = todo.pop()
-        dicts = [those for run in runs if (those := [cast(dict[str, Any], x) for x in run if isinstance(x, dict)])]  # fmt: skip
+        dicts = [those for run in runs if (those := [cast(dict[str, Any], x) for x in run if isinstance(x, dict)])]
         if len(dicts) > 1:
-            steady, drawn = _names([{key for one in those for key in one} for those in dicts])  # fmt: skip
+            steady, drawn = _names([{key for one in those for key in one} for those in dicts])
             if drawn:
                 keys[at] = steady, drawn
-            behind: dict[str, list[list[Any]]] = defaultdict(lambda: [[] for _ in dicts])  # fmt: skip
+            behind: dict[str, list[list[Any]]] = defaultdict(lambda: [[] for _ in dicts])
             for i, those in enumerate(dicts):
                 for key, value in (pair for one in those for pair in one.items()):
                     if isinstance(value, (dict, list)) and not isinstance(value, Lines):
                         behind[key if key in steady else template(key)][i].append(value)
             todo += [((*at, key), inside) for key, inside in behind.items()]
-        lists = [[cast(list[Any], x) for x in run if isinstance(x, list) and not isinstance(x, Lines)] for run in runs]  # fmt: skip
-        members: list[list[Any]] = [[x for one in those for x in one if isinstance(x, (dict, list))] for those in lists]  # fmt: skip
+        lists = [[cast(list[Any], x) for x in run if isinstance(x, list) and not isinstance(x, Lines)] for run in runs]
+        members: list[list[Any]] = [[x for one in those for x in one if isinstance(x, (dict, list))] for those in lists]
         if sum(map(bool, members)) > 1:
             todo.append(((*at, None), members))
 
@@ -828,12 +814,12 @@ def _renamed(tree: Any, at: Place, keys: _Keys) -> Any:
     inside = (
         (key, _renamed(value, (*at, key if key in steady or template(key) not in drawn else template(key)), keys))
         for key, value in cast(dict[str, Any], tree).items()
-    )  # fmt: skip
+    )
     return _by_name(inside, steady, drawn)
 
 
 def _cut(text: str, to: int = CUT) -> str:
-    text = " / ".join(line.strip() for line in text.split("\n") if line.strip()) or EMPTY  # fmt: skip
+    text = " / ".join(line.strip() for line in text.split("\n") if line.strip()) or EMPTY
     return text if len(text) <= to else text[: to - 1] + "…"
 
 
@@ -844,7 +830,7 @@ def _shown(file: str, change: Change, *, text: bool) -> Difference:
             break
         if isinstance(step, int) and text:
             break
-        where += "[*]" if isinstance(step, int) else f".{step}" if step != "spaces" else ""  # fmt: skip
+        where += "[*]" if isinstance(step, int) else f".{step}" if step != "spaces" else ""
     old, new = change.old, change.new
     if change.around != ("", ""):
         old, new = change.around
@@ -892,13 +878,13 @@ def _far(one: Difference) -> tuple[float, float, float]:
     def measure(x: float) -> float:
         return math.copysign(math.log1p(abs(x)), x)
 
-    sides = ([float(x.replace(",", "")) for x in _NUMBER.findall(side or "")] for side in (one.old, one.new))  # fmt: skip
+    sides = ([float(x.replace(",", "")) for x in _NUMBER.findall(side or "")] for side in (one.old, one.new))
     steps = [
         (
             b - a,
             measure(b) - measure(a),
             (b - a) / max(abs(a), abs(b)) if a and b else b - a,
-        )  # fmt: skip
+        )
         for a, b in zip(*sides, strict=False)
         if a != b
     ]

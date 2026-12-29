@@ -52,17 +52,10 @@ _MOST: Final = 3
 
 def validate(raw: Mapping[str, Any]) -> Row:
     if wrong := next((key for key in raw if key != "ignore"), ""):
-        raise HarnessError(
-            "workspace_policy_invalid", detail={"key": f"neighbours.{wrong}"}
-        )
+        raise HarnessError("workspace_policy_invalid", detail={"key": f"neighbours.{wrong}"})
     ignore: object = raw.get("ignore", [])
-    if not isinstance(ignore, list) or not all(
-        isinstance(one, str) and one and one.isprintable()
-        for one in cast(list[object], ignore)
-    ):
-        raise HarnessError(
-            "workspace_policy_invalid", detail={"key": "neighbours.ignore"}
-        )
+    if not isinstance(ignore, list) or not all(isinstance(one, str) and one and one.isprintable() for one in cast(list[object], ignore)):
+        raise HarnessError("workspace_policy_invalid", detail={"key": "neighbours.ignore"})
     return {"ignore": ignore}
 
 
@@ -148,9 +141,7 @@ def _where(things: Collection[Mapping[str, Any]]) -> str:
     for thing in things:
         files.setdefault((thing["repo"], thing["path"]), []).append(thing["place"])
     said = [
-        f"{migration_view.listed(named)} in {path} ({repo})"
-        if (named := sorted(filter(None, places)))
-        else f"{path} ({repo})"
+        f"{migration_view.listed(named)} in {path} ({repo})" if (named := sorted(filter(None, places))) else f"{path} ({repo})"
         for (repo, path), places in files.items()
     ]
     more = f", and in {len(said) - 2} more files" if len(said) > 2 else ""
@@ -176,9 +167,7 @@ def state_of(peer: Mapping[str, Any], now: float) -> str:
     else:
         said = f"resting for {since(now - peer['last'])}"
     silent = now - peer["heard"]
-    return said + (
-        f", machine last heard {since(silent)} ago" if silent > SILENT_S else ""
-    )
+    return said + (f", machine last heard {since(silent)} ago" if silent > SILENT_S else "")
 
 
 def numbered(thing: Row) -> bool:
@@ -216,13 +205,10 @@ def about(things: list[Row], now: float) -> list[str]:
     elif light:
         way = f"Write to it only if your lines meet: {send(*to, peer['state'])}"
     else:
-        way = (
-            "Settle it directly with that thread, and copy the lead only on a decision. "
-            + (
-                f"Write to it now: {send(*to, peer['state'])}"
-                if peer["begins"]
-                else f"It has been told to write to you, so answer there. If nothing has come by your next turn: {send(*to, peer['state'])}"
-            )
+        way = "Settle it directly with that thread, and copy the lead only on a decision. " + (
+            f"Write to it now: {send(*to, peer['state'])}"
+            if peer["begins"]
+            else f"It has been told to write to you, so answer there. If nothing has come by your next turn: {send(*to, peer['state'])}"
         )
     return [said_once.about(f"{peer['peer']} {place}", first), way]
 
@@ -234,9 +220,7 @@ def _joined(peer: str, thing: str, who: str | None) -> Row:
 def _by_peer(things: Iterable[Row]) -> dict[str, list[Row]]:
     found: dict[str, list[Row]] = {}
     for one in things:
-        found.setdefault(one["peer"] or f"\t{one['repo']}\t{one['path']}", []).append(
-            one
-        )
+        found.setdefault(one["peer"] or f"\t{one['repo']}\t{one['path']}", []).append(one)
     return found
 
 
@@ -314,9 +298,7 @@ def news(state: Path, me: Collection[str], now: float) -> str:
     first = sorted(peers.values(), key=rank)
     out = [line for things in first[:_MOST] for line in about(things, now)]
     if len(peers) > _MOST:
-        out.append(
-            f"{len(peers) - _MOST} more threads change the same places as you: {MORE}."
-        )
+        out.append(f"{len(peers) - _MOST} more threads change the same places as you: {MORE}.")
     if forgotten := [one for one in said if one.get("pull")]:
         from harness_core import pulls
 
@@ -326,9 +308,7 @@ def news(state: Path, me: Collection[str], now: float) -> str:
     return "\n".join(out)
 
 
-def once(
-    state: Path, me: str, held: Iterable[tuple[str, str, bool]], now: float
-) -> set[tuple[str, str]]:
+def once(state: Path, me: str, held: Iterable[tuple[str, str, bool]], now: float) -> set[tuple[str, str]]:
     rows = {(peer, path): here for peer, path, here in held}
     if not _t3(me) or not store(state).is_file():
         return {*rows}
@@ -338,13 +318,7 @@ def once(
             last: float | None = db.execute(ask).fetchone()[0]
             if last is None or not 0 <= now - last < SILENT_S:
                 return {*rows}
-            asked = json.dumps(
-                [
-                    [f"claim\t{peer}", path]
-                    for (peer, path), here in rows.items()
-                    if here or not _t3(peer)
-                ]
-            )
+            asked = json.dumps([[f"claim\t{peer}", path] for (peer, path), here in rows.items() if here or not _t3(peer)])
             add = """INSERT INTO told(me, peer, thing, since, latest, at, settled, said) SELECT ?1, value ->> 0, value ->> 1, ?2, ?2, ?2, 2, '{}' FROM json_each(?3)
                       WHERE 1 ON CONFLICT(me, peer, thing) DO NOTHING RETURNING peer, thing"""
             new = db.execute(add, (me, now, asked)).fetchall()
@@ -420,11 +394,7 @@ def leaves(state: Path) -> None:
 
 def noted(state: Path) -> list[Path]:
     folder = store(state).parent / "asked"
-    return (
-        [note for note in folder.iterdir() if not note.suffix]
-        if folder.is_dir()
-        else []
-    )
+    return [note for note in folder.iterdir() if not note.suffix] if folder.is_dir() else []
 
 
 def asked(state: Path) -> list[str]:
@@ -474,9 +444,7 @@ def switched_on() -> bool:
     )
 
 
-_CHANGES: Final = frozenset(
-    "Bash Edit MultiEdit Write NotebookEdit apply_patch shell exec_command run_command write_file edit_file".split()
-)
+_CHANGES: Final = frozenset("Bash Edit MultiEdit Write NotebookEdit apply_patch shell exec_command run_command write_file edit_file".split())
 
 
 def _call(payload: Mapping[str, Any]) -> Row:
@@ -500,9 +468,7 @@ def _edited(payload: Mapping[str, Any], folder: str) -> Path:
 def at_event(payload: Mapping[str, Any], state: Path, tells: bool = True) -> str:
     me = os.environ.get("T3CODE_THREAD_ID", "")
     folders: object = payload.get("workspacePaths")
-    folder = payload.get("cwd") or (
-        next(iter(cast(list[object], folders)), "") if isinstance(folders, list) else ""
-    )
+    folder = payload.get("cwd") or (next(iter(cast(list[object], folders)), "") if isinstance(folders, list) else "")
     if not me or not isinstance(folder, str) or not folder or not switched_on():
         return ""
     tool = payload.get("tool_name") or _call(payload).get("name")
@@ -541,12 +507,8 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
         if not db:
             return {}
         kept = migration_view.kept(db, "counts", "here", "unread", "waits", "full")
-        machines = db.execute(
-            "SELECT id, name, heard FROM machines ORDER BY name"
-        ).fetchall()
-        problems = db.execute(
-            "SELECT name, problem, tried FROM lines WHERE problem <> '' ORDER BY name"
-        ).fetchall()
+        machines = db.execute("SELECT id, name, heard FROM machines ORDER BY name").fetchall()
+        problems = db.execute("SELECT name, problem, tried FROM lines WHERE problem <> '' ORDER BY name").fetchall()
         mine = db.execute(
             """SELECT t.peer, t.said, p.said, t.at, t.settled FROM told t LEFT JOIN peers p ON p.peer = t.peer
                 WHERE t.me IN (SELECT value FROM json_each(?)) AND t.settled < 2 ORDER BY t.latest DESC""",
@@ -560,9 +522,7 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
     unread: dict[str, list[str]] = kept.get("unread", {})
     heard_ = {id_: (name, now if id_ == here else at) for id_, name, at in machines}
     waits: list[Row] = [
-        {**row, "machine": name, "heard": at}
-        for row in kept.get("waits", [])
-        for name, at in [heard_.get(row["environment"], (row["environment"], now))]
+        {**row, "machine": name, "heard": at} for row in kept.get("waits", []) for name, at in [heard_.get(row["environment"], (row["environment"], now))]
     ]
     return {
         "trouble": "",
@@ -579,10 +539,7 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
             for id_, name, heard in machines
         ],
         "not_reached": [dict(name=n, problem=p, tried=t) for n, p, t in problems],
-        "overlaps": [
-            {**_joined(peer, thing, who), "told": at, "settled": bool(settled)}
-            for peer, thing, who, at, settled in mine
-        ],
+        "overlaps": [{**_joined(peer, thing, who), "told": at, "settled": bool(settled)} for peer, thing, who, at, settled in mine],
         "waiting_here": waiting,
         "queues": waits,
     }
@@ -596,51 +553,32 @@ def _waits(thing: Row) -> bool:
 def short(found: Row, now: float, always: bool = True) -> list[str]:
     if not found:
         return []
-    others = [
-        (m["name"], m["heard"], m["threads"])
-        for m in found["machines"]
-        if not m["here"]
-    ]
+    others = [(m["name"], m["heard"], m["threads"]) for m in found["machines"] if not m["here"]]
     names = [line["name"] for line in found["not_reached"]]
     names += [m["name"] for m in found["machines"] if m["unread"]]
-    out = (
-        ["Other machines: " + " · ".join(named(others, now)) + "."]
-        if others and always
-        else []
-    )
+    out = ["Other machines: " + " · ".join(named(others, now)) + "."] if others and always else []
     if found["trouble"] and always:
         out.append(found["trouble"])
     if names and always:
-        out.append(
-            f"Threads on {migration_view.listed([*dict.fromkeys(names)])} may be missing here, {MORE}."
-        )
+        out.append(f"Threads on {migration_view.listed([*dict.fromkeys(names)])} may be missing here, {MORE}.")
     if waits := [*_by_peer(filter(_waits, found["overlaps"])).values()]:
         from harness_core import threads
 
         first, rest = waits[0], len(waits) - 1
         with_ = threads.one_line(first[0]["title"], 50)
         and_ = f", and with {rest} more" if rest else ""
-        out.append(
-            f'Not settled yet: {first[0]["path"]} with "{with_}"{and_} ({MORE}).'
-        )
+        out.append(f'Not settled yet: {first[0]["path"]} with "{with_}"{and_} ({MORE}).')
     return out
 
 
 def full(found: Row, now: float) -> list[str]:
-    of = {
-        m["name"]: m["full"]
-        for m in found.get("machines", [])
-        if m["full"] and not m["here"] and 0 <= now - m["heard"] < HEARS_S
-    }
+    of = {m["name"]: m["full"] for m in found.get("machines", []) if m["full"] and not m["here"] and 0 <= now - m["heard"] < HEARS_S}
     of |= {
         line["name"]: line["problem"].removeprefix(FULL).strip()
         for line in found.get("not_reached", [])
         if line["problem"].startswith(FULL) and 0 <= now - line["tried"] < HEARS_S
     }
-    return [
-        f"Disk of {name}, where nobody has heard it: {why} Tell your user."
-        for name, why in of.items()
-    ]
+    return [f"Disk of {name}, where nobody has heard it: {why} Tell your user." for name, why in of.items()]
 
 
 def render(found: Row, now: float, most: int = 5) -> list[str]:
@@ -651,9 +589,7 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
     out += ["All machines: " + " · ".join(named(rows, now))] if rows else []
     out += [f"  {m['name']}: {why}" for m in found["machines"] for why in m["unread"]]
     for line in found["not_reached"]:
-        out.append(
-            f"Not reached: {line['name']} ({line['problem']}), tried {since(now - line['tried'])} ago"
-        )
+        out.append(f"Not reached: {line['name']} ({line['problem']}), tried {since(now - line['tried'])} ago")
     from harness_core import waiting
 
     out += full(found, now)
@@ -661,9 +597,7 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
     peers = _by_peer(found["overlaps"])
     if peers:
         out.append(f"Same place as you: {len(peers)} other thread(s)")
-    for things in sorted(peers.values(), key=lambda of: not any(map(_waits, of)))[
-        :most
-    ]:
+    for things in sorted(peers.values(), key=lambda of: not any(map(_waits, of)))[:most]:
         one = things[0]
         known = (
             "not answered yet"
@@ -675,20 +609,11 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
             else "there before you were told"
         )
         if one.get("crowd"):
-            out.append(
-                f"  * {one['crowd']} threads: {_where(things)} · what everybody touches belongs in `[neighbours] ignore`"
-                " of the project's .harness.toml"
-            )
+            out.append(f"  * {one['crowd']} threads: {_where(things)} · what everybody touches belongs in `[neighbours] ignore` of the project's .harness.toml")
             continue
         known += " · " + said.strip(" .") if (said := _lines(things)) else ""
-        way = (
-            "finished, don't write there"
-            if one["finished"]
-            else send(*address(one["peer"]), one["state"])
-        )
-        out.append(
-            f"  * {called(one)} on {one['machine']}: {_where(things)} · {known} · {way}"
-        )
+        way = "finished, don't write there" if one["finished"] else send(*address(one["peer"]), one["state"])
+        out.append(f"  * {called(one)} on {one['machine']}: {_where(things)} · {known} · {way}")
     if len(peers) > most:
         out.append(f"  * {len(peers) - most} more: harness radar --json")
     return out

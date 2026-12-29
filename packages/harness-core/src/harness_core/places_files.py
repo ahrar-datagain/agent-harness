@@ -34,9 +34,7 @@ _SETTINGS: Final = {
     ".local",
 }
 AREAS: Final = ("/dev/shm/", "/tmp/", "/var/tmp/")
-_PATH: Final = re.compile(
-    r"(?<![\w:/.@$-])(~?/[^\s`'\"<>|;,()\[\]]+|[\w.-]+/[^\s`'\"<>|;,()\[\]]+)"
-)
+_PATH: Final = re.compile(r"(?<![\w:/.@$-])(~?/[^\s`'\"<>|;,()\[\]]+|[\w.-]+/[^\s`'\"<>|;,()\[\]]+)")
 _END: Final = ".:!?*"
 _ENV: Final = re.compile(r"/\.env(\.[^/]*)?(/|$)")
 _HOME: Final = re.compile(r"\$(HOME\b|\{HOME\})(?=/)")
@@ -72,17 +70,12 @@ class Look:
             raise _Over(f"{LOOK_S:g} s file check limit")
 
         self.check()
-        if (
-            threading.current_thread() is not threading.main_thread()
-            or signal.getitimer(signal.ITIMER_REAL)[0]
-        ):
+        if threading.current_thread() is not threading.main_thread() or signal.getitimer(signal.ITIMER_REAL)[0]:
             yield
         else:
             before = signal.signal(signal.SIGALRM, expired)
             try:
-                signal.setitimer(
-                    signal.ITIMER_REAL, max(0.000001, self.end - time.monotonic())
-                )
+                signal.setitimer(signal.ITIMER_REAL, max(0.000001, self.end - time.monotonic()))
                 yield
             finally:
                 signal.setitimer(signal.ITIMER_REAL, 0)
@@ -154,9 +147,7 @@ class Parcel:
             reasons = groups[name]
             why = ", ".join(reasons)
             count = reasons.total()
-            number = (
-                f"{count} file{'s' if count != 1 else ''}, " if name in folders else ""
-            )
+            number = f"{count} file{'s' if count != 1 else ''}, " if name in folders else ""
             path = screen.line(name, screen.MOST)
             if len(path) > 62:
                 path = path[:17] + "…" + path[-44:]
@@ -183,9 +174,7 @@ def rules(config: paths.HarnessPaths) -> Rules:
         some = cast(list[object], open_) if isinstance(open_, list) else [None]
         fits = [one for one in some if isinstance(one, str) and one]
         if len(fits) < len(some) or not at.is_absolute() or not at.exists():
-            raise Stays(
-                f"`[places.shut]` of host.toml names something that isn't there, or without a list of patterns ({name})"
-            )
+            raise Stays(f"`[places.shut]` of host.toml names something that isn't there, or without a list of patterns ({name})")
         found[at] = fits
     return Rules(take, last, found, slots)
 
@@ -212,9 +201,7 @@ def _words(text: str) -> list[str]:
     return [*found]
 
 
-def _changed(
-    repo: Path, prefix: str, paths: Sequence[str], skipped: Skipped, look: Look
-) -> None:
+def _changed(repo: Path, prefix: str, paths: Sequence[str], skipped: Skipped, look: Look) -> None:
     try:
         with within(look.end - time.monotonic()):
             rows = own_changes.ask(
@@ -259,13 +246,7 @@ def _is_shut(at: str, shut: Shut, *, directory: bool = False) -> bool:
         for up in (Path(way), *Path(way).parents) if shut else ():
             with suppress(OSError):
                 open_ = shut.get(_number(up))
-                if (
-                    open_ is not None
-                    and not (directory and open_)
-                    and not any(
-                        Path(way).relative_to(up).full_match(some) for some in open_
-                    )
-                ):
+                if open_ is not None and not (directory and open_) and not any(Path(way).relative_to(up).full_match(some) for some in open_):
                     return True
     return False
 
@@ -285,12 +266,7 @@ def _private(at: str, home: Path) -> str:
 
 
 def _by_name(text: str, folder: Path, shut: Iterable[Path]) -> list[str]:
-    return [
-        str(one)
-        for one in shut
-        if one.is_relative_to(folder)
-        and re.search(rf"(?<![\w/.~-]){re.escape(one.name)}/?(?![\w/-])", text)
-    ]
+    return [str(one) for one in shut if one.is_relative_to(folder) and re.search(rf"(?<![\w/.~-]){re.escape(one.name)}/?(?![\w/-])", text)]
 
 
 def has_secret(data: bytes) -> bool:
@@ -304,9 +280,7 @@ def has_secret(data: bytes) -> bool:
     return any(hit.pattern_id != "scan.unsupported" for hit in hits)
 
 
-def _below(
-    at: Path, home: Path, shut: Shut, skipped: Skipped, look: Look
-) -> list[Path]:
+def _below(at: Path, home: Path, shut: Shut, skipped: Skipped, look: Look) -> list[Path]:
     found: list[Path] = []
     todo = [at]
     while todo:
@@ -318,19 +292,11 @@ def _below(
                     continue
                 way = Path(item.path)
                 directory = item.is_dir(follow_symlinks=False)
-                if (
-                    item.name == ".git"
-                    or directory
-                    and (str(way) in look.projects or (way / ".git").exists())
-                ):
+                if item.name == ".git" or directory and (str(way) in look.projects or (way / ".git").exists()):
                     raise _Over("another project")
                 if not directory:
                     look.check(file=True)
-                if (
-                    _is_shut(item.path, shut, directory=directory)
-                    or _private(item.path, home)
-                    or "/.t3/worktrees/" in item.path
-                ):
+                if _is_shut(item.path, shut, directory=directory) or _private(item.path, home) or "/.t3/worktrees/" in item.path:
                     _skip(
                         skipped,
                         _name(item.path, home) or item.path,
@@ -393,21 +359,10 @@ def named(
     if checkout and root in trees.values():
         words.extend(re.findall(r"(?<![\w/.-])[\w-]+\.[\w.-]*\w(?![\w/-])", text))
     closed = {_number(one): open_ for one, open_ in shut.items()}
-    inner = [
-        str(one / word)
-        for word in words
-        for one in shut
-        if not word.startswith(("/", "~/")) and os.path.lexists(one / word)
-    ]
-    for word in dict.fromkeys(
-        (*words, *inner, *_by_name(text, folder, (*shut, *trees)))
-    ):
+    inner = [str(one / word) for word in words for one in shut if not word.startswith(("/", "~/")) and os.path.lexists(one / word)]
+    for word in dict.fromkeys((*words, *inner, *_by_name(text, folder, (*shut, *trees)))):
         far = word.startswith(("/", "~/"))
-        at = Path(
-            os.path.normpath(
-                home / word[2:] if word.startswith("~/") else folder / word
-            )
-        )
+        at = Path(os.path.normpath(home / word[2:] if word.startswith("~/") else folder / word))
         if at == folder:
             continue
         real = os.path.realpath(at)
@@ -431,11 +386,7 @@ def named(
             parcel.paths[word] = name
         if hit is not None:
             base = trees[hit]
-            relative = (
-                resolved.relative_to(base)
-                if resolved.is_relative_to(base)
-                else at.relative_to(hit)
-            )
+            relative = resolved.relative_to(base) if resolved.is_relative_to(base) else at.relative_to(hit)
             prefix = _name(str(base), home) or str(base)
             canonical = f"{prefix}/{relative}" if relative.parts else prefix
             parcel.labels.setdefault(canonical, word)
@@ -454,9 +405,7 @@ def named(
         if auto and (setting(name) or setting(_name(real, home))):
             if directory:
                 _skip(skipped, name, "settings folder on this machine")
-            elif (
-                setting(name) and name.count("/") > 1 and not secret_files.by_path(name)
-            ):
+            elif setting(name) and name.count("/") > 1 and not secret_files.by_path(name):
                 parcel.settings.append(name)
             continue
         if why := _private(str(at), home):
@@ -476,16 +425,12 @@ def named(
             if auto:
                 _skip(skipped, name, "hidden folder on this machine")
             continue
-        if directory and (
-            at.parent == home or real == str(home) or Path(real).parent == home
-        ):
+        if directory and (at.parent == home or real == str(home) or Path(real).parent == home):
             if not auto:
                 raise Stays("the task names a top-level folder")
             _skip(skipped, name, "top-level folder on this machine")
             continue
-        if not at.is_relative_to(folder) and any(
-            (up / ".git").exists() for up in (at, *at.parents)
-        ):
+        if not at.is_relative_to(folder) and any((up / ".git").exists() for up in (at, *at.parents)):
             if auto:
                 _skip(skipped, name, "another project")
             continue
@@ -504,9 +449,7 @@ def named(
                     children = [Path(real)]
                 for child in children:
                     label = f"{name}/{child.relative_to(at)}" if directory else name
-                    if label not in sent and (
-                        one := _read(child, room - size, look, group, label)
-                    ):
+                    if label not in sent and (one := _read(child, room - size, look, group, label)):
                         found.append(one)
                         size += len(one.data)
         except (_Over, OSError) as exc:
@@ -520,11 +463,7 @@ def named(
             skipped.update(group)
         if directory and not _is_shut(str(at), closed):
             parcel.folders.append(name)
-        goes = (
-            parcel.own
-            if name.startswith("~/.") or at.is_relative_to(folder)
-            else parcel.files
-        )
+        goes = parcel.own if name.startswith("~/.") or at.is_relative_to(folder) else parcel.files
         goes.extend(found)
         sent.update(one.name for one in found)
         room -= size
@@ -538,20 +477,12 @@ def _reference(name: str) -> bool:
 
 
 def setting(name: str) -> bool:
-    return (
-        name.startswith("~/")
-        and name[2:].partition("/")[0] in _SETTINGS
-        and not _reference(name)
-    )
+    return name.startswith("~/") and name[2:].partition("/")[0] in _SETTINGS and not _reference(name)
 
 
 def there(text: str, parcel: Parcel, home: str) -> str:
     turned = {
-        word: home + name[1:]
-        for word, name in parcel.paths.items()
-        if name.startswith("~/")
-        and home + name[1:] != word
-        and name not in (parcel.skipped or {})
+        word: home + name[1:] for word, name in parcel.paths.items() if name.startswith("~/") and home + name[1:] != word and name not in (parcel.skipped or {})
     }
     if not turned:
         return text

@@ -20,13 +20,13 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _RUNS: {**dict.fromkeys(("run_id", "thread_id", "provider", "status", "completed_at"), "TEXT"), "ordinal": "INTEGER"},
     _ITEMS: {**dict.fromkeys(("turn_item_id", "run_id", "type", "updated_at", "payload_json"), "TEXT"), "ordinal": "INTEGER"},
     _PROJECTS: dict.fromkeys(("project_id", "workspace_root"), "TEXT"),
-}  # fmt: skip
+}
 _INDEXES: Final = {
     _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
     _ITEMS + "_run_ordinal_idx": ("run_id", "ordinal"),
 }
 OWN_FILES: Final = ("claudeAgent", "codex")
-_ABOUT: Final = "json_extract(i.payload_json, '$.text', '$.toolName', '$.input', '$.title', '$.fileName', '$.pattern')"  # fmt: skip
+_ABOUT: Final = "json_extract(i.payload_json, '$.text', '$.toolName', '$.input', '$.title', '$.fileName', '$.pattern')"
 _ASKED: Final = f"""
     SELECT r.thread_id, i.turn_item_id, i.type, coalesce(json_extract(i.payload_json, '$.completedAt'), i.updated_at), {_ABOUT}, i.run_id, r.status,
            coalesce(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root, '')
@@ -38,17 +38,17 @@ _ASKED: Final = f"""
 """
 FIRST_S: Final = 16 * 86_400
 MESSAGE: Final = "assistant_message"
-_KINDS: Final = (MESSAGE, "command_execution", "dynamic_tool", "file_change", "file_search", "web_search", "subagent")  # fmt: skip
+_KINDS: Final = (MESSAGE, "command_execution", "dynamic_tool", "file_change", "file_search", "web_search", "subagent")
 
 
 def rows(since: Mapping[str, float]) -> dict[str, list[Row]]:
-    asked = [(thread, datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%dT%H:%M:%S")) for thread, at in since.items()]  # fmt: skip
-    functions, found = ("coalesce", "json_extract", "json_valid"), defaultdict[str, list[Row]](list)  # fmt: skip
+    asked = [(thread, datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%dT%H:%M:%S")) for thread, at in since.items()]
+    functions, found = ("coalesce", "json_extract", "json_valid"), defaultdict[str, list[Row]](list)
     try:
         with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=functions) as db:
-            for thread, *row in db.execute(_ASKED, (json.dumps(asked), *OWN_FILES, *_KINDS)):  # fmt: skip
+            for thread, *row in db.execute(_ASKED, (json.dumps(asked), *OWN_FILES, *_KINDS)):
                 found[thread].append(tuple(row))
     except HarnessError as exc:
         if exc.code != "t3_run_source_missing":
             raise
-    return {thread: sorted(some, key=lambda row: row[2]) for thread, some in found.items()}  # fmt: skip
+    return {thread: sorted(some, key=lambda row: row[2]) for thread, some in found.items()}

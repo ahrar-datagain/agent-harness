@@ -44,16 +44,12 @@ def _read_text(path: Path, missing: str) -> str:
     except FileNotFoundError:
         raise LeakError(missing, rule="S10") from None
     except OSError as exc:
-        raise LeakError(
-            "leak_list_unreadable", rule="S10", detail={"errno": exc.errno or 0}
-        ) from None
+        raise LeakError("leak_list_unreadable", rule="S10", detail={"errno": exc.errno or 0}) from None
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError as error:
         number = len((data[: error.start].decode("utf-8") + "?").splitlines())
-        raise LeakError(
-            "leak_list_not_utf8", rule="S10", detail={"line": number}
-        ) from None
+        raise LeakError("leak_list_not_utf8", rule="S10", detail={"line": number}) from None
 
 
 @final
@@ -62,9 +58,7 @@ class Salt:
 
     def __init__(self, key: bytes) -> None:
         if len(key) < SALT_MIN_BYTES:
-            raise LeakError(
-                "leak_salt_too_short", rule="S10", detail={"min_bytes": SALT_MIN_BYTES}
-            )
+            raise LeakError("leak_salt_too_short", rule="S10", detail={"min_bytes": SALT_MIN_BYTES})
         self._key = key
         self._join_key = hmac.digest(key, _JOIN_LABEL, "sha256")
         self._prefix_key = hmac.digest(key, _PREFIX_LABEL, "sha256")
@@ -79,9 +73,7 @@ class Salt:
         return cls(key)
 
     def entry_mac(self, normal: str) -> str:
-        return hmac.digest(
-            self._key, normal.encode("utf-8", "surrogatepass"), "sha256"
-        ).hex()
+        return hmac.digest(self._key, normal.encode("utf-8", "surrogatepass"), "sha256").hex()
 
     def join_mac(self, mac: str, join: str) -> str:
         data = bytes.fromhex(mac) + join.encode("utf-8", "surrogatepass")
@@ -129,9 +121,7 @@ class Denylist:
             if entry.startswith("re:"):
                 source = entry[3:]
                 if not source:
-                    raise LeakError(
-                        "leak_denylist_bad_line", rule="S10", detail={"line": number}
-                    )
+                    raise LeakError("leak_denylist_bad_line", rule="S10", detail={"line": number})
                 try:
                     rx = re.compile(source, re.IGNORECASE)
                 except (
@@ -140,9 +130,7 @@ class Denylist:
                     RecursionError,
                     ValueError,
                 ):
-                    raise LeakError(
-                        "leak_denylist_bad_regex", rule="S10", detail={"line": number}
-                    ) from None
+                    raise LeakError("leak_denylist_bad_regex", rule="S10", detail={"line": number}) from None
                 if rx.search("") is not None:
                     raise LeakError(
                         "leak_denylist_regex_matches_empty",
@@ -159,9 +147,7 @@ class Denylist:
                 capture.add(OPEN_RIGHT)
                 entry = entry[:-1]
             if not entry or entry != entry.strip() or "*" in entry:
-                raise LeakError(
-                    "leak_denylist_bad_star", rule="S10", detail={"line": number}
-                )
+                raise LeakError("leak_denylist_bad_star", rule="S10", detail={"line": number})
             if len(entry.encode("utf-8", "surrogatepass")) > OVERLAP_BYTES:
                 raise LeakError(
                     "leak_denylist_entry_too_long",
@@ -219,14 +205,9 @@ class Denylist:
         for _, normal, tokens, profile in self._literals:
             mac = salt.entry_mac(normal)
             tags = ".".join(sorted(salt.join_mac(mac, join) for join in profile)) or "-"
-            lines.append(
-                f"hmac-sha256:{mac}:{tokens}:{len(normal)}:{salt.prefix_fp(normal[:q])}:{tags}"
-            )
+            lines.append(f"hmac-sha256:{mac}:{tokens}:{len(normal)}:{salt.prefix_fp(normal[:q])}:{tags}")
         lines.sort()
-        header = (
-            f"# agent-harness leak-denylist.sealed v3 salt-id={salt.id} q={q} entries={len(lines)}"
-            f" regex-local-only={len(self._regexes)}"
-        )
+        header = f"# agent-harness leak-denylist.sealed v3 salt-id={salt.id} q={q} entries={len(lines)} regex-local-only={len(self._regexes)}"
         return "\n".join([header, *lines]) + "\n"
 
     def __repr__(self) -> str:
@@ -255,11 +236,7 @@ class SealedDenylist:
 
     @classmethod
     def parse(cls, text: str) -> Self:
-        rows = [
-            (n, line.strip())
-            for n, line in enumerate(text.splitlines(), start=1)
-            if line.strip()
-        ]
+        rows = [(n, line.strip()) for n, line in enumerate(text.splitlines(), start=1) if line.strip()]
         if not rows:
             raise LeakError("leak_sealed_bad_line", rule="S10", detail={"line": 1})
         if re.match(r"# agent-harness leak-denylist\.sealed v[12] ", rows[0][1]):
@@ -270,9 +247,7 @@ class SealedDenylist:
             )
         header = _HEADER_RE.fullmatch(rows[0][1])
         if header is None:
-            raise LeakError(
-                "leak_sealed_bad_line", rule="S10", detail={"line": rows[0][0]}
-            )
+            raise LeakError("leak_sealed_bad_line", rule="S10", detail={"line": rows[0][0]})
         q = int(header.group("q"))
         entries: list[tuple[str, int, str]] = []
         profiles: list[Profile] = []
@@ -281,28 +256,16 @@ class SealedDenylist:
         for number, line in rows[1:]:
             m = _LINE_RE.fullmatch(line)
             if m is None or int(m.group("len")) < max(q, 1):
-                raise LeakError(
-                    "leak_sealed_bad_line", rule="S10", detail={"line": number}
-                )
+                raise LeakError("leak_sealed_bad_line", rule="S10", detail={"line": number})
             mac, tags = m.group("mac", "joins")
             info = int(m.group("len")), m.group("fp")
             profile = frozenset(tags.split(".")) if tags != "-" else frozenset[str]()
-            if (
-                (mac, tags) in seen
-                or lengths.setdefault(mac, info) != info
-                or (profile and ".".join(sorted(profile)) != tags)
-            ):
-                raise LeakError(
-                    "leak_sealed_bad_line", rule="S10", detail={"line": number}
-                )
+            if (mac, tags) in seen or lengths.setdefault(mac, info) != info or (profile and ".".join(sorted(profile)) != tags):
+                raise LeakError("leak_sealed_bad_line", rule="S10", detail={"line": number})
             seen.add((mac, tags))
             profiles.append(profile)
             entries.append((mac, *info))
-        if (
-            len(entries) != int(header.group("n"))
-            or q != _prefix_length(size for _, size, _ in entries)
-            or (entries and q < MIN_ENTRY_CHARS)
-        ):
+        if len(entries) != int(header.group("n")) or q != _prefix_length(size for _, size, _ in entries) or (entries and q < MIN_ENTRY_CHARS):
             raise LeakError(
                 "leak_sealed_bad_header",
                 rule="S10",

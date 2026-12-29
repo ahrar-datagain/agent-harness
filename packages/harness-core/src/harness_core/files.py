@@ -81,9 +81,7 @@ def _hold_dir(path: str, *, create: bool) -> None:
             continue
         except OSError as exc:
             if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                raise _unsafe(
-                    path, "symlink" if os.path.islink(path) else "not_dir"
-                ) from None
+                raise _unsafe(path, "symlink" if os.path.islink(path) else "not_dir") from None
             raise os_error("file", exc, paths=[path]) from None
         try:
             info = os.fstat(fd)
@@ -130,15 +128,11 @@ def _create_parent(path: str) -> None:
         raise os_error("file", exc, paths=[path]) from None
 
 
-def ensure_private_dir(
-    path: str | os.PathLike[str], *, base: str | os.PathLike[str] | None = None
-) -> Path:
+def ensure_private_dir(path: str | os.PathLike[str], *, base: str | os.PathLike[str] | None = None) -> Path:
     target = os.path.normpath(os.path.abspath(path))
     top = os.path.normpath(os.path.abspath(base)) if base is not None else target
     if target != top and not target.startswith(top.rstrip(os.sep) + os.sep):
-        raise HarnessError(
-            "file_path_invalid", paths=[target], detail={"reason": "outside_base"}
-        )
+        raise HarnessError("file_path_invalid", paths=[target], detail={"reason": "outside_base"})
     held = [target]
     current = target
     while current != top:
@@ -152,9 +146,7 @@ def ensure_private_dir(
     return Path(target)
 
 
-def _check_regular(
-    fd: int, path: str | os.PathLike[str], *, mode: int = FILE_MODE
-) -> os.stat_result:
+def _check_regular(fd: int, path: str | os.PathLike[str], *, mode: int = FILE_MODE) -> os.stat_result:
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode):
         raise _unsafe(path, "not_regular")
@@ -200,9 +192,7 @@ def _sync(fd: int) -> None:
                 if exc.errno not in (errno.ENOTSUP, errno.EINVAL, errno.ENOTTY):
                     raise
                 reason = errno.errorcode[exc.errno]
-        logging.getLogger(__name__).warning(
-            "file_full_sync_unavailable reason=%s fallback=fsync", reason
-        )
+        logging.getLogger(__name__).warning("file_full_sync_unavailable reason=%s fallback=fsync", reason)
     os.fsync(fd)
 
 
@@ -228,9 +218,7 @@ def atomic_write(
         raise HarnessError("file_mode_invalid")
     target = os.path.abspath(path)
     parent, name = os.path.split(target)
-    temp = (
-        _temp_name if _temp_name is not None else f".{name}.{secrets.token_hex(8)}.tmp"
-    )
+    temp = _temp_name if _temp_name is not None else f".{name}.{secrets.token_hex(8)}.tmp"
     try:
         dfd = _directories.open_folder(parent, fd=None, owner="any", search=False)
     except _directories.Refused as refusal:
@@ -264,9 +252,7 @@ def atomic_write(
             os.replace(temp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
         else:
             try:
-                os.link(
-                    temp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False
-                )
+                os.link(temp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
             except FileExistsError:
                 created = False
             folder.remove_file(temp, identity, published=name if created else None)
@@ -314,12 +300,7 @@ def sweep_stale_temps(
                     continue
                 try:
                     info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                    if (
-                        stat.S_ISREG(info.st_mode)
-                        and info.st_uid == os.geteuid()
-                        and info.st_nlink == 1
-                        and (min_age_s is None or info.st_mtime <= cutoff)
-                    ):
+                    if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1 and (min_age_s is None or info.st_mtime <= cutoff):
                         area.remove_file(name, info)
                         removed += 1
                 except FileNotFoundError:
@@ -352,11 +333,7 @@ _UNSUPPORTED_LINUX_FS: Final = {
     0x6B414653: "afs",
 }
 
-_FSTATFS_SYMBOL: Final = (
-    "fstatfs$INODE64"
-    if sys.platform == "darwin" and os.uname().machine == "x86_64"
-    else "fstatfs"
-)
+_FSTATFS_SYMBOL: Final = "fstatfs$INODE64" if sys.platform == "darwin" and os.uname().machine == "x86_64" else "fstatfs"
 
 
 def _lock_libc() -> ctypes.CDLL:
@@ -443,9 +420,7 @@ def _flock(
             now = time.monotonic()
             if now >= deadline:
                 waited = round((now - start) * 1000)
-                raise HarnessError(
-                    "state_lock_busy", paths=[lock_path], detail={"waited_ms": waited}
-                ) from None
+                raise HarnessError("state_lock_busy", paths=[lock_path], detail={"waited_ms": waited}) from None
             pause = delay * (0.5 + random.random())
             time.sleep(min(pause, deadline - now))
             delay = min(delay * 2, _LOCK_MAX_DELAY_S)
@@ -469,17 +444,13 @@ os.register_at_fork(after_in_child=_forget_held_in_child)
 
 
 @contextlib.contextmanager
-def exclusive_lock(
-    lock_path: str | os.PathLike[str], *, timeout_s: float | None = 5.0
-) -> Generator[None]:
+def exclusive_lock(lock_path: str | os.PathLike[str], *, timeout_s: float | None = 5.0) -> Generator[None]:
     with _lock(lock_path, timeout_s, fcntl.LOCK_EX):
         yield
 
 
 @contextlib.contextmanager
-def _lock(
-    lock_path: str | os.PathLike[str], timeout_s: float | None, mode: int
-) -> Generator[None]:
+def _lock(lock_path: str | os.PathLike[str], timeout_s: float | None, mode: int) -> Generator[None]:
     fd, info = _open_lock_file(lock_path)
     try:
         key = (info.st_dev, info.st_ino, threading.get_ident())
@@ -534,21 +505,15 @@ def _state_path(path: str | os.PathLike[str]) -> Path:
 
 
 @contextlib.contextmanager
-def open_dir_below(
-    path: str | os.PathLike[str], *, base: str | os.PathLike[str]
-) -> Generator[int | None]:
+def open_dir_below(path: str | os.PathLike[str], *, base: str | os.PathLike[str]) -> Generator[int | None]:
     target = _state_path(path)
     top = _state_path(base)
     if not target.is_relative_to(top):
-        raise HarnessError(
-            "file_path_invalid", paths=[target], detail={"reason": "outside_base"}
-        )
+        raise HarnessError("file_path_invalid", paths=[target], detail={"reason": "outside_base"})
     names = target.relative_to(top).parts
     with contextlib.ExitStack() as stack:
         try:
-            leaf = _directories.open_path(
-                stack, names, base=top, owner="user", missing="none"
-            )
+            leaf = _directories.open_path(stack, names, base=top, owner="user", missing="none")
         except _directories.Refused as refusal:
             shown = top.joinpath(*names[: refusal.depth])
             if refusal.why == "error" and refusal.error is not None:
@@ -560,14 +525,10 @@ def open_dir_below(
         yield leaf
 
 
-def read_bytes(
-    path: str | os.PathLike[str], *, dir_fd: int | None = None, shown: str | None = None
-) -> bytes | None:
+def read_bytes(path: str | os.PathLike[str], *, dir_fd: int | None = None, shown: str | None = None) -> bytes | None:
     name, path = path, shown or path
     try:
-        fd = os.open(
-            name, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK, dir_fd=dir_fd
-        )
+        fd = os.open(name, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK, dir_fd=dir_fd)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -590,9 +551,7 @@ def read_bytes(
     return b"".join(chunks)
 
 
-def _read_json(
-    path: str, default: JSON, *, dir_fd: int | None = None, shown: str | None = None
-) -> JSON:
+def _read_json(path: str, default: JSON, *, dir_fd: int | None = None, shown: str | None = None) -> JSON:
     data = read_bytes(path, dir_fd=dir_fd, shown=shown)
     if data is None:
         return copy.deepcopy(default)
@@ -600,9 +559,7 @@ def _read_json(
     try:
         value: JSON = json.loads(data.decode("utf-8"))
     except UnicodeDecodeError:
-        raise HarnessError(
-            "state_file_invalid", paths=[path], detail={"reason": "utf8"}
-        ) from None
+        raise HarnessError("state_file_invalid", paths=[path], detail={"reason": "utf8"}) from None
     except json.JSONDecodeError as exc:
         raise HarnessError(
             "state_file_invalid",
@@ -632,9 +589,7 @@ def may_write(path: Path) -> bool:
     folder = path.parent
     while not folder.exists():
         folder = folder.parent
-    return os.access(folder, os.W_OK) and (
-        not path.exists() or os.access(path, os.W_OK)
-    )
+    return os.access(folder, os.W_OK) and (not path.exists() or os.access(path, os.W_OK))
 
 
 def stored_text(raw: bytes) -> str:
@@ -657,9 +612,7 @@ def open_sqlite(
     import sqlite3
 
     def connect(name: str) -> sqlite3.Connection:
-        db = sqlite3.connect(
-            name, uri=True, timeout=timeout, isolation_level=isolation_level
-        )
+        db = sqlite3.connect(name, uri=True, timeout=timeout, isolation_level=isolation_level)
         db.text_factory = stored_text
         return db
 
@@ -698,18 +651,9 @@ def connection(
     *,
     write: bool = False,
 ) -> Generator[sqlite3.Connection]:
-    held: dict[tuple[str, float], tuple[os.stat_result, sqlite3.Connection]] | None = (
-        getattr(_readers, "held", None)
-    )
-    make = connect or (
-        lambda: open_sqlite(
-            at, timeout=wait, write=write, isolation_level=None if write else "DEFERRED"
-        )
-    )
-    if held is None or (
-        not connect
-        and (at.parent.name == "migrations" or not may_write(at) or not at.exists())
-    ):
+    held: dict[tuple[str, float], tuple[os.stat_result, sqlite3.Connection]] | None = getattr(_readers, "held", None)
+    make = connect or (lambda: open_sqlite(at, timeout=wait, write=write, isolation_level=None if write else "DEFERRED"))
+    if held is None or (not connect and (at.parent.name == "migrations" or not may_write(at) or not at.exists())):
         with contextlib.closing(make()) as db:
             yield db
         return
@@ -780,11 +724,7 @@ def _settled_store(path: Path) -> bytes | None:
             whole = path.read_bytes()
             if look() == before and len(whole) == before[1]:
                 # Both say 2 if there is a log, and in memory there can be none: https://www.sqlite.org/fileformat2.html#file_format_version_numbers
-                return (
-                    whole[:18] + b"\1\1" + whole[20:]
-                    if whole[18:20] == b"\2\2"
-                    else whole
-                )
+                return whole[:18] + b"\1\1" + whole[20:] if whole[18:20] == b"\2\2" else whole
     except OSError:
         raise _sqlite_error("unable to open database file", "SQLITE_CANTOPEN") from None
     raise _sqlite_error("the store changed twice while it was read", "SQLITE_BUSY")
@@ -808,9 +748,7 @@ def busy(exc: BaseException) -> bool:
 
 def _state_bytes(value: JSON, target: str) -> bytes:
     try:
-        text = json.dumps(
-            value, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False
-        )
+        text = json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
         return (text + "\n").encode("utf-8")
     except TypeError, ValueError:
         raise HarnessError("state_value_invalid", paths=[target]) from None

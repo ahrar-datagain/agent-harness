@@ -66,9 +66,7 @@ def _db_at(config: paths.HarnessPaths, root: Path) -> Path:
     return config.state / "locks" / (inbox.identity(root) + ".sqlite3")
 
 
-def _stores(
-    config: paths.HarnessPaths, workspace: Path, before: Path | None = None
-) -> list[Path]:
+def _stores(config: paths.HarnessPaths, workspace: Path, before: Path | None = None) -> list[Path]:
     there = radar.around(workspace)
     own = db_path(config, workspace)
     more = [there.store(config, "locks")] if there and there.shared else []
@@ -77,24 +75,18 @@ def _stores(
     return [own, *(at for at in dict.fromkeys(more) if at != own and at.is_file())]
 
 
-def open_db(
-    config: paths.HarnessPaths, workspace: Path, *, write: bool = False
-) -> AbstractContextManager[Any]:
+def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False) -> AbstractContextManager[Any]:
     return _open_store(config, db_path(config, workspace), write=write)
 
 
 @contextmanager
-def _open_store(
-    config: paths.HarnessPaths, path: Path, *, write: bool = False
-) -> Generator[Any]:
+def _open_store(config: paths.HarnessPaths, path: Path, *, write: bool = False) -> Generator[Any]:
     with radar.workspace_store(config.state, path, _DDL, write=write) as conn:
         if write:
             columns = conn.execute("PRAGMA table_info(migration_slots)").fetchall()
             new = {"folder", "given_by", "asked"}
             for name in new - {column["name"] for column in columns}:
-                conn.execute(
-                    f"ALTER TABLE migration_slots ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
-                )
+                conn.execute(f"ALTER TABLE migration_slots ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
         yield conn
 
 
@@ -159,14 +151,10 @@ def acquire_lock(
     def take(path: Path, *, new: bool) -> dict[str, Any]:
         with _open_store(config, path, write=True) as conn:
             conn.execute("DELETE FROM resource_locks WHERE expires_at <= ?", (ts,))
-            existing = conn.execute(
-                "SELECT * FROM resource_locks WHERE name = ?", (clean_name,)
-            ).fetchone()
+            existing = conn.execute("SELECT * FROM resource_locks WHERE name = ?", (clean_name,)).fetchone()
             if existing is None and not new:
                 return {}
-            if existing is not None and not radar.owns_thread(
-                actor, str(existing["owner_thread"])
-            ):
+            if existing is not None and not radar.owns_thread(actor, str(existing["owner_thread"])):
                 return refused(_lock_row(existing, ts))
             renewed = existing is not None
             conn.execute(
@@ -187,9 +175,7 @@ def acquire_lock(
                     expires,
                 ),
             )
-            row = conn.execute(
-                "SELECT * FROM resource_locks WHERE name = ?", (clean_name,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM resource_locks WHERE name = ?", (clean_name,)).fetchone()
             assert row is not None
             return {
                 "ok": True,
@@ -230,9 +216,7 @@ def release_lock(
             ).fetchone()
             if existing is None:
                 return {}
-            if not force and not radar.owns_thread(
-                actor, str(existing["owner_thread"])
-            ):
+            if not force and not radar.owns_thread(actor, str(existing["owner_thread"])):
                 return {
                     "ok": False,
                     "released": False,
@@ -267,9 +251,7 @@ def list_locks(
         except sqlite3.Error, OSError, HarnessError:
             if strict:
                 raise
-    return [
-        _lock_row(row, ts) for row in sorted(rows, key=lambda row: row["acquired_at"])
-    ]
+    return [_lock_row(row, ts) for row in sorted(rows, key=lambda row: row["acquired_at"])]
 
 
 def prune_expired_locks(
@@ -287,14 +269,10 @@ def prune_expired_locks(
         return cur.rowcount
 
 
-def git_alembic_sources(
-    repo: Path, rel_dirs: Sequence[str], ref: str
-) -> dict[str, str]:
+def git_alembic_sources(repo: Path, rel_dirs: Sequence[str], ref: str) -> dict[str, str]:
     if not rel_dirs:
         return {}
-    raw = parity.read(
-        repo, "--literal-pathspecs", "ls-tree", "-r", "-z", ref, "--", *rel_dirs
-    )
+    raw = parity.read(repo, "--literal-pathspecs", "ls-tree", "-r", "-z", ref, "--", *rel_dirs)
     dirs = set(rel_dirs)
     blobs: dict[str, str] = {}
     for entry in raw.split(b"\0"):
@@ -302,11 +280,7 @@ def git_alembic_sources(
             continue
         meta, name = entry.split(b"\t", 1)
         path = Path(os.fsdecode(name))
-        if (
-            path.suffix != ".py"
-            or path.name == "__init__.py"
-            or path.parent.as_posix() not in dirs
-        ):
+        if path.suffix != ".py" or path.name == "__init__.py" or path.parent.as_posix() not in dirs:
             continue
         mode, kind, oid = meta.split()
         if kind != b"blob" or mode not in (b"100644", b"100755"):
@@ -318,9 +292,7 @@ def git_alembic_sources(
             for path_name, ident in blobs.items():
                 answer = batch.request(ident)
                 if answer is None or answer[0] != "blob":
-                    raise HarnessError(
-                        "missing_migration_source", paths=[Path(path_name)]
-                    )
+                    raise HarnessError("missing_migration_source", paths=[Path(path_name)])
                 try:
                     sources[path_name] = batch.whole(answer[1]).decode("utf-8")
                 except UnicodeDecodeError:
@@ -339,20 +311,13 @@ def _repositories(ws: Path) -> list[tuple[Path, list[Path]]]:
     return [(m, sorted(at, key=lambda repo: repo != m)) for m, at in found.items()]
 
 
-def _resolve_migration_repo(
-    workspace: Path, repo_rel: str, versions_dir: str
-) -> tuple[Path, str, str]:
+def _resolve_migration_repo(workspace: Path, repo_rel: str, versions_dir: str) -> tuple[Path, str, str]:
     from harness_core.migration_map import one_name
 
     ws = workspace.resolve()
     repos = [repo for _, here in _repositories(ws) for repo in here]
     if repo_rel:
-        named = [
-            r
-            for r in repos
-            if repo_rel
-            in (r.name, radar.canonical_workspace(r).name, radar.repo_key(r, ws))
-        ]
+        named = [r for r in repos if repo_rel in (r.name, radar.canonical_workspace(r).name, radar.repo_key(r, ws))]
         repos = named[:1] or [(ws / repo_rel).resolve()]
     for repo in repos:
         at = (repo / versions_dir).resolve()
@@ -364,9 +329,7 @@ def _resolve_migration_repo(
     return ws, repo_rel or ws.name, ""
 
 
-def remember_numbers(
-    config: paths.HarnessPaths, repo: Path, folder: str, numbers: Collection[str]
-) -> set[str]:
+def remember_numbers(config: paths.HarnessPaths, repo: Path, folder: str, numbers: Collection[str]) -> set[str]:
     from harness_core import migration_view
 
     numbers = {"0", *numbers}
@@ -496,16 +459,9 @@ def reserve_number(
     folder, ts = m["folder"], int(time.time()) if now is None else now
     shown = ("revision", "parent_revision", "owner_thread", "slug")
     with open_db(config, main, write=True) as conn:
-        slots = list_migrations(
-            config, workspace, repo_rel=m["repo"], include_closed=True, strict=True
-        )
+        slots = list_migrations(config, workspace, repo_rel=m["repo"], include_closed=True, strict=True)
         old = {("", slot["revision"]) for slot in m["reserved"]}
-        active = [
-            s
-            for s in slots
-            if s["status"] == "reserved"
-            and (s["folder"] == folder or (s["folder"], s["revision"]) in old)
-        ]
+        active = [s for s in slots if s["status"] == "reserved" and (s["folder"] == folder or (s["folder"], s["revision"]) in old)]
         same = [s for s in active if wish["asked"] and s["asked"] == wish["asked"]]
         written = {migration_map.digits(r["number"]) for r in m["migrations"]}
         same = [s for s in same if s["revision"] not in written.union(wish["written"])]
@@ -528,9 +484,7 @@ def reserve_number(
             raise ValueError(number)
         if not migration_map.digits(number):
             raise ValueError(f"not clear, {number} is too long for a number")
-        conn.execute(
-            "INSERT INTO numbers(folder, number) VALUES(?, ?)", (folder, number)
-        )
+        conn.execute("INSERT INTO numbers(folder, number) VALUES(?, ?)", (folder, number))
         row = {"repo": main.name, "revision": number, "parent_revision": "".join(heads)}
         row |= {"owner_thread": actor.thread_id, "provider": actor.provider}
         row |= {k: wish[k] for k in ("checkout", "slug", "base_ref", "asked")}
@@ -548,9 +502,7 @@ def bring_back(
     key: str,
     slots: Sequence[dict[str, Any]],
 ) -> None:
-    rows = list_migrations(
-        config, workspace, repo_rel=key, include_closed=True, strict=True
-    )
+    rows = list_migrations(config, workspace, repo_rel=key, include_closed=True, strict=True)
     here = {int(row["revision"]) for row in rows if row["revision"].isdecimal()}
     lost = [s | {"repo": main.name} for s in slots if int(s["revision"]) not in here]
     if lost:
@@ -621,9 +573,7 @@ def give_migrations(
                 if (other := wanted.setdefault(number, whom)) != whom:
                     raise ValueError(f"{number} is there for {other} and for {whom}")
         with open_db(config, main, write=True) as conn:
-            slots = list_migrations(
-                config, workspace, repo_rel=key, include_closed=True, strict=True
-            )
+            slots = list_migrations(config, workspace, repo_rel=key, include_closed=True, strict=True)
             held = {slot["revision"]: slot for slot in slots}
             for number, whom in wanted.items():
                 slot, row = held.get(number), rows.get(number)
@@ -661,20 +611,14 @@ def give_migrations(
     return answer | {"given": given, "done": done, "left": left, "next": free}
 
 
-def _slot_stores(
-    config: paths.HarnessPaths, workspace: Path, repos: Collection[str] = ()
-) -> list[tuple[Path, list[str], str]]:
+def _slot_stores(config: paths.HarnessPaths, workspace: Path, repos: Collection[str] = ()) -> list[tuple[Path, list[str], str]]:
     ws = radar.canonical_workspace(workspace)
     found: list[tuple[Path, list[str], str]] = [(ws, [*repos], "")]
     for main, checkouts in _repositories(ws):
         names = [radar.repo_key(repo, ws) for repo in (*checkouts, main)]
         here = names[0]
         if not repos or not {*names}.isdisjoint(repos):
-            found += [
-                (root, [radar.repo_key(main, root)], here)
-                for root in (main, *main.parents)
-                if root != ws and _db_at(config, root).is_file()
-            ]
+            found += [(root, [radar.repo_key(main, root)], here) for root in (main, *main.parents) if root != ws and _db_at(config, root).is_file()]
     return found
 
 

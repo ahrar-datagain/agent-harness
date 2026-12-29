@@ -40,11 +40,11 @@ def each[T](job: Callable[[T], Reply], cases: Sequence[T]) -> list[Reply]:
         return [*pool.map(job, cases)]
 
 
-def sort(system: str, cases: Sequence[tuple[str, str]], pack: int, model: str = JUDGE) -> Sorted:  # fmt: skip
+def sort(system: str, cases: Sequence[tuple[str, str]], pack: int, model: str = JUDGE) -> Sorted:
     packs = [cases[n : n + pack] for n in range(0, len(cases), pack)]
 
     def one(some: Sequence[tuple[str, str]]) -> Reply:
-        text = "\n\n".join(f"===== CASE {n} =====\n{said}" for n, (_, said) in enumerate(some, 1))  # fmt: skip
+        text = "\n\n".join(f"===== CASE {n} =====\n{said}" for n, (_, said) in enumerate(some, 1))
         return twice(system, text, model, EFFORT, LIMIT_S)
 
     found, tokens, whys = dict[str, dict[str, Any]](), 0, list[str]()

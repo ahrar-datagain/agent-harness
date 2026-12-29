@@ -170,10 +170,7 @@ def _fit(looked: ask.Folder, screen: sharing.Screen) -> _Goes:
 def _plain(rel: str) -> bool:
     with suppress(HarnessError):
         return (
-            rel.endswith(".md")
-            and bool(paths.safe_name(rel.removesuffix(".md"), what="note"))
-            and rel != notes.INDEX_NAME
-            and not notes.credential_named(rel)
+            rel.endswith(".md") and bool(paths.safe_name(rel.removesuffix(".md"), what="note")) and rel != notes.INDEX_NAME and not notes.credential_named(rel)
         )
     return False
 
@@ -230,9 +227,7 @@ def reason(config: paths.HarnessPaths, why: str) -> str:
     return why
 
 
-def reached(
-    config: paths.HarnessPaths, looked: ask.Folder, screen: sharing.Screen
-) -> tuple[list[tuple[str, str]], int]:
+def reached(config: paths.HarnessPaths, looked: ask.Folder, screen: sharing.Screen) -> tuple[list[tuple[str, str]], int]:
     kept, stay = shared.kept(config, "notes.json"), 0
     try:
         goes = _fit(looked, screen)
@@ -337,9 +332,7 @@ def visit(
             raise
 
 
-def _visit(
-    config: paths.HarnessPaths, top: Path, place: Place, asks: Mapping[str, Row | None]
-) -> Row:
+def _visit(config: paths.HarnessPaths, top: Path, place: Place, asks: Mapping[str, Row | None]) -> Row:
     here = _here(stores.copy_store(config))
     coming = config.ensure_state_dir(top / _NEXT)
     texts = {sha: path for path, sha, _ in here.values()} | _came(coming)
@@ -440,9 +433,7 @@ def _came(coming: Path) -> dict[str, Path]:
     return found
 
 
-def _bring(
-    line: subprocess.Popen[bytes], sends: Sequence[_Note], coming: Path
-) -> dict[str, Path]:
+def _bring(line: subprocess.Popen[bytes], sends: Sequence[_Note], coming: Path) -> dict[str, Path]:
     assert line.stdout
     late = threading.Timer(LIMIT_S, finish_group, (line,))
     late.start()
@@ -489,11 +480,7 @@ def _switch(
 
 
 def _marks(there: Mapping[str, _Note]) -> dict[str, int]:
-    return {
-        retire.mark(one.rel, one.sha): one.retired
-        for one in there.values()
-        if one.retired is not None
-    }
+    return {retire.mark(one.rel, one.sha): one.retired for one in there.values() if one.retired is not None}
 
 
 def _is_so(
@@ -576,9 +563,7 @@ def _tidy(top: Path, state: str, now: float) -> None:
             os.utime(left, ns=(since.st_atime_ns, since.st_mtime_ns))
         if now - since.st_mtime < KEPT_S:
             continue
-        if left.is_dir() and any(
-            one.is_dir() and one.name != folders.AREA for one in left.iterdir()
-        ):
+        if left.is_dir() and any(one.is_dir() and one.name != folders.AREA for one in left.iterdir()):
             continue
         if left.is_symlink():
             left.unlink()

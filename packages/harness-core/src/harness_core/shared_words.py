@@ -64,10 +64,8 @@ def _texts(*names: str) -> dict[str, str]:
 
 _COLUMNS: Final = {
     _THREADS: _texts("thread_id", "project_id", "title", "deleted_at", "payload_json"),
-    _MESSAGES: _texts("message_id", "thread_id", "role", "created_at", "updated_at")
-    | _texts("payload_json"),
-    _REQUESTS: _texts("thread_id", "node_id", "kind", "status", "resolved_at")
-    | _texts("payload_json"),
+    _MESSAGES: _texts("message_id", "thread_id", "role", "created_at", "updated_at") | _texts("payload_json"),
+    _REQUESTS: _texts("thread_id", "node_id", "kind", "status", "resolved_at") | _texts("payload_json"),
     _ITEMS: _texts("node_id", "type", "payload_json"),
     _PROJECTS: _texts("project_id", "title"),
 }
@@ -178,14 +176,14 @@ def _typed(db: sqlite3.Connection, since: str) -> list[Row]:
         rows.append(Row(at, thread, *about, said, quoted or before or ""))
     for at, thread, project, title, answers, asks in db.execute(_CARDS, (since,)):
         about = line_of(project, "no project"), line_of(title, "untitled")
-        asked = {str(q.get("id")): words_of(q.get("question")) for q in items_of(json.loads(asks or "[]"))}  # fmt: skip
+        asked = {str(q.get("id")): words_of(q.get("question")) for q in items_of(json.loads(asks or "[]"))}
         given = cast(dict[str, object], json.loads(answers or "{}"))
         for key, said in given.items():
             rows.append(Row(at, thread, *about, words_of(said), asked.get(key, "")))
     return [row for row in rows if row.text.strip()]
 
 
-def _from_text(config: Settings, state: State, known: Known, skip: Collection[str]) -> list[Row]:  # fmt: skip
+def _from_text(config: Settings, state: State, known: Known, skip: Collection[str]) -> list[Row]:
     days, rows, redact = Days(config.root, config.zone), list[Row](), Redactor(known)
     for key, found in days.walk().items():
         if key in skip or key in state.forgotten:
@@ -288,7 +286,7 @@ def _own(config: paths.HarnessPaths) -> tuple[list[list[Row]], float]:
     new = not kept or kept.of != of
     if new and not files.lock_is_held(_lock(config, "own")):
         if not kept or not history_state.at_work(chosen):
-            migration_view.away("from harness_core.shared_words import settle; settle()")  # fmt: skip
+            migration_view.away("from harness_core.shared_words import settle; settle()")
     if not kept:
         with suppress(OSError):
             if why := (_folder(config) / "why").read_text():
@@ -302,7 +300,7 @@ def _own(config: paths.HarnessPaths) -> tuple[list[list[Row]], float]:
         since, at = _clean(since, known), now
     if new or len(known) > size:
         old = _clean(old, known)
-    parts = [[x for x in y if key_of(x.thread) not in state.forgotten] for y in (old, since)]  # fmt: skip
+    parts = [[x for x in y if key_of(x.thread) not in state.forgotten] for y in (old, since)]
     return parts, at
 
 
@@ -465,9 +463,7 @@ def visit(config: paths.HarnessPaths, place: Place) -> None:
             _put(config, "seen.json", json.dumps(said).encode())
 
 
-def _visit(
-    config: paths.HarnessPaths, place: Place, last: dict[str, Any]
-) -> dict[str, Any]:
+def _visit(config: paths.HarnessPaths, place: Place, last: dict[str, Any]) -> dict[str, Any]:
     parts, ago, why = list[bytes](), 0.0, ""
     try:
         rows, at = _own(config)
@@ -541,7 +537,7 @@ def everywhere(config: paths.HarnessPaths, *, visits: bool = True) -> Found:
 def shown(ages: Sequence[Age], now: float) -> list[str]:
     good = [one for one in ages if one.at and now - one.at < LATE_S]
     oldest = neighbours.since(now - min((one.at for one in good), default=now))
-    out = [f"Asked: {', '.join(x.machine for x in good) or 'no machine'}. What was typed there up to {oldest} ago is in it."]  # fmt: skip
+    out = [f"Asked: {', '.join(x.machine for x in good) or 'no machine'}. What was typed there up to {oldest} ago is in it."]
     for one in ages:
         if one not in good:
             why = f" ({one.why})" if one.why else ""

@@ -72,10 +72,7 @@ _TWICE: Final = "it has the same T3 ID as"
 
 
 def cpu() -> float:
-    used = [
-        resource.getrusage(who)
-        for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)
-    ]
+    used = [resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]
     return sum(one.ru_utime + one.ru_stime for one in used)
 
 
@@ -148,10 +145,7 @@ def _comes_from(db: Any, id_: str, now: float) -> None:
 def _have(db: Any, now: float) -> Row:
     here, gaps = _here(db), dict[str, dict[str, int]]()
     renews(db, here)
-    has: dict[str, Row] = {
-        id_: {"name": name, "heard": now - heard, "parts": {}}
-        for id_, name, heard in db.execute("SELECT id, name, heard FROM machines")
-    }
+    has: dict[str, Row] = {id_: {"name": name, "heard": now - heard, "parts": {}} for id_, name, heard in db.execute("SELECT id, name, heard FROM machines")}
     for machine, name, number in db.execute("SELECT machine, name, number FROM parts"):
         if machine in has:
             has[machine]["parts"][name] = number
@@ -176,10 +170,7 @@ def _goes_on(db: Any, theirs: Row, here: str, now: float) -> None:
         """INSERT INTO parts(machine, name, number, at, said) SELECT ?1, ?2, ?3 + 1, ?4, ?5
             WHERE ?6 OR EXISTS(SELECT 1 FROM parts WHERE machine = ?1 AND name = ?2)
            ON CONFLICT(machine, name) DO UPDATE SET number = ?3 + 1 WHERE number < ?3""",
-        [
-            (here, name, number, now, empty, name.startswith(REPOSITORY))
-            for name, number in given.items()
-        ],
+        [(here, name, number, now, empty, name.startswith(REPOSITORY)) for name, number in given.items()],
     )
 
 
@@ -191,10 +182,7 @@ def _lacks(db: Any, theirs: Row, now: float) -> list[list[Any]]:
         for machine, name, number, at, said in rows
         if machine != theirs["id"]
         for known in [has.get(machine, {}).get("parts", {}).get(name, 0)]
-        if number > known
-        or number == known
-        and name in (gap := gaps.get(machine, {}))
-        and door_of(said) > gap[name]
+        if number > known or number == known and name in (gap := gaps.get(machine, {})) and door_of(said) > gap[name]
     ]
 
 
@@ -342,8 +330,8 @@ def second(state: Path) -> bool:
         return False
     with suppress(*neighbours.broken()):
         file = neighbours.store(usual)
-        logs = [one for one in (file, file.with_name(f"{file.name}-wal")) if one.exists()]  # fmt: skip
-        if logs and time.time() - max(one.stat().st_mtime for one in logs) < neighbours.HEARS_S:  # fmt: skip
+        logs = [one for one in (file, file.with_name(f"{file.name}-wal")) if one.exists()]
+        if logs and time.time() - max(one.stat().st_mtime for one in logs) < neighbours.HEARS_S:
             with neighbours.opened(usual) as db:
                 return bool(db) and _here(db) == me
     return False
@@ -411,10 +399,7 @@ class Teller:
                 gone = [(name,) for name in lines.keys() - known.keys()]
                 db.executemany("DELETE FROM lines WHERE name = ?", gone)
         now = time.time()
-        waits = {
-            name: _due(lines.get(name), news, now)
-            for name in known.keys() - self.under_way.keys()
-        }
+        waits = {name: _due(lines.get(name), news, now) for name in known.keys() - self.under_way.keys()}
         for name in [name for name, wait in waits.items() if not wait]:
             visit = self.pool.submit(self._visit, name, known[name], news)
             self.under_way[name] = visit
@@ -560,9 +545,7 @@ def _answer(
         if theirs:
             ask = "SELECT count(*) FROM lines WHERE id = ?"
             if db.execute(ask, (theirs["id"],)).fetchone()[0] > 1:
-                mine["refused"] = (
-                    f"{_TWICE} another machine, so {mine['name']} does not listen to it"
-                )
+                mine["refused"] = f"{_TWICE} another machine, so {mine['name']} does not listen to it"
             else:
                 _called(db, str(said.get("you", "")), False)
                 _comes_from(db, theirs["id"], now)

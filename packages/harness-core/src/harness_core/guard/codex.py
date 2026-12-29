@@ -14,11 +14,7 @@ from typing import Any, cast
 from harness_core import files
 from harness_core.processes import finish_group
 
-_PROXIES = tuple(
-    name
-    for way in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY")
-    for name in (way, way.lower())
-)
+_PROXIES = tuple(name for way in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY") for name in (way, way.lower()))
 
 
 class NotHere(OSError):
@@ -52,9 +48,7 @@ def listings(
                 "GIT_ALLOW_PROTOCOL": "",
                 "GIT_TERMINAL_PROMPT": "0",
                 **(dict.fromkeys(_PROXIES, "http://127.0.0.1:9") if alone else {}),
-                **(
-                    {"HOME": str(home), "NO_PROXY": "", "no_proxy": ""} if alone else {}
-                ),
+                **({"HOME": str(home), "NO_PROXY": "", "no_proxy": ""} if alone else {}),
             },
             cwd=home if alone else None,
             stdin=subprocess.PIPE,
@@ -118,13 +112,8 @@ def listings(
             if len(rows) != len(roots):
                 raise ValueError
             if any(not item["hooks"] for item in rows):
-                features = rpc(
-                    {"id": 3, "method": "experimentalFeature/list", "params": {}}
-                )
-                if any(
-                    f["name"] == "hooks" and f["enabled"] is False
-                    for f in features["data"]
-                ):
+                features = rpc({"id": 3, "method": "experimentalFeature/list", "params": {}})
+                if any(f["name"] == "hooks" and f["enabled"] is False for f in features["data"]):
                     for item in rows:
                         if not item["hooks"]:
                             item["disabled"] = True
@@ -158,7 +147,7 @@ def of_a_copy(home: Path, state: Path, *, timeout: float = 15) -> dict[str, Any]
         with suppress(FileNotFoundError):
             if time.time() - old.lstat().st_mtime > 3600:
                 shutil.rmtree(old, ignore_errors=True)
-    with tempfile.TemporaryDirectory(prefix="codex-", dir=state, ignore_cleanup_errors=True) as folder:  # fmt: skip
+    with tempfile.TemporaryDirectory(prefix="codex-", dir=state, ignore_cleanup_errors=True) as folder:
         alone = Path(folder).resolve()
         (alone / "hooks.json").write_bytes(file.read_bytes())
         for key, row in decided.items():

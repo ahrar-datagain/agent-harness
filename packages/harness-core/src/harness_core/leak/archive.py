@@ -129,13 +129,9 @@ class Host(Protocol):
 
     def binary_allowed(self, path: str) -> bool: ...
 
-    def path_name(
-        self, sink: Sink, suffix: str, name: str, *, substring: bool
-    ) -> None: ...
+    def path_name(self, sink: Sink, suffix: str, name: str, *, substring: bool) -> None: ...
 
-    def field(
-        self, sink: Sink, suffix: str, value: str, *, substring: bool
-    ) -> None: ...
+    def field(self, sink: Sink, suffix: str, value: str, *, substring: bool) -> None: ...
 
 
 class ArchiveBomb(Exception):
@@ -182,10 +178,7 @@ class ArchiveRun:
     def _take(self, n: int) -> None:
         self.expanded += n
         limits = self._limits
-        if self.expanded > limits.max_expanded_bytes or (
-            self.expanded > limits.ratio_floor_bytes
-            and self.expanded > limits.max_ratio * self._top_size
-        ):
+        if self.expanded > limits.max_expanded_bytes or (self.expanded > limits.ratio_floor_bytes and self.expanded > limits.max_ratio * self._top_size):
             raise ArchiveBomb()
 
     def counted(self, read: Callable[[int], bytes]) -> Reader:
@@ -199,9 +192,7 @@ class ArchiveRun:
     def _spill_file(self) -> BinaryIO:
         try:
             if self._spill_dir is None:
-                self._spill_dir = self._spills.enter_context(
-                    fs.temporary_area("leak-spill-", parent=self._limits.spill_dir)
-                )
+                self._spill_dir = self._spills.enter_context(fs.temporary_area("leak-spill-", parent=self._limits.spill_dir))
             area = self._spill_dir
             fd, name = tempfile.mkstemp(dir=str(area.path))
             try:
@@ -254,14 +245,10 @@ class ArchiveRun:
         if self._seen.get(sha, 0) >= depth:
             return
         self._seen[sha] = depth
-        self._stack.append(
-            _Item(source, suffix, ancestors | {sha}, source.read(SEGMENT_BYTES))
-        )
+        self._stack.append(_Item(source, suffix, ancestors | {sha}, source.read(SEGMENT_BYTES)))
         source.seek(0)
 
-    def run_file(
-        self, sink: Sink, suffix: str, source: BinaryIO, size: int, sha: str
-    ) -> None:
+    def run_file(self, sink: Sink, suffix: str, source: BinaryIO, size: int, sha: str) -> None:
         self._top_size = max(size, 1)
         self._drive(sink, suffix, lambda: (source, sha))
 
@@ -274,9 +261,7 @@ class ArchiveRun:
 
         self._drive(sink, suffix, start)
 
-    def _drive(
-        self, sink: Sink, suffix: str, start: Callable[[], tuple[BinaryIO, str]]
-    ) -> None:
+    def _drive(self, sink: Sink, suffix: str, start: Callable[[], tuple[BinaryIO, str]]) -> None:
         try:
             source, sha = start()
             self._seen[sha] = 1
@@ -331,9 +316,7 @@ class ArchiveRun:
     ) -> None:
         first = read_upto(read, SEGMENT_BYTES)
         self._current = ancestors
-        kind = self._host.content(
-            sink, suffix, first, read, substring=self._substring, run=self
-        )
+        kind = self._host.content(sink, suffix, first, read, substring=self._substring, run=self)
         if kind == "binary" and (name is None or not self._host.binary_allowed(name)):
             sink.add(suffix, 0, 0, "scan.unsupported")
 

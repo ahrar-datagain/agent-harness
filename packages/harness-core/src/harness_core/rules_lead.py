@@ -24,7 +24,7 @@ _MESSAGES, _CHILDREN = _T3 + "messages", _T3 + "subagents"
 _COLUMNS: Final[Mapping[str, Mapping[str, str]]] = {
     _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT"),
     _CHILDREN: dict.fromkeys(("subagent_id", "thread_id", "origin", "status", "started_at"), "TEXT"),
-}  # fmt: skip
+}
 _INDEXES: Final = {
     _MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id"),
     _CHILDREN + "_thread_idx": ("thread_id", "started_at", "subagent_id"),
@@ -63,8 +63,8 @@ def _began(state: Path, since: Mapping[str, float]) -> set[str]:
 
 def leading(state: Path, at: Mapping[str, float]) -> set[str]:
     since = {thread: when - LEADS_S for thread, when in at.items()}
-    ask = [(thread, time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(when))) for thread, when in since.items()]  # fmt: skip
-    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("coalesce", "glob", "json_extract", "json_valid")) as db:  # fmt: skip
+    ask = [(thread, time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(when))) for thread, when in since.items()]
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("coalesce", "glob", "json_extract", "json_valid")) as db:
         out = {str(thread) for (thread,) in db.execute(_LEADS, (json.dumps(ask),))}
     return out | desk.took_over(state, since) | _began(state, since)
 

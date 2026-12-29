@@ -96,7 +96,7 @@ def part(name: str) -> Part:
     where, _, function = name.rpartition(":")
     try:
         if where.endswith(".py"):
-            spec = importlib.util.spec_from_file_location("bench_part", Path(where).resolve())  # fmt: skip
+            spec = importlib.util.spec_from_file_location("bench_part", Path(where).resolve())
             assert spec and spec.loader
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
@@ -104,12 +104,12 @@ def part(name: str) -> Part:
             module = importlib.import_module(where)
         found = getattr(module, function)
     except (ImportError, AttributeError, ValueError, OSError, AssertionError) as exc:
-        raise HarnessError("bench_no_part", detail={"reason": type(exc).__name__}) from None  # fmt: skip
+        raise HarnessError("bench_no_part", detail={"reason": type(exc).__name__}) from None
     return cast(Part, found)
 
 
 def then(moment: Moment) -> Moment:
-    return {name: said for name, said in moment.items() if name not in ("next", "label")}  # fmt: skip
+    return {name: said for name, said in moment.items() if name not in ("next", "label")}
 
 
 def _run(job: Part, moment: Moment) -> Answer:
@@ -145,7 +145,7 @@ def real(moments: Iterable[Moment], at: str, but: str = "") -> Counter[Group]:
     return Counter(_group(one) for one in moments if _fits(one, at, but))
 
 
-def pick(moments: Iterable[Moment], used: Collection[str], most: int, at: str, second: bool, but: str = "") -> list[Moment]:  # fmt: skip
+def pick(moments: Iterable[Moment], used: Collection[str], most: int, at: str, second: bool, but: str = "") -> list[Moment]:
     by = defaultdict[Group, list[Moment]](list)
     for one in moments:
         if _fits(one, at, but) and _first(one) != second and one["id"] not in used:
@@ -174,12 +174,12 @@ def pick(moments: Iterable[Moment], used: Collection[str], most: int, at: str, s
 
 
 def _case(point: Mapping[str, Any], later: Sequence[str]) -> str:
-    said = "\n".join(f"{name}: {point[name]}" for name in point if name not in ("sure", "came", "quote"))  # fmt: skip
-    return f"THE POINT\n{said}\n\n{_WROTE}\n" + "\n---\n".join(one[:900] for one in later)  # fmt: skip
+    said = "\n".join(f"{name}: {point[name]}" for name in point if name not in ("sure", "came", "quote"))
+    return f"THE POINT\n{said}\n\n{_WROTE}\n" + "\n---\n".join(one[:900] for one in later)
 
 
 def _stands(quote: str, text: str) -> bool:
-    said, words = (_SIGNS.sub("", one).lower() for one in (quote, text.rpartition(_WROTE)[2]))  # fmt: skip
+    said, words = (_SIGNS.sub("", one).lower() for one in (quote, text.rpartition(_WROTE)[2]))
     return len(said) >= 2 and said[:60] in words
 
 
@@ -187,7 +187,7 @@ def typed() -> dict[str, collect.Words]:
     return collect.typed(paths.resolve(), time.time())[0]
 
 
-def cases(moments: Iterable[Moment], points: Mapping[str, Sequence[Mapping[str, Any]]], words: Mapping[str, collect.Words]) -> dict[str, str]:  # fmt: skip
+def cases(moments: Iterable[Moment], points: Mapping[str, Sequence[Mapping[str, Any]]], words: Mapping[str, collect.Words]) -> dict[str, str]:
     found: dict[str, str] = {}
     for one in moments:
         mine = words.get(one["thread"], [])
@@ -198,7 +198,7 @@ def cases(moments: Iterable[Moment], points: Mapping[str, Sequence[Mapping[str, 
     return found
 
 
-def _judge(moments: Sequence[Moment], sides: Mapping[str, dict[str, Answer]]) -> tuple[int, str]:  # fmt: skip
+def _judge(moments: Sequence[Moment], sides: Mapping[str, dict[str, Answer]]) -> tuple[int, str]:
     ask, where = dict[str, str](), defaultdict[str, list[dict[str, Any]]](list)
     words = typed()
     for answers in sides.values():
@@ -226,21 +226,19 @@ type Weights = Mapping[str, float]
 
 def weights(moments: Sequence[Moment], happened: Mapping[Group, int]) -> Weights:
     tried = Counter(map(_group, moments))
-    whole = {kind: sum(many for (_, its), many in happened.items() if its is kind) for kind in (True, False)}  # fmt: skip
-    seen = {kind: sum(happened.get(group, 0) for group in tried if group[1] is kind) for kind in (True, False)}  # fmt: skip
+    whole = {kind: sum(many for (_, its), many in happened.items() if its is kind) for kind in (True, False)}
+    seen = {kind: sum(happened.get(group, 0) for group in tried if group[1] is kind) for kind in (True, False)}
     if any(whole[kind] and not seen[kind] for kind in whole):
         return {}
-    return {one["id"]: happened.get(group, 0) / tried[group] * whole[group[1]] / max(1, seen[group[1]]) for one in moments if (group := _group(one))}  # fmt: skip
+    return {one["id"]: happened.get(group, 0) / tried[group] * whole[group[1]] / max(1, seen[group[1]]) for one in moments if (group := _group(one))}
 
 
-def _side(
-    moments: Sequence[Moment], answers: Mapping[str, Answer], of: Weights
-) -> Side:
-    mine = [(_group(one)[1], answers[one["id"]], of.get(one["id"], 1.0)) for one in moments]  # fmt: skip
+def _side(moments: Sequence[Moment], answers: Mapping[str, Answer], of: Weights) -> Side:
+    mine = [(_group(one)[1], answers[one["id"]], of.get(one["id"], 1.0)) for one in moments]
     points = [point for _, answer, _ in mine for point in answer.points]
     came = Counter(point["came"] for point in points)
     raised = sum(many * len(answer.points) for _, answer, many in mine)
-    back = sum(many * sum(point["came"] in BACK for point in answer.points) for _, answer, many in mine)  # fmt: skip
+    back = sum(many * sum(point["came"] in BACK for point in answer.points) for _, answer, many in mine)
     return Side(
         len(mine),
         sum(objects and bool(answer.points) for objects, answer, _ in mine),
@@ -250,11 +248,7 @@ def _side(
         came["off"],
         sum(answer.tokens for _, answer, _ in mine) / max(1, len(mine)),
         sum(answer.seconds for _, answer, _ in mine) / max(1, len(mine)),
-        100
-        * sum(many for _, answer, many in mine if answer.points)
-        / max(1e-9, sum(many for *_, many in mine))
-        if of
-        else None,  # fmt: skip
+        100 * sum(many for _, answer, many in mine if answer.points) / max(1e-9, sum(many for *_, many in mine)) if of else None,
         100 * back / raised if of and raised else None,
     )
 
@@ -264,21 +258,21 @@ def _kinds(answers: Iterable[Answer]) -> list[tuple[str, int, int, int]]:
     for answer in answers:
         for point in answer.points:
             by[str(point.get("kind") or "")[:40]][point["came"]] += 1
-    return [(kind, came.total(), sum(came[one] for one in BACK), came["off"]) for kind, came in sorted(by.items()) if kind]  # fmt: skip
+    return [(kind, came.total(), sum(came[one] for one in BACK), came["off"]) for kind, came in sorted(by.items()) if kind]
 
 
 def _worth(answer: Answer) -> int:
     return sum(1 if point["came"] in BACK else -1 for point in answer.points)
 
 
-def _row(project: str, moments: Sequence[Moment], sides: Mapping[str, dict[str, Answer]], happened: Mapping[Group, int]) -> Row:  # fmt: skip
+def _row(project: str, moments: Sequence[Moment], sides: Mapping[str, dict[str, Answer]], happened: Mapping[Group, int]) -> Row:
     of = weights(moments, happened)
     by = defaultdict[str, list[tuple[float, float]]](list)
     for one in moments:
         many = of.get(one["id"], 1.0)
         gain = _worth(sides["new"][one["id"]]) - _worth(sides["old"][one["id"]])
         by[one["thread"]].append((many * gain, many))
-    threads = [(sum(gain for gain, _ in its), sum(many for _, many in its)) for its in by.values()]  # fmt: skip
+    threads = [(sum(gain for gain, _ in its), sum(many for _, many in its)) for its in by.values()]
 
     def mean(some: Sequence[tuple[float, float]]) -> float:
         return sum(gain for gain, _ in some) / max(1e-9, sum(many for _, many in some))
@@ -292,7 +286,7 @@ def _row(project: str, moments: Sequence[Moment], sides: Mapping[str, dict[str, 
         elif between[0] > 0 and chance > 0 and new.wrong <= old.wrong:
             verdict = BETTER
     objections = sum(_group(one)[1] for one in moments)
-    return Row(project, objections, old, new, mean(threads) if of else None, between, verdict, sum(gain != 0 for gain, _ in threads))  # fmt: skip
+    return Row(project, objections, old, new, mean(threads) if of else None, between, verdict, sum(gain != 0 for gain, _ in threads))
 
 
 def rule(tried: Tried) -> tuple[bool | None, str]:
@@ -300,19 +294,21 @@ def rule(tried: Tried) -> tuple[bool | None, str]:
     worse = sum(row.verdict == WORSE for row in tried.rows)
     size, many = tried.all.new.moments, len(tried.rows)
     if worse or tried.all.verdict == WORSE:
-        return False, f"worse in {worse} of {many} projects" if worse else "worse over all projects together"  # fmt: skip
+        return False, f"worse in {worse} of {many} projects" if worse else "worse over all projects together"
     if size < LEAST or many < PROJECTS:
-        return None, f"{size} moments of {many} projects, and {LEAST} of {PROJECTS} are needed"  # fmt: skip
-    said = f"{tried.all.verdict} over all, {up} of {many} projects gain, old and new differ in {tried.all.differ} threads"  # fmt: skip
+        return None, f"{size} moments of {many} projects, and {LEAST} of {PROJECTS} are needed"
+    said = f"{tried.all.verdict} over all, {up} of {many} projects gain, old and new differ in {tried.all.differ} threads"
     return True if tried.all.verdict == BETTER and up >= 2 else None, said
 
 
-def run(state: Path, new: str, old: str = "", most: int = LEAST + 6, at: str = "both", second: bool = False, but: str = "", about: str = "") -> Tried:  # fmt: skip
+def run(state: Path, new: str, old: str = "", most: int = LEAST + 6, at: str = "both", second: bool = False, but: str = "", about: str = "") -> Tried:
     jobs = {"old": part(old) if old else silent, "new": part(new)}
     with store.writing(state) as db:
-        seen = db.execute("SELECT DISTINCT moment, coalesce(json_extract(t.said, '$[8]'), '') FROM answers a JOIN trials t ON t.id = a.trial WHERE t.sample = 2")  # fmt: skip
+        seen = db.execute(
+            "SELECT DISTINCT moment, coalesce(json_extract(t.said, '$[8]'), '') FROM answers a JOIN trials t ON t.id = a.trial WHERE t.sample = 2"
+        )
         used = {str(one) for one, its in seen if about in ("", its) or not its}
-        ids = [str(row[0]) for row in db.execute("SELECT id FROM moments WHERE kind <> ''")]  # fmt: skip
+        ids = [str(row[0]) for row in db.execute("SELECT id FROM moments WHERE kind <> ''")]
         all_ = store.moments(db, ids)
         moments, happened = pick(all_, used, most, at, second, but), real(all_, at, but)
     if not moments:
@@ -325,20 +321,30 @@ def run(state: Path, new: str, old: str = "", most: int = LEAST + 6, at: str = "
         return Reply(None, "", 0, 0, 0)
 
     asking.each(job, order)
-    whole = [one for one in moments if not any(sides[side][one["id"]].error for side in sides)]  # fmt: skip
-    errors = Counter(answer.error for answers in sides.values() for answer in answers.values() if answer.error)  # fmt: skip
+    whole = [one for one in moments if not any(sides[side][one["id"]].error for side in sides)]
+    errors = Counter(answer.error for answers in sides.values() for answer in answers.values() if answer.error)
     cost, why = _judge(whole, sides)
-    judged = [one for one in whole if all(point["came"] for side in sides for point in sides[side][one["id"]].points)]  # fmt: skip
+    judged = [one for one in whole if all(point["came"] for side in sides for point in sides[side][one["id"]].points)]
     by = defaultdict[str, list[Moment]](list)
     for one in judged:
         by[one["project"]].append(one)
-    rows = [_row(project, some, sides, {group: many for group, many in happened.items() if group[0] == project}) for project, some in sorted(by.items())]  # fmt: skip
+    rows = [_row(project, some, sides, {group: many for group, many in happened.items() if group[0] == project}) for project, some in sorted(by.items())]
     name = re.sub(r"\W+", "-", new.rpartition("/")[2].removesuffix(".py")).strip("-")
     id_ = f"{name}-{time.strftime('%m%d-%H%M%S')}-{1 + second}"
     said = "; ".join(filter(None, (*errors, why)))
-    tried = Tried(id_, 1 + second, rows, _row("all", judged, sides, happened), len(moments) - len(judged), cost, said, _kinds(sides["new"][one["id"]] for one in judged), about)  # fmt: skip
+    tried = Tried(
+        id_,
+        1 + second,
+        rows,
+        _row("all", judged, sides, happened),
+        len(moments) - len(judged),
+        cost,
+        said,
+        _kinds(sides["new"][one["id"]] for one in judged),
+        about,
+    )
     with store.writing(state) as db:
-        db.execute("INSERT INTO trials(id, part, sample, at, said) VALUES (?, ?, ?, ?, ?)", (id_, new, 1 + second, time.time(), json.dumps(tried)))  # fmt: skip
+        db.execute("INSERT INTO trials(id, part, sample, at, said) VALUES (?, ?, ?, ?, ?)", (id_, new, 1 + second, time.time(), json.dumps(tried)))
         db.executemany(
             "INSERT INTO answers(trial, side, moment, points, tokens, seconds, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
             [
@@ -350,7 +356,7 @@ def run(state: Path, new: str, old: str = "", most: int = LEAST + 6, at: str = "
                     answer.tokens,
                     answer.seconds,
                     answer.error,
-                )  # fmt: skip
+                )
                 for side, answers in sides.items()
                 for one, answer in answers.items()
             ],

@@ -82,7 +82,11 @@ NOISE: Final = 0.5
 _ONLINE: Final = Path("/sys/devices/system/cpu/online")
 _DISK_WAIT: Final = Path("/proc/pressure/io")
 _GROUPS: Final = Path("/sys/fs/cgroup")
-_UNITS: Final = (Path.home() / ".config/systemd/user", Path(f"/run/user/{os.getuid()}/systemd/transient"), *(Path(at, "systemd", of) for of in ("user", "system") for at in ("/etc", "/run", "/usr/lib")))  # fmt: skip
+_UNITS: Final = (
+    Path.home() / ".config/systemd/user",
+    Path(f"/run/user/{os.getuid()}/systemd/transient"),
+    *(Path(at, "systemd", of) for of in ("user", "system") for at in ("/etc", "/run", "/usr/lib")),
+)
 _CAN_WAIT: Final = re.compile(r"^IOSchedulingClass=(idle|3)\s*$", re.MULTILINE)
 _BOOT: Final = Path("/proc/sys/kernel/random/boot_id")
 _TICKET: Final = re.compile(r"([0-3])-(\d{12})-[0-9a-f]{16}")
@@ -157,10 +161,7 @@ def _ceiling(config: paths.HarnessPaths, row: object) -> Ceiling:
     if type(room.get(SHARED, True)) is not bool:
         raise _wrong(SHARED, "not_true_or_false")
     words: object = room.get(CAN, [])
-    if not isinstance(words, list) or not all(
-        isinstance(one, str) and WORD.fullmatch(one)
-        for one in cast(list[object], words)
-    ):
+    if not isinstance(words, list) or not all(isinstance(one, str) and WORD.fullmatch(one) for one in cast(list[object], words)):
         raise _wrong(CAN, "no_list_of_words")
     for key in SETTINGS:
         if key not in room:
@@ -187,9 +188,7 @@ def _ceiling(config: paths.HarnessPaths, row: object) -> Ceiling:
     if disk_wait != math.inf and not _DISK_WAIT.exists():
         raise _wrong("max_disk_wait", "not_measured_by_this_kernel")
     place, only_on = room["pause_file"], room["only_on_cpus"]
-    if type(place) is not str or not (
-        place == OFF or (place.startswith(("/", "~/")) and place.isprintable())
-    ):
+    if type(place) is not str or not (place == OFF or (place.startswith(("/", "~/")) and place.isprintable())):
         raise _wrong("pause_file", "no_path")
     cpus = online
     if only_on != OFF:
@@ -200,7 +199,7 @@ def _ceiling(config: paths.HarnessPaths, row: object) -> Ceiling:
         ("memory_gb", "keep_free_memory_gb", room["memory_gb"] + kept["keep_free_memory_gb"] > memory),
         ("cores", "keep_idle_cores", _idle(size.cores, kept["keep_idle_cores"]) > len(cpus)),
         ("cores", "max_load", size.cores + NOISE > load),
-    ):  # fmt: skip
+    ):
         if never:
             raise _wrong(key, "never_met", **{"with": other})
     pause = None
@@ -259,15 +258,17 @@ def look(
     table: bool = False,
     folder: Path | None = None,
 ) -> dict[str, Any]:
-    full: dict[str, Any] = {"disk": disk_said.told(config, keep=False), "checks": listener_cost.said(config.state), "t3": listener_cost.pressure(config.state, readers=True)}  # fmt: skip
+    full: dict[str, Any] = {
+        "disk": disk_said.told(config, keep=False),
+        "checks": listener_cost.said(config.state),
+        "t3": listener_cost.pressure(config.state, readers=True),
+    }
     if table:
         from harness_core import machine_sample
 
         full["host"] = machine_sample.report(config)
     try:
-        view = Room(config, needs=needs).view(
-            size, sample=full.get("host"), folder=folder
-        )
+        view = Room(config, needs=needs).view(size, sample=full.get("host"), folder=folder)
         return view | full
     except HarnessError as error:
         if table and error.code in ("room_settings_invalid", "host_settings_invalid"):
@@ -312,7 +313,7 @@ def disk_wait(text: str) -> float:
     return float(text.split("avg60=", 1)[1].split()[0])
 
 
-def waits_of_others(whole: float, groups: Path = _GROUPS, units: Sequence[Path] = _UNITS) -> float:  # fmt: skip
+def waits_of_others(whole: float, groups: Path = _GROUPS, units: Sequence[Path] = _UNITS) -> float:
 
     @cache
     def can_wait(name: str) -> bool:
@@ -350,8 +351,7 @@ def read_machine(
     wait = disk_wait(_DISK_WAIT.read_text()) if _DISK_WAIT.exists() else 0.0
     return Reading(
         at=time.monotonic(),
-        idle=idle_ticks(Path("/proc/stat").read_text(), cpus)
-        / os.sysconf("SC_CLK_TCK"),
+        idle=idle_ticks(Path("/proc/stat").read_text(), cpus) / os.sysconf("SC_CLK_TCK"),
         cpus=len(cpus) or os.cpu_count() or 1,
         memory=available * 1024,
         load=os.getloadavg()[0],
@@ -367,9 +367,7 @@ def idle_cores(before: Reading, now: Reading) -> float:
     return max(0.0, now.idle - before.idle) / span if span > 0 else 0.0
 
 
-def used_since(
-    start: float, looks: Mapping[float, Mapping[str, int]], alive: Collection[str]
-) -> float:
+def used_since(start: float, looks: Mapping[float, Mapping[str, int]], alive: Collection[str]) -> float:
     if start not in looks:
         return 0
     last: dict[str, int] = {}
@@ -407,10 +405,7 @@ def obstacle(
     held = [run for run in runs if run.alive]
     if any(run.unknown for run in held):
         return "run_unknown"
-    if (
-        not anyway
-        and sum(run.size.cores for run in held) + ask.cores > limits.size.cores
-    ):
+    if not anyway and sum(run.size.cores for run in held) + ask.cores > limits.size.cores:
         return "cores_taken"
     if sum(run.size.memory for run in held) + ask.memory > limits.size.memory:
         return "memory_taken"
@@ -519,9 +514,7 @@ class Room:
     ) -> None:
         if sys.platform != "linux":
             raise HarnessError("room_no_manager", detail={"reason": "not_linux"})
-        self.folder = files.ensure_private_dir(
-            config.state / "room" / "1", base=config.state
-        )
+        self.folder = files.ensure_private_dir(config.state / "room" / "1", base=config.state)
         for name in ("waiting", "runs"):
             files.ensure_private_dir(self.folder / name, base=config.state)
         self.runs = self.folder / "runs"
@@ -540,23 +533,16 @@ class Room:
         if self.limits.only_on:
             self.cpus &= cpu_ids(self.limits.only_on)
         self.services: Services = services or UserServices(self.folder, self.cpus)
-        self.read = read or partial(
-            read_machine, cpus=self.cpus, most_wait=self.limits.disk_wait
-        )
+        self.read = read or partial(read_machine, cpus=self.cpus, most_wait=self.limits.disk_wait)
 
-    def _space(
-        self, folder: Path, now: Reading | None = None
-    ) -> tuple[int | None, int]:
+    def _space(self, folder: Path, now: Reading | None = None) -> tuple[int | None, int]:
         free = now.disk if now is not None else None
         if now is not None and now.disk_total is not None:
             total = now.disk_total
         else:
             disk = os.statvfs(folder)
             total = disk.f_blocks * disk.f_frsize
-        if (
-            self.backing is None
-            or folder.stat().st_dev != self.config.home.stat().st_dev
-        ):
+        if self.backing is None or folder.stat().st_dev != self.config.home.stat().st_dev:
             return free, total
         from harness_core import machine_sample
 
@@ -579,11 +565,7 @@ class Room:
         if not folder.is_dir():
             raise HarnessError("room_no_such_folder", paths=[folder])
         most = self.limits.size
-        if (
-            size.cores > most.cores
-            or size.memory > most.memory
-            or size.disk > most.disk
-        ):
+        if size.cores > most.cores or size.memory > most.memory or size.disk > most.disk:
             raise HarnessError("room_too_large", detail={**most.shown()})
         if _idle(size.cores, self.limits.keep_idle) > len(self.cpus):
             why = {"cores": size.cores, "processors": len(self.cpus)}
@@ -645,9 +627,7 @@ class Room:
                     every[cpus] = [x for x in looks if 0 <= now.at - x[0] <= 120]
                 for at, row in kept.get("used", []):
                     if 0 <= now.at - at <= 120:
-                        used[float(at)] = {
-                            str(unit): int(ns) for unit, ns in row.items()
-                        }
+                        used[float(at)] = {str(unit): int(ns) for unit, ns in row.items()}
         except OSError, ValueError, LookupError, TypeError, AttributeError:
             every, used = {}, {}
         looks = every.setdefault(mine, [])
@@ -655,16 +635,12 @@ class Room:
         seen = {**(before.usage if before and recent else {}), **now.usage}
         alive = {run.unit for run in runs if run.alive}
         known = used.get(looks[-1][0], {}) if looks else {}
-        ended = any(
-            ns > known.get(unit, 0) for unit, ns in seen.items() if unit not in alive
-        )
+        ended = any(ns > known.get(unit, 0) for unit, ns in seen.items() if unit not in alive)
         if keep and (not looks or now.at - looks[-1][0] >= 5 or ended):
             looks.append((now.at, now.idle))
             used[now.at] = seen
             row = {"boot": boot, "looks": {k: v for k, v in every.items() if v}}
-            files.atomic_write(
-                path, json.dumps(row | {"used": [*used.items()]}).encode()
-            )
+            files.atomic_write(path, json.dumps(row | {"used": [*used.items()]}).encode())
         old = [look for look in looks if now.at - look[0] >= 60]
         if not old:
             every_one = len(self.cpus) == len(_online())
@@ -678,15 +654,9 @@ class Room:
     def _ticket(self, purpose: Purpose) -> Generator[Path]:
         line = self.folder / "waiting"
         with self._gate():
-            taken = [
-                int(match[2])
-                for name in os.listdir(line)
-                if (match := _TICKET.fullmatch(name))
-            ]
+            taken = [int(match[2]) for name in os.listdir(line) if (match := _TICKET.fullmatch(name))]
             number = max(taken, default=0) + 1
-            path = line / (
-                f"{PURPOSES.index(purpose)}-{number:012d}-{secrets.token_hex(8)}"
-            )
+            path = line / (f"{PURPOSES.index(purpose)}-{number:012d}-{secrets.token_hex(8)}")
             fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
             fcntl.flock(fd, fcntl.LOCK_EX)
         try:
@@ -698,9 +668,7 @@ class Room:
                 os.close(fd)
 
     def _ahead(self, mine: Path) -> Path | None:
-        names = sorted(
-            name for name in os.listdir(mine.parent) if _TICKET.fullmatch(name)
-        )
+        names = sorted(name for name in os.listdir(mine.parent) if _TICKET.fullmatch(name))
         if mine.name not in names:
             raise HarnessError("room_place_lost")
         for name in reversed(names[: names.index(mine.name)]):
@@ -773,9 +741,7 @@ class Room:
                 stop.set()
         return follow(self.services, self.runs, held[0], stop, waited=waited)
 
-    def _line(
-        self, ask: Ask, stop: Stop, tell: Callable[[str], None], held: list[Started]
-    ) -> Outcome | None:
+    def _line(self, ask: Ask, stop: Stop, tell: Callable[[str], None], held: list[Started]) -> Outcome | None:
         first = self.read(ask.folder, self.services.runs())
         before = self._earlier(first) or first
         asked, late = time.monotonic(), False
@@ -806,9 +772,7 @@ class Room:
                 else:
                     stop.wait(WINDOW_S if reason == "measuring" else min(1.0, left))
 
-    def _decide(
-        self, before: Reading, ask: Ask, stop: Stop, held: list[Started] | None
-    ) -> tuple[str, Reading]:
+    def _decide(self, before: Reading, ask: Ask, stop: Stop, held: list[Started] | None) -> tuple[str, Reading]:
         cpus, self.unsettled = self.cpus, None
         try:
             self.settle()
@@ -831,9 +795,7 @@ class Room:
                 self.unsettled = error
                 return "settings_invalid", before
             self._fits_disk(ask.size, total)
-            reason = obstacle(
-                ask.size, self.limits, runs, before, now, minute, disk, ask.anyway
-            )
+            reason = obstacle(ask.size, self.limits, runs, before, now, minute, disk, ask.anyway)
             if now.at - before.at >= WINDOW_S:
                 before = now
             if reason == "run_unknown":
@@ -854,10 +816,7 @@ class Room:
     ) -> None:
         from harness_core import machine_fit
 
-        if (
-            any(run.unknown for run in held)
-            or not WINDOW_S <= now.at - before.at <= STALE_S
-        ):
+        if any(run.unknown for run in held) or not WINDOW_S <= now.at - before.at <= STALE_S:
             return
         limits = self.limits
         promised = _unused(held, before, now)
@@ -865,9 +824,7 @@ class Room:
         available = min(
             limits.size.cores - sum(run.size.cores for run in held),
             idle_cores(before, now) - promised,
-            limits.max_load
-            - now.load
-            - sum(run.size.cores * math.exp(-run.age / 60) for run in held),
+            limits.max_load - now.load - sum(run.size.cores * math.exp(-run.age / 60) for run in held),
         )
         if limits.keep_idle and minute is not None:
             unseen = sum(run.size.cores * max(0.0, 1 - run.age / 60) for run in held)
@@ -877,11 +834,7 @@ class Room:
             sample,
             promised=promised + limits.keep_idle,
             reserved=memory,
-            run_cores=None
-            if reason == "minute_unknown"
-            else 0
-            if reason
-            else max(0.0, available),
+            run_cores=None if reason == "minute_unknown" else 0 if reason else max(0.0, available),
             run_bytes=max(
                 0,
                 min(
@@ -912,8 +865,7 @@ class Room:
         waiting = sorted(
             (match[1], name)
             for name in os.listdir(self.folder / "waiting")
-            if (match := _TICKET.fullmatch(name))
-            and not unheld(self.folder / "waiting" / name)
+            if (match := _TICKET.fullmatch(name)) and not unheld(self.folder / "waiting" / name)
         )
         with _free(self.limits.pause) as free:
             paused = not free
@@ -928,9 +880,7 @@ class Room:
         minute = self._minute(now, before, runs, keep=False)
         cleaning = self.cleaning(runs)
         reserved = sum(amount for amount, _ in cleaning.values())
-        reason = first or obstacle(
-            size, self.limits, runs, before, now, minute, reserved
-        )
+        reason = first or obstacle(size, self.limits, runs, before, now, minute, reserved)
         if sample:
             self._estimate(sample, held, before, now, minute, reason)
         if hint:
@@ -956,9 +906,7 @@ class Room:
                 ],
                 "idle": round(min(1.0, idle_cores(before, now) / now.cpus), 2),
                 "can": sorted(self.limits.can),
-                "tools": sorted(cast(dict[str, Any], names))
-                if isinstance(names, dict)
-                else [],
+                "tools": sorted(cast(dict[str, Any], names)) if isinstance(names, dict) else [],
             }
         blocked = [way_out(unknown(run)) for run in held if run.unknown]
         held = [run for run in held if not run.unknown]
@@ -971,9 +919,7 @@ class Room:
             "taken": {
                 "cores": sum(run.size.cores for run in held),
                 "memory_gb": round(sum(run.size.memory for run in held) / GIB, 2),
-                "disk_gb": round(
-                    (sum(run.size.disk for run in held) + reserved) / GIB, 2
-                ),
+                "disk_gb": round((sum(run.size.disk for run in held) + reserved) / GIB, 2),
             },
             "cleanup": {name: state for name, (_, state) in cleaning.items()},
             "machine": {
@@ -997,11 +943,7 @@ class Room:
                 for run in held
             ],
             "waiting": [PURPOSES[int(rank)] for rank, _name in waiting],
-            "leftovers": sorted(
-                name
-                for name in os.listdir(self.runs)
-                if name not in known and unheld(self.runs / name)
-            ),
+            "leftovers": sorted(name for name in os.listdir(self.runs) if name not in known and unheld(self.runs / name)),
         }
 
 

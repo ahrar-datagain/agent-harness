@@ -14,7 +14,7 @@ from harness_core import colophon_tickets
 LONGEST_S: Final = 20
 AGAIN_S: Final = 60
 WRONG: Final = 3
-_HELLO: Final = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "agent-harness", "version": "1"}}  # fmt: skip
+_HELLO: Final = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "agent-harness", "version": "1"}}
 
 
 def _asked(args: Sequence[str], said: str) -> tuple[str, dict[str, Any]] | None:
@@ -27,9 +27,9 @@ def _asked(args: Sequence[str], said: str) -> tuple[str, dict[str, Any]] | None:
             return "list_issue_work", {"key": key, "limit": int(most)}
         case ["work", "list", key, "--cursor", after, "--limit", most]:
             return "list_issue_work", {"key": key, "cursor": after, "limit": int(most)}
-        case ["issue", "list", which, "--limit", most, "--json"] | ["issue", "list", which, "--all", "--limit", most, "--json"]:  # fmt: skip
+        case ["issue", "list", which, "--limit", most, "--json"] | ["issue", "list", which, "--all", "--limit", most, "--json"]:
             return "search_issues", {"tql": which, "limit": int(most)}
-        case ["work", "update", key, "--if-version", version, "--file", "-"] | ["work", "update", key, "--file", "-", "--if-version", version]:  # fmt: skip
+        case ["work", "update", key, "--if-version", version, "--file", "-"] | ["work", "update", key, "--file", "-", "--if-version", version]:
             name, words = "update_issue_work", {"items": json.loads(said)}
         case ["context", "update", key, "--file", "-", "--if-version", version]:
             name, words = "update_issue_context", json.loads(said)
@@ -40,7 +40,7 @@ def _asked(args: Sequence[str], said: str) -> tuple[str, dict[str, Any]] | None:
     agent = dict(re.findall(r'(\w+)="([^"]*)"', os.environ.get("COLOPHON_AGENT", "")))
     if not agent.keys() >= {"provider", "session"}:
         return None
-    return name, {**words, "key": key, "expected_version": int(version), "idempotency_key": str(uuid.uuid4()), "agent": agent}  # fmt: skip
+    return name, {**words, "key": key, "expected_version": int(version), "idempotency_key": str(uuid.uuid4()), "agent": agent}
 
 
 class Staying:
@@ -85,7 +85,14 @@ class Staying:
         who = colophon_tickets.whoami()
         if not who.workspace_subdomain or not who.binary:
             return False
-        self.program = subprocess.Popen([who.binary, "mcp", "--workspace", who.workspace_subdomain], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)  # fmt: skip
+        self.program = subprocess.Popen(
+            [who.binary, "mcp", "--workspace", who.workspace_subdomain],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            start_new_session=True,
+        )
         self.wrong = 0
         if self._asks("initialize", _HELLO):
             return True
@@ -99,7 +106,7 @@ class Staying:
         late = threading.Timer(LONGEST_S, program.kill)
         late.start()
         try:
-            program.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.number, "method": method, "params": words}) + "\n")  # fmt: skip
+            program.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.number, "method": method, "params": words}) + "\n")
             program.stdin.flush()
             for line in program.stdout:
                 said = json.loads(line)

@@ -49,9 +49,7 @@ def identity_unavailable() -> str:
 def copy_generation(path: Path, dir_fd: int | None = None) -> str | None:
     if sys.platform != "linux":
         return None
-    name_to_handle = getattr(
-        ctypes.CDLL(None, use_errno=True), "name_to_handle_at", None
-    )
+    name_to_handle = getattr(ctypes.CDLL(None, use_errno=True), "name_to_handle_at", None)
     if name_to_handle is None:
         return None
 
@@ -65,13 +63,9 @@ def copy_generation(path: Path, dir_fd: int | None = None) -> str | None:
     name_to_handle.restype = ctypes.c_int
     handle = Handle(128)
     mount = ctypes.c_int()
-    with (
-        tree.directory(path.parent) if dir_fd is None else nullcontext(dir_fd)
-    ) as parent:
+    with tree.directory(path.parent) if dir_fd is None else nullcontext(dir_fd) as parent:
         ctypes.set_errno(0)
-        if name_to_handle(
-            parent, os.fsencode(path.name), ctypes.byref(handle), ctypes.byref(mount), 0
-        ):
+        if name_to_handle(parent, os.fsencode(path.name), ctypes.byref(handle), ctypes.byref(mount), 0):
             code = ctypes.get_errno()
             if code in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EOVERFLOW):
                 return None
@@ -146,13 +140,7 @@ def identify(path: Path, *, dir_fd: int | None = None) -> Identity | None:
     except FileNotFoundError:
         return None
     target = os.readlink(name, dir_fd=dir_fd) if stat.S_ISLNK(info.st_mode) else None
-    mode = (
-        "link"
-        if target is not None
-        else "copy"
-        if stat.S_ISDIR(info.st_mode)
-        else "other"
-    )
+    mode = "link" if target is not None else "copy" if stat.S_ISDIR(info.st_mode) else "other"
     generation = copy_generation(path, dir_fd) if mode == "copy" else None
     return Identity(mode, info.st_uid, info.st_dev, info.st_ino, target, generation)
 
@@ -209,32 +197,16 @@ class Receipt:
 
 
 def _identity(data: dict[str, Any], *, proven: bool = True) -> Identity:
-    fields = Identity(
-        *(data[k] for k in ("mode", "owner_uid", "dev", "ino", "target", "copy_id"))
-    )
+    fields = Identity(*(data[k] for k in ("mode", "owner_uid", "dev", "ino", "target", "copy_id")))
     if (
         fields.mode not in ("copy", "link")
-        or any(
-            type(n) is not int or n < 0
-            for n in (fields.owner_uid, fields.dev, fields.ino)
-        )
+        or any(type(n) is not int or n < 0 for n in (fields.owner_uid, fields.dev, fields.ino))
         or fields.owner_uid not in (os.geteuid(), 0)
-        or (
-            fields.mode == "link"
-            and (
-                not isinstance(fields.target, str)
-                or not fields.target
-                or "\0" in fields.target
-            )
-        )
+        or (fields.mode == "link" and (not isinstance(fields.target, str) or not fields.target or "\0" in fields.target))
         or (fields.mode == "link" and fields.copy_id is not None)
         or (
             fields.mode == "copy"
-            and (
-                fields.target is not None
-                or (proven and fields.copy_id is None)
-                or not (fields.copy_id is None or DIGEST.fullmatch(fields.copy_id))
-            )
+            and (fields.target is not None or (proven and fields.copy_id is None) or not (fields.copy_id is None or DIGEST.fullmatch(fields.copy_id)))
         )
     ):
         raise ValueError
@@ -312,11 +284,7 @@ def receipt_folder(private: Path) -> Generator[int | None]:
         except OSError, HarnessError:
             raise HarnessError("skill_receipt_folder_invalid") from None
         mode = stat.S_IMODE(folder.st_mode)
-        if (
-            folder.st_uid != os.geteuid()
-            or mode & 0o022
-            or mode & files.DIR_MODE != files.DIR_MODE
-        ):
+        if folder.st_uid != os.geteuid() or mode & 0o022 or mode & files.DIR_MODE != files.DIR_MODE:
             raise HarnessError("skill_receipt_folder_invalid")
         yield fd
 
@@ -327,12 +295,7 @@ def _stored(private: Path) -> Receipt | None:
             return None
         try:
             info = os.stat("receipt.json", dir_fd=fd, follow_symlinks=False)
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) != files.FILE_MODE
-                or info.st_nlink != 1
-            ):
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != files.FILE_MODE or info.st_nlink != 1:
                 raise ValueError
             doc = files.read_state(private / "receipt.json", default=False)
             return _parse(doc) if doc is not False else None
@@ -365,16 +328,12 @@ class Destination:
 
     def read(self) -> Receipt | None:
         record = _stored(self.private)
-        if record and (
-            record.destination_key != self.key or record.skill != self.path.name
-        ):
+        if record and (record.destination_key != self.key or record.skill != self.path.name):
             raise HarnessError("skill_receipt_invalid")
         return record
 
     def save(self, record: Receipt | None) -> None:
-        files.update_state(
-            self.receipt, lambda _: record.document() if record else False
-        )
+        files.update_state(self.receipt, lambda _: record.document() if record else False)
 
     def forget(self) -> None:
         with tree.directory(self.private, owned=True) as fd:
@@ -386,11 +345,7 @@ class Destination:
         if root is None:
             return False
         path = Path(target)
-        if (
-            path.name != self.path.name
-            or path.parent.name != "skills"
-            or path.parent.parent.parent != root
-        ):
+        if path.name != self.path.name or path.parent.name != "skills" or path.parent.parent.parent != root:
             return False
         try:
             version = safe_name(path.parent.parent.name, what="version")
@@ -437,9 +392,7 @@ def records(state: Path, *, unread: set[str] | None = None) -> dict[str, Receipt
     return result
 
 
-def retired(
-    state: Path, root: Path, homes: set[Path], active: Mapping[str, object]
-) -> dict[Path, set[str]]:
+def retired(state: Path, root: Path, homes: set[Path], active: Mapping[str, object]) -> dict[Path, set[str]]:
     result: dict[Path, set[str]] = {}
     for key, record in records(state).items():
         name = record.skill

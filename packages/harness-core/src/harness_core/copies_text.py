@@ -63,11 +63,7 @@ def quoted(path: str) -> str:
     if path.isprintable() and not path.startswith('"'):
         return path
     marks = {"\\": "\\\\", '"': '\\"'}
-    plain = (
-        marks.get(one)
-        or (one if one.isprintable() else "".join(f"\\{b:03o}" for b in _bytes(one)))
-        for one in path
-    )
+    plain = (marks.get(one) or (one if one.isprintable() else "".join(f"\\{b:03o}" for b in _bytes(one))) for one in path)
     return f'"{"".join(plain)}"'
 
 
@@ -96,10 +92,7 @@ def unquoted(said: str) -> str:
     if not said.startswith('"'):
         return said
     parts = re.split(r"\\([0-3][0-7]{2}|.)", said[1:-1])
-    raw = (
-        bytes([int(one, 8)]) if n % 2 and len(one) == 3 else _bytes(one)
-        for n, one in enumerate(parts)
-    )
+    raw = (bytes([int(one, 8)]) if n % 2 and len(one) == 3 else _bytes(one) for n, one in enumerate(parts))
     return b"".join(raw).decode(errors="surrogateescape")
 
 
@@ -165,9 +158,7 @@ def tables(raw: bytes) -> list[Table]:
 
 
 def whole(these: Sequence[Table]) -> bool:
-    return bool(these) and all(
-        about.get(_FILES) == str(len(found)) for about, found in these
-    )
+    return bool(these) and all(about.get(_FILES) == str(len(found)) for about, found in these)
 
 
 def with_rows(raw: bytes, new: Callable[[File], File]) -> bytes:
@@ -200,10 +191,7 @@ def unchecked(one: File) -> bool:
 
 def _uncertain(paths: Sequence[str], table: str) -> str:
     examples = [*paths[: _MOST - 1], paths[-1]]
-    return (
-        f"{many(len(paths), 'file')}. {UNCERTAIN}. "
-        f"Examples include {', '.join(map(quoted, examples))}. All paths are in {table}"
-    )
+    return f"{many(len(paths), 'file')}. {UNCERTAIN}. Examples include {', '.join(map(quoted, examples))}. All paths are in {table}"
 
 
 def missing(files: Iterable[File], table: str = "") -> list[str]:
@@ -259,9 +247,7 @@ _SAID: Final = {
 _BINARY: Final = "binary file*"
 _COMMIT: Final = "submodule*, of which only the commit is noted"
 _RULE: Final = frozenset((*_GROUPS, _SAID[NAMED], _BINARY, _COMMIT))
-_TEXTS: Final = KINDS | frozenset(
-    "adoc cfg conf csv htm html ini json jsonl log rst srt svg tex tsv txt xml".split()
-)
+_TEXTS: Final = KINDS | frozenset("adoc cfg conf csv htm html ini json jsonl log rst srt svg tex tsv txt xml".split())
 _WORDS: Final = {end: said for said, ends in _GROUPS.items() for end in ends.split()}
 
 
@@ -305,10 +291,7 @@ def by_rule(these: Mapping[str, int]) -> Lacks:
 
 def counted(these: Mapping[str, int]) -> list[str]:
     rows = sorted(these.items(), key=lambda one: ("*" in one[0], -one[1]))
-    return [
-        f"{n:,} {said.replace('*', '' if n == 1 else 's')}" if "*" in said else said
-        for said, n in rows
-    ]
+    return [f"{n:,} {said.replace('*', '' if n == 1 else 's')}" if "*" in said else said for said, n in rows]
 
 
 def title(piece: Row) -> str:
@@ -341,13 +324,7 @@ def verdict(lacks: Mapping[str, int], below: bool) -> str:
 
 
 def doubtful(files: Iterable[File]) -> list[str]:
-    return list(
-        dict.fromkeys(
-            quoted(one.path)
-            for one in files
-            if one.state in (IN, CUT) and one.why.endswith(MAY)
-        )
-    )
+    return list(dict.fromkeys(quoted(one.path) for one in files if one.state in (IN, CUT) and one.why.endswith(MAY)))
 
 
 def _part(title: str, these: Iterable[str]) -> str:
@@ -355,9 +332,7 @@ def _part(title: str, these: Iterable[str]) -> str:
     return f"\n{title}\n{said}" if said else ""
 
 
-def head(
-    piece: Row, left: Sequence[str], below: Sequence[str], may: Sequence[str]
-) -> str:
+def head(piece: Row, left: Sequence[str], below: Sequence[str], may: Sequence[str]) -> str:
     rows = [
         ("What", piece["subject"]),
         ("Thread", piece["thread"] and f'"{piece["thread"]}"'),
@@ -365,9 +340,7 @@ def head(
         (piece["kind"].capitalize(), piece["name"]),
         (
             "Holds",
-            _amount(piece)
-            + f", the last change on {moment(piece['when']).strip()}"
-            * bool(piece["when"]),
+            _amount(piece) + f", the last change on {moment(piece['when']).strip()}" * bool(piece["when"]),
         ),
         ("Folder", piece["folder"] if piece["kind"] != FOLDER else ""),
         ("Half done", piece["busy"] and f"it is in the middle of {piece['busy']}"),
@@ -399,11 +372,7 @@ def commits(found: Mapping[str, Commit], own: Sequence[str]) -> str:
     for oid in own:
         first, _, rest = safe(found[oid].said).partition("\n")
         text += f"\n  {oid[:12]}  {moment(found[oid].when)}  {first}\n"
-        text += "".join(
-            f"      {line}\n" if line else "\n"
-            for line in rest.strip().split("\n")
-            if rest.strip()
-        )
+        text += "".join(f"      {line}\n" if line else "\n" for line in rest.strip().split("\n") if rest.strip())
     return f"{_COMMITS}{text}" if text else ""
 
 
@@ -425,9 +394,7 @@ def way_back(project: str, name: str, text: str) -> str:
 def names(files: Sequence[File]) -> str:
     text = ""
     grouped = sum(map(unchecked, files)) > _MOST
-    shown = (
-        one for one in files if one.why != PRIVATE and not (grouped and unchecked(one))
-    )
+    shown = (one for one in files if one.why != PRIVATE and not (grouped and unchecked(one)))
     for where, these in itertools.groupby(shown, key=lambda one: one.where):
         text += f"\n{WHERE[where]}\n"
         text += "".join(f"  {one.how:<11} {quoted(one.path)}\n" for one in these)
@@ -448,10 +415,7 @@ WHERE: Final = {
 
 
 def change(path: str, how: str, said: str) -> str:
-    return (
-        f"\n=== {quoted(path)} ({how})\n{said or 'No lines to show.'}".rstrip("\n")
-        + "\n"
-    )
+    return f"\n=== {quoted(path)} ({how})\n{said or 'No lines to show.'}".rstrip("\n") + "\n"
 
 
 def common(
@@ -476,9 +440,7 @@ def common(
 _EARLIER: Final = "only from an earlier run"
 
 
-def states(
-    name: str, week: str, these: Iterable[Table], earlier: Collection[str]
-) -> str:
+def states(name: str, week: str, these: Iterable[Table], earlier: Collection[str]) -> str:
     text = f"Old states of {name}, week {week}, the newest first.\n"
     text += f"{week}.files says which file goes where, for one after the other.\n"
     text += f"To bring one back: {way_back(name, 'NAME', '')}\n"
@@ -487,9 +449,7 @@ def states(
         text += f"\n{moment(int(about.get('when', 0)))}  {about['name']}  {about['commit'][:12]}"
         text += f"  {_EARLIER}\n" if about["commit"] in earlier else "\n"
         text += f"    {about.get('subject', '')}\n    {many(len(kept), 'file')}\n"
-        text += "".join(
-            f"    Not in the copy, or not as it is: {one}\n" for one in missing(kept)
-        )
+        text += "".join(f"    Not in the copy, or not as it is: {one}\n" for one in missing(kept))
     return text
 
 
@@ -505,15 +465,12 @@ def _what(piece: Row) -> str:
 
 def _not_copied(state: Row) -> dict[str, str]:
     waits = "not copied yet, because every call so far named other projects"
-    return dict.fromkeys(state["unknown"], "not copied, no project knows it") | (
-        dict.fromkeys(state["waiting"], waits)
-    )
+    return dict.fromkeys(state["unknown"], "not copied, no project knows it") | (dict.fromkeys(state["waiting"], waits))
 
 
 def lacking(state: Row) -> dict[str, Lacks]:
     found: dict[str, Lacks] = {
-        repo.get("excluded", name): dict.fromkeys(repo["trouble"], 1)
-        | ({} if repo.get("excluded") else pressing(repo["lacks"]))
+        repo.get("excluded", name): dict.fromkeys(repo["trouble"], 1) | ({} if repo.get("excluded") else pressing(repo["lacks"]))
         for name, repo in state["repos"].items()
     }
     found |= {name: {said: 1} for name, said in _not_copied(state).items()}
@@ -560,9 +517,7 @@ MISSING: Final = "MISSING.txt"
 def summary(state: Row) -> str:
     attention = lacking(state)
     left = number(attention)
-    live = {
-        name: repo for name, repo in state["repos"].items() if not repo.get("excluded")
-    }
+    live = {name: repo for name, repo in state["repos"].items() if not repo.get("excluded")}
     repos = [repo["pieces"] for repo in live.values() if repo["pieces"]]
     pieces = [piece for these in repos for piece in these.values()]
     open_ = sum(bool(one["open"]) for one in pieces)
@@ -575,15 +530,9 @@ def summary(state: Row) -> str:
     if left:
         text += f"{many(left, 'thing needs', 'things need')} a look, because the copy lacks {'it' if left == 1 else 'them'} or has "
         text += f"{'it' if left == 1 else 'them'} in another way. See below.\n"
-        if any(
-            PRIVATE in reason for reasons_ in attention.values() for reason in reasons_
-        ):
+        if any(PRIVATE in reason for reasons_ in attention.values() for reason in reasons_):
             text += f"{PRIVATE}.\n"
-        if any(
-            "retained" in piece
-            for repo in state["repos"].values()
-            for piece in repo["pieces"].values()
-        ):
+        if any("retained" in piece for repo in state["repos"].values() for piece in repo["pieces"].values()):
             text += f"Earlier work was retained where the new copy was uncertain. See {LIST} for coverage.\n"
         text += f"It also lacks {out}.\n\n" if never else "\n"
     elif never:
@@ -606,24 +555,16 @@ def summary(state: Row) -> str:
 
 def listing(state: Row) -> str:
     now = state["at"]
-    repos: dict[str, Row] = {
-        name: repo for name, repo in state["repos"].items() if not repo.get("excluded")
-    }
+    repos: dict[str, Row] = {name: repo for name, repo in state["repos"].items() if not repo.get("excluded")}
     text = summary(state) + "\n"
     if left := lacking(state):
         text += _left(left)
-    may = [
-        f"  {name}: {many(repo['may'], 'file')}\n"
-        for name, repo in repos.items()
-        if repo["may"]
-    ]
+    may = [f"  {name}: {many(repo['may'], 'file')}\n" for name, repo in repos.items() if repo["may"]]
     if may:
         text += f"\n\n{_THESE}\n\n{''.join(may)}\n{MISSING} has their names at its end. Most of them are tests.\n"
     text += "\n\nTHE WORK, THE NEWEST FIRST\n"
     busy = {name: repo for name, repo in repos.items() if repo["pieces"]}
-    for name, repo in sorted(
-        busy.items(), key=lambda one: min(map(_newest, one[1]["pieces"].values()))
-    ):
+    for name, repo in sorted(busy.items(), key=lambda one: min(map(_newest, one[1]["pieces"].values()))):
         pieces = sorted(repo["pieces"].values(), key=_newest)
         part = sum(bool(pressing(_short_of(piece))) for piece in pieces)
         text += f"\n{name}: {many(len(pieces), 'piece')}"
@@ -671,9 +612,7 @@ def _pieces(pieces: Sequence[Row], now: float) -> str:
     for name, these in itertools.groupby(rest, key=when):
         these = [*these]
         said = f"{name}, {many(len(these), 'piece')} without a folder: "
-        said += ", ".join(
-            one["name"] if one["kind"] == BRANCH else title(one) for one in these
-        )
+        said += ", ".join(one["name"] if one["kind"] == BRANCH else title(one) for one in these)
         text += _wrapped(said, 6)
     return text
 
@@ -686,9 +625,7 @@ def _old(repos: Mapping[str, Row]) -> str:
             if one.get("earlier"):
                 said += f", {one['earlier']} of them {_EARLIER}"
             said += f" -> {one['text']}.txt"
-            text += (
-                "  " + "  ".join(filter(None, (said, _lacks(_short_of(one))))) + "\n"
-            )
+            text += "  " + "  ".join(filter(None, (said, _lacks(_short_of(one))))) + "\n"
     return text and f"\n\nOLD STATES THAT A PROJECT KEEPS\n\n{text}"
 
 
@@ -713,9 +650,7 @@ class Missing(NamedTuple):
 
 
 def lost(commits: Sequence[str]) -> str:
-    return (
-        f"its table has lost {many(len(commits), 'older state')}: {_some(commits, 3)}"
-    )
+    return f"its table has lost {many(len(commits), 'older state')}: {_some(commits, 3)}"
 
 
 CUT_OFF: Final = "its table has lost its end, so it no longer names all files"
@@ -724,12 +659,8 @@ CUT_OFF: Final = "its table has lost its end, so it no longer names all files"
 def gather(repo: Row, read: Callable[[str], bytes | None]) -> dict[Missing, list[str]]:
     parts = [(title(one), "", one) for one in repo["pieces"].values()]
     parts += [(_SHARE, "shared", one) for one in repo["lines"].values()]
-    parts += [
-        (f"old states of {week}", "old", one) for week, one in repo["old"].items()
-    ]
-    parts += [
-        (f"{title(one)}, no longer here", "gone", one) for one in repo["gone"].values()
-    ]
+    parts += [(f"old states of {week}", "old", one) for week, one in repo["old"].items()]
+    parts += [(f"{title(one)}, no longer here", "gone", one) for one in repo["gone"].values()]
     found: dict[Missing, dict[str, None]] = defaultdict(dict)
     known: dict[str, set[tuple[str, str]]] = defaultdict(set)
     may: set[str] = set()
@@ -774,9 +705,7 @@ _SHARE: Final = "what many branches share"
 
 
 def every(state: Row, found: Mapping[str, Mapping[Missing, Sequence[str]]]) -> str:
-    text = (
-        f"What is missing or different in the copy of {moment(state['at']).strip()}.\n"
-    )
+    text = f"What is missing or different in the copy of {moment(state['at']).strip()}.\n"
     text += f"{LIST} says the same in numbers.\n"
     may = ""
     for name, repo in state["repos"].items():
@@ -790,11 +719,7 @@ def every(state: Row, found: Mapping[str, Mapping[Missing, Sequence[str]]]) -> s
             if it.reason:
                 said.append(f"  {path}{it.why} [{_some(who, 3)}]\n")
         text += f"\n{name}\n{''.join(said)}" if said else ""
-        said = [
-            f"  {quoted(it.path)} [{_some(who, 3)}]\n"
-            for it, who in its
-            if not it.reason
-        ]
+        said = [f"  {quoted(it.path)} [{_some(who, 3)}]\n" for it, who in its if not it.reason]
         may += f"\n{name}\n{''.join(said)}" if said else ""
     for name, one in _not_copied(state).items():
         text += f"\n{name}\n  {one}\n"
@@ -826,10 +751,7 @@ def _about(state: Row) -> str:
             text += f"  - {name}: {many(repo['held'], 'old state is', 'old states are')} at the server already or the same as a piece above.\n"
     text += "\n\nWHAT COUNTS AS THE SERVER\n\n"
     for name, repo in state["repos"].items():
-        known = [
-            f"{line}{'' if how == TOLD else f' at {oid[:12]}'}, {_since(when, how)}"
-            for line, (oid, when, how) in repo["server"].items()
-        ]
+        known = [f"{line}{'' if how == TOLD else f' at {oid[:12]}'}, {_since(when, how)}" for line, (oid, when, how) in repo["server"].items()]
         known += [f"{one} did not answer" for one in repo["silent"]]
         if not repo["server"]:
             known.append("no server is known here, so everything counts as unfinished")
@@ -843,19 +765,13 @@ def _since(when: float, how: str) -> str:
     on = day(when).strip()
     if how == TOLD:
         return f"as somebody said on {on}"
-    return (
-        f"{'as the server said' if how == ASKED else 'last moved by a fetch'} on {on}"
-    )
+    return f"{'as the server said' if how == ASKED else 'last moved by a fetch'} on {on}"
 
 
 def _how_old(state: Row) -> str:
     live = [repo for repo in state["repos"].values() if repo["pieces"]]
     none = sum(not repo["server"] for repo in live)
-    old = sum(
-        bool(repo["server"])
-        and max(one[1] for one in repo["server"].values()) < state["at"] - 2 * 86_400
-        for repo in live
-    )
+    old = sum(bool(repo["server"]) and max(one[1] for one in repo["server"].values()) < state["at"] - 2 * 86_400 for repo in live)
     text = ""
     if none:
         text += f"\nFor {many(none, 'repository', 'repositories')} no server is known here, so all their work counts as unfinished."

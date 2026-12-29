@@ -82,27 +82,17 @@ class Ruleset:
     ) -> None:
         unknown = classes - ALL_CLASSES
         if unknown:
-            raise LeakError(
-                "leak_unknown_class", rule="G.1", detail={"count": len(unknown)}
-            )
-        if (
-            denylist is not None or sealed is not None
-        ) and DENYLIST_CLASS not in classes:
+            raise LeakError("leak_unknown_class", rule="G.1", detail={"count": len(unknown)})
+        if (denylist is not None or sealed is not None) and DENYLIST_CLASS not in classes:
             raise LeakError("leak_denylist_class_off", rule="G.1")
         self.mode: Mode = mode
         self._on_allowed_literal = on_allowed_literal
         self._allowed_literals: frozenset[str] = frozenset()
-        self._has_denylist = denylist is not None or (
-            sealed is not None and salt is not None
-        )
+        self._has_denylist = denylist is not None or (sealed is not None and salt is not None)
         self.classes = classes
         self._ordinary = classes in (PRODUCT, AGENTS)
         self._allow = allow_binary if allow_binary is not None else AllowBinary.empty()
-        self._rules: tuple[tuple[int, ValueRule], ...] = tuple(
-            (n, rule)
-            for n, rule in enumerate(VALUE_RULES)
-            if set(rule.classes) & classes
-        )
+        self._rules: tuple[tuple[int, ValueRule], ...] = tuple((n, rule) for n, rule in enumerate(VALUE_RULES) if set(rule.classes) & classes)
         self._automaton: Automaton | None = None
         self._local_profiles: tuple[Profiles, ...] = ()
         self._local_lengths: tuple[int, ...] = ()
@@ -136,64 +126,36 @@ class Ruleset:
             parts.append("logins=" + "\0".join(sorted(self._logins)))
         if denylist is not None:
             literals: dict[str, Profiles] = {}
-            for (line, normal), profile in zip(
-                denylist.literals(), denylist.profiles(), strict=True
-            ):
+            for (line, normal), profile in zip(denylist.literals(), denylist.profiles(), strict=True):
                 literals.setdefault(normal, []).append((f"denylist:L{line}", profile))
             if literals:
-                self._automaton = Automaton(
-                    [normal.encode("utf-8", "surrogatepass") for normal in literals]
-                )
+                self._automaton = Automaton([normal.encode("utf-8", "surrogatepass") for normal in literals])
                 self._local_profiles = tuple(literals.values())
                 self._local_lengths = tuple(map(len, literals))
-            self._regexes = tuple(
-                (f"denylist:L{line}", rx) for line, rx in denylist.regexes()
-            )
+            self._regexes = tuple((f"denylist:L{line}", rx) for line, rx in denylist.regexes())
             if on_allowed_literal is not None:
-                self._allowed_literals = frozenset(
-                    pid for profiles in self._local_profiles for pid, _ in profiles
-                )
+                self._allowed_literals = frozenset(pid for profiles in self._local_profiles for pid, _ in profiles)
                 parts.append("private_names=allow")
-            parts.append(
-                "literals="
-                + repr(
-                    sorted(
-                        (normal, sorted(profile))
-                        for normal, rows in literals.items()
-                        for _, profile in rows
-                    )
-                )
-            )
-            parts.append(
-                "regexes="
-                + "\x1f".join(
-                    sorted(f"{rx.pattern}\x1e{rx.flags}" for _, rx in self._regexes)
-                )
-            )
+            parts.append("literals=" + repr(sorted((normal, sorted(profile)) for normal, rows in literals.items() for _, profile in rows)))
+            parts.append("regexes=" + "\x1f".join(sorted(f"{rx.pattern}\x1e{rx.flags}" for _, rx in self._regexes)))
         if sealed is not None and salt is not None:
             if sealed.salt_id != salt.id:
                 raise LeakError("leak_sealed_salt_mismatch", rule="S10")
             lengths: dict[str, set[int]] = {}
-            for n, ((mac, length, fp), profile) in enumerate(
-                zip(sealed.entries(), sealed.profiles(), strict=True), start=1
-            ):
+            for n, ((mac, length, fp), profile) in enumerate(zip(sealed.entries(), sealed.profiles(), strict=True), start=1):
                 self._ci_macs.setdefault(mac, []).append((f"denylist:S{n}", profile))
                 lengths.setdefault(fp, set()).add(length)
             self._ci_lengths = {fp: tuple(sorted(ls)) for fp, ls in lengths.items()}
             self._q = sealed.q
             if sealed.regex_local_only:
-                notes.append(
-                    f"{sealed.regex_local_only} regex entries are checked locally only"
-                )
+                notes.append(f"{sealed.regex_local_only} regex entries are checked locally only")
             parts += [
                 f"salt-id={salt.id}",
                 "sealed=" + sealed.lines,
                 f"regex-local-only={sealed.regex_local_only}",
             ]
         self.notes = tuple(notes)
-        self.hash = hashlib.sha256(
-            "\n".join(parts).encode("utf-8", "surrogatepass")
-        ).hexdigest()
+        self.hash = hashlib.sha256("\n".join(parts).encode("utf-8", "surrogatepass")).hexdigest()
 
     @classmethod
     def local(
@@ -204,9 +166,7 @@ class Ruleset:
         classes: frozenset[str] = STRICT,
         on_allowed_literal: Callable[[], None] | None = None,
     ) -> Self:
-        return cls(
-            "local", classes, allow_binary, denylist, None, None, on_allowed_literal
-        )
+        return cls("local", classes, allow_binary, denylist, None, None, on_allowed_literal)
 
     def allow_literal(self, pattern_id: str) -> bool:
         if self._on_allowed_literal is None or pattern_id not in self._allowed_literals:
@@ -234,9 +194,7 @@ class Ruleset:
         return kind in self.classes or kind.startswith("scan.")
 
     def path_hits(self, path: str) -> list[str]:
-        return [
-            c for c in path_classes(path, product=self._ordinary) if c in self.classes
-        ]
+        return [c for c in path_classes(path, product=self._ordinary) if c in self.classes]
 
     def binary_allowed(self, path: str) -> bool:
         return self._allow.allows(path)
@@ -253,9 +211,7 @@ class Ruleset:
         found: list[tuple[int, int, int, str]] = []
         for prio, rule in self._rules:
             for start, end, cls in rule.find(text):
-                if cls in self.classes and not is_example(
-                    text, start, end, cls, self._logins
-                ):
+                if cls in self.classes and not is_example(text, start, end, cls, self._logins):
                     found.append((start, prio, end, cls))
         if denylist:
             deny: list[Span] = []
@@ -264,13 +220,7 @@ class Ruleset:
             if self._q:
                 deny += self._sealed(text, substring)
             if self._ordinary and (cut_start or cut_end):
-                deny = [
-                    span
-                    for span in deny
-                    if not (
-                        cut_start and span[0] == 0 or cut_end and span[1] == len(text)
-                    )
-                ]
+                deny = [span for span in deny if not (cut_start and span[0] == 0 or cut_end and span[1] == len(text))]
             for pid, rx in self._regexes:
                 deny += [(m.start(), m.end(), pid) for m in rx.finditer(text)]
             found += [(s, len(VALUE_RULES), e, pid) for s, e, pid in deny]

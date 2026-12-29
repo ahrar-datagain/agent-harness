@@ -42,15 +42,11 @@ _MAIL: Final = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(\.[\w-]+)+")
 ONE_LINE: Final = ", read as one line"
 _CUES: Final = re.compile(r"^.*-->.*$|^\d+$|<[^<>]*>", re.M)
 _JPEG_MARK: Final = re.compile(rb"\xff[^\x00\xff\xd0-\xd7]")
-_PNG: Final = (
-    "IHDR PLTE IDAT IEND tRNS gAMA cHRM sRGB iCCP cICP sBIT bKGD pHYs tIME".split()
-)
+_PNG: Final = "IHDR PLTE IDAT IEND tRNS gAMA cHRM sRGB iCCP cICP sBIT bKGD pHYs tIME".split()
 _WEBP: Final = ("VP8 ", "VP8L", "VP8X", "ALPH", "ICCP")
 _JPEG_PIXELS: Final = 0xFFDA
 _JPEG: Final = (*range(0xFFC0, 0xFFD0), _JPEG_PIXELS, 0xFFDB, 0xFFDD)
-_JPEG_COLOURS: Final = re.compile(
-    rb"\xff(\xe0JFIF\0.{9}|\xe2ICC_PROFILE\0.*|\xeeAdobe.{7})", re.S
-)
+_JPEG_COLOURS: Final = re.compile(rb"\xff(\xe0JFIF\0.{9}|\xe2ICC_PROFILE\0.*|\xeeAdobe.{7})", re.S)
 _PREVIEWS: Final = re.compile(
     rb'(<meta (property="og:(title|description|type|image|image:(width|height|alt))"'
     rb'|name="twitter:card") content="[^"<>]*" data-colophon-card>)+'
@@ -155,25 +151,18 @@ class _Page(HTMLParser):
         if not parts.scheme and not parts.netloc:
             self.names.extend([parts.path] if parts.path else [])
             return
-        if (
-            is_link
-            and not _is_near(host)
-            and parts.scheme in ("", "http", "https", "tel")
-        ):
+        if is_link and not _is_near(host) and parts.scheme in ("", "http", "https", "tel"):
             return
         if is_link and parts.scheme == "mailto":
             self.mail = text
             return
         if parts.scheme == "data":
             self.wrong.append(
-                "holds a file inside its own text (data:), which nobody could check. Leave it out, or save it as "
-                "a file of the walk and name that."
+                "holds a file inside its own text (data:), which nobody could check. Leave it out, or save it as a file of the walk and name that."
             )
             return
         where = host or f"{parts.scheme}:"
-        self.wrong.append(
-            f"{'links to' if is_link else 'loads something from'} {where}. A walk holds all it shows."
-        )
+        self.wrong.append(f"{'links to' if is_link else 'loads something from'} {where}. A walk holds all it shows.")
 
 
 def _beside(data: bytes) -> str:
@@ -212,10 +201,7 @@ def _picture(path: Path, data: bytes) -> str:
         beside = _beside(data)
     except struct.error, ValueError:
         return "is damaged or cut off. Save it again."
-    way_out = (
-        "Take that out with ImageMagick (on a Mac: brew install imagemagick): "
-        f"mogrify -strip {shlex.quote(str(path))}"
-    )
+    way_out = f"Take that out with ImageMagick (on a Mac: brew install imagemagick): mogrify -strip {shlex.quote(str(path))}"
     return beside and f"holds more than the picture one sees ({beside}). {way_out}"
 
 
@@ -250,9 +236,7 @@ def _unfit(path: Path, name: str, taken: set[str]) -> str:
     return "" if is_folder or path.stat().st_size <= MAX_FILE else _TOO_BIG
 
 
-def _copy(
-    source: Path, target: Path, look: Callable[[], None]
-) -> tuple[tuple[int, str], str]:
+def _copy(source: Path, target: Path, look: Callable[[], None]) -> tuple[tuple[int, str], str]:
     kind, digest, size, fits = media.suffix(target.name), hashlib.sha256(), 0, True
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(source, "rb", opener=regular_reader) as read, target.open("xb") as write:
@@ -290,16 +274,11 @@ def take(
     total = sum((folder / name).stat().st_size for name in names)
     if len(names) > MAX_FILES or total > MAX_WALK:
         wrong.append(
-            f"{len(names)} files with {total // MIB} MB are too much. The limit is 2,000 "
-            "files and 1 GB a walk. Make two walks of it, or encode it smaller."
+            f"{len(names)} files with {total // MIB} MB are too much. The limit is 2,000 files and 1 GB a walk. Make two walks of it, or encode it smaller."
         )
-    apart = [
-        name for name in names if recordings_apart and media.suffix(name) in RECORDINGS
-    ]
+    apart = [name for name in names if recordings_apart and media.suffix(name) in RECORDINGS]
     if len(apart) > MAX_RECORDINGS:
-        wrong.append(
-            f"The limit is {MAX_RECORDINGS} recordings a walk. Make two walks of it."
-        )
+        wrong.append(f"The limit is {MAX_RECORDINGS} recordings a walk. Make two walks of it.")
     if "index.html" not in names:
         wrong.append("The folder has no page. A walk needs an index.html.")
     if wrong:
@@ -315,11 +294,7 @@ def take(
             why = _picture(folder / name, (copy / name).read_bytes())
         if why:
             wrong.append(f"{name}: {why}")
-    pages = {
-        name: _read(walk, name, everyone)
-        for name in names
-        if media.suffix(name) in TEXTS
-    }
+    pages = {name: _read(walk, name, everyone) for name in names if media.suffix(name) in TEXTS}
     for name, page in pages.items():
         wrong += [f"{name}: {why}" for why in dict.fromkeys(page.wrong)]
     shown, ahead = {"index.html"}, ["index.html"]
@@ -327,11 +302,7 @@ def take(
         if page := pages.get(ahead.pop()):
             ahead += page.shown - shown
             shown |= page.shown
-    wrong += [
-        f"{name}: nobody gets to this file from index.html. Show it on a page, link to it, or take it out."
-        for name in names
-        if name not in shown
-    ]
+    wrong += [f"{name}: nobody gets to this file from index.html. Show it on a page, link to it, or take it out." for name in names if name not in shown]
     if wrong:
         raise Stop(*wrong)
     return replace(walk, title=pages["index.html"].title)
@@ -356,8 +327,7 @@ def _read(walk: Walk, name: str, everyone: bool) -> _Page:
             page.wrong.append("has no complete <head>.")
         if everyone and (page.mail or _MAIL.search(" ".join(page.said))):
             page.wrong.append(
-                "shows an e-mail address. What stands before Colophon rewrites these on an open page, "
-                "so nobody could say that the page arrived. Take it out."
+                "shows an e-mail address. What stands before Colophon rewrites these on an open page, so nobody could say that the page arrived. Take it out."
             )
     walk.words[name + ONE_LINE] = "\n".join(" ".join(one.split()) for one in seen)
     for named in page.names:
@@ -381,9 +351,7 @@ def _head(page: bytes) -> tuple[int, int, int] | None:
     end = re.search(rb"</head\s*>", page, re.I)
     if not head or not end or end.start() < head.end():
         return None
-    charset = (
-        rb"<meta\b[^>]*\s(?:charset\s*=|http-equiv\s*=\s*[\"']?content-type)[^>]*>"
-    )
+    charset = rb"<meta\b[^>]*\s(?:charset\s*=|http-equiv\s*=\s*[\"']?content-type)[^>]*>"
     meta = re.search(charset, page[head.end() : end.start()], re.I)
     return head.end(), head.end() + (meta.end() if meta else 0), end.start()
 
@@ -392,9 +360,7 @@ def page_as_sent(theirs: bytes, site_id: str) -> bytes:
     if (places := _head(theirs)) is None:
         return theirs
     start, charset, end = places
-    counter = (
-        f'<script defer src="/colophon.js" data-site="{site_id}"></script>'.encode()
-    )
+    counter = f'<script defer src="/colophon.js" data-site="{site_id}"></script>'.encode()
     cut = end - len(counter) if theirs.endswith(counter, 0, end) else end
     cards = _PREVIEWS.match(theirs, start) or _PREVIEWS.match(theirs, charset)
     first, last = cards.span() if cards else (0, 0)

@@ -94,9 +94,7 @@ def target(config: paths.HarnessPaths, name: str) -> tuple[Machine, bool]:
     known = machines.load(config) if "machines" in host.settings(config) else {}
     if name not in known:
         have = ", ".join(sorted(known)) or "none"
-        raise No(
-            f"host.toml here knows no machine {name} (known: {have}). `docs/move.md` shows the lines it needs."
-        )
+        raise No(f"host.toml here knows no machine {name} (known: {have}). `docs/move.md` shows the lines it needs.")
     return machines.reach(known[name]), known[name].get(machines.CLICK) is True
 
 
@@ -285,9 +283,7 @@ _WHERE: Final = f"""
 
 @contextmanager
 def _store() -> Generator[Any]:
-    with t3_runs.table_reader(
-        _COLUMNS, {}, functions=("json_extract", "json_valid", "count")
-    ) as db:
+    with t3_runs.table_reader(_COLUMNS, {}, functions=("json_extract", "json_valid", "count")) as db:
         yield db
 
 
@@ -304,9 +300,7 @@ def seen(thread: str) -> dict[str, Any]:
         others: list[tuple[str, str, int]] = db.execute(_OTHERS, (thread,)).fetchall()
         below = db.execute(_HELPERS, (thread,)).fetchall()
     folder, going, relation, account, model, origin, pulls, source, settled = fields
-    open_tasks: list[dict[str, Any]] = [
-        one for raw in tasks if raw for one in json.loads(raw)
-    ]
+    open_tasks: list[dict[str, Any]] = [one for raw in tasks if raw for one in json.loads(raw)]
     watched: list[dict[str, Any]] = pulls or []
     from harness_core import goes_on
 
@@ -323,19 +317,13 @@ def seen(thread: str) -> dict[str, Any]:
         "fork": relation == "fork",
         "account": account or "",
         "model": model or "",
-        "fenced": bool(origin)
-        and origin.get("access") != "full-access"
-        and origin.get("adopted") is not True,
+        "fenced": bool(origin) and origin.get("access") != "full-access" and origin.get("adopted") is not True,
         "turns": turns,
         "ever": ever,
         "helpers": [_task(one) for one in open_tasks if one.get("kind") == "subagent"],
         "commands": [_task(one) for one in open_tasks if one.get("kind") != "subagent"],
         "clock": clock,
-        "watches": [
-            f"{one.get('repository')}#{one.get('number')}"
-            for one in watched
-            if one.get("watching")
-        ],
+        "watches": [f"{one.get('repository')}#{one.get('number')}" for one in watched if one.get("watching")],
         "others": [
             f"{title} ({'at work' if busy else 'at rest'})"
             for title, path, busy in others
@@ -384,10 +372,7 @@ def where_is(lead: Mapping[str, Any]) -> dict[str, Any]:
 
 def last_answer(thread: str) -> str:
     with _store() as db:
-        rows = [
-            ("assistant", at, text or "")
-            for at, text in db.execute(_ANSWERS, (thread,))
-        ]
+        rows = [("assistant", at, text or "") for at, text in db.execute(_ANSWERS, (thread,))]
     last = max(move_there.answers(rows), default=None)
     return last[0].isoformat() if last else ""
 
@@ -395,10 +380,7 @@ def last_answer(thread: str) -> str:
 def taken_back(thread: str, since: str) -> list[str]:
     after = move_there.time_of(since)
     with _store() as db:
-        rows = [
-            (one, move_there.time_of(at))
-            for one, at in db.execute(_NEVER_BEGUN, (thread,))
-        ]
+        rows = [(one, move_there.time_of(at)) for one, at in db.execute(_NEVER_BEGUN, (thread,))]
         if late := {one: at for one, at in rows if at and (not after or at >= after)}:
             for (one,) in db.execute(_GIVEN, (thread,)):
                 late.pop(one, None)
@@ -441,17 +423,11 @@ def _may_go(now: Mapping[str, Any]) -> Path:
     if now["archived"]:
         raise No("The thread is archived. Take it out of the archive first.")
     if now["fenced"]:
-        raise No(
-            "The thread came here over a limited link. A person makes it a normal thread first, in T3."
-        )
+        raise No("The thread came here over a limited link. A person makes it a normal thread first, in T3.")
     if now["going"].get("state") in ("pending", "departing", "departed"):
-        raise No(
-            f"T3 says that this thread is already moving or gone ({now['going']['state']}, to {now['going'].get('label')})."
-        )
+        raise No(f"T3 says that this thread is already moving or gone ({now['going']['state']}, to {now['going'].get('label')}).")
     if now["helpers"]:
-        raise No(
-            f"Helpers of this thread still count as open in T3: {', '.join(now['helpers'])}. End them first."
-        )
+        raise No(f"Helpers of this thread still count as open in T3: {', '.join(now['helpers'])}. End them first.")
     if not now["folder"] or move_there.same_place(now["folder"], now["root"]):
         raise No(move_code.NO_FOLDER)
     if now["others"]:
@@ -476,15 +452,9 @@ def works(thread: str) -> bool:
 
 def _held(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
     mine = radar.owner_ids(thread)
-    held = [
-        one["name"]
-        for one in locks.list_locks(config, folder)
-        if one["owner_thread"] in mine
-    ]
+    held = [one["name"] for one in locks.list_locks(config, folder) if one["owner_thread"] in mine]
     if held:
-        raise No(
-            f"The thread holds the lock {', '.join(held)}, and others here wait for it. Release it first."
-        )
+        raise No(f"The thread holds the lock {', '.join(held)}, and others here wait for it. Release it first.")
     slots, unread = migration_giver.reserved(config, folder)
     left = [
         f"the migration number {one['revision']} stays reserved for it {where}"
@@ -492,7 +462,7 @@ def _held(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
         for where in [f"on {one['machine']}" if one["machine"] else "here"]
         if one.get("owner_thread") in mine
     ]
-    return left + [f"{repo.name} can't be read, so nobody can say whether a migration number in it stays reserved for it" for repo in unread]  # fmt: skip
+    return left + [f"{repo.name} can't be read, so nobody can say whether a migration number in it stays reserved for it" for repo in unread]
 
 
 def _folder(config: paths.HarnessPaths) -> Path:
@@ -516,9 +486,7 @@ def records(config: paths.HarnessPaths) -> list[Record]:
 
 def named(move: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{12}", move):
-        raise No(
-            "A move has a name of twelve letters and digits. `harness move` shows them."
-        )
+        raise No("A move has a name of twelve letters and digits. `harness move` shows them.")
     return move
 
 
@@ -540,9 +508,7 @@ _mine = threading.local()
 
 
 @contextmanager
-def at_it(
-    config: paths.HarnessPaths, thread: str, timeout_s: float = 0.5
-) -> Generator[None]:
+def at_it(config: paths.HarnessPaths, thread: str, timeout_s: float = 0.5) -> Generator[None]:
     lock = _lock(config, thread, "going")
     held: set[Path] = _mine.__dict__.setdefault("held", set())
     if lock in held:
@@ -583,9 +549,7 @@ def _alone(config: paths.HarnessPaths, record: Mapping[str, Any]) -> Generator[N
         yield
 
 
-def begin(
-    config: paths.HarnessPaths, name: str, thread: str, notes: Sequence[Path]
-) -> Record:
+def begin(config: paths.HarnessPaths, name: str, thread: str, notes: Sequence[Path]) -> Record:
     for one in notes:
         if not one.exists():
             raise No(f"There are no notes at {one}.")
@@ -598,9 +562,7 @@ def _reader() -> str:
     return actor.thread_id if actor.steerable else ""
 
 
-def _begin(
-    config: paths.HarnessPaths, name: str, thread: str, notes: Sequence[Path]
-) -> Record:
+def _begin(config: paths.HarnessPaths, name: str, thread: str, notes: Sequence[Path]) -> Record:
     for one in bring_to_an_end(config, [thread]):
         if one["stage"] not in ("done", "stayed"):
             raise No(f"This thread is already being moved ({one['move']}).")
@@ -618,9 +580,7 @@ def _begin(
     return record
 
 
-def look(
-    config: paths.HarnessPaths, record: Record, *, card: bool = False
-) -> list[dict[str, Any]]:
+def look(config: paths.HarnessPaths, record: Record, *, card: bool = False) -> list[dict[str, Any]]:
     name, thread = record["machine"], record["thread"]
     machine, _ = target(config, name)
     now = seen(thread)
@@ -653,9 +613,7 @@ def _scan(
     root = source[0].root if source else folder
     record["left"] = _held(config, thread, root)
     if now["fork"]:
-        record["left"].append(
-            "what was said before this thread was forked stays here, as T3 takes only what is its own"
-        )
+        record["left"].append("what was said before this thread was forked stays here, as T3 takes only what is its own")
     record["lead"] = lead = lead_of(thread, config.state)
     record["settled"] = not card and now["settled"]
     record["last"] = "" if card else last_answer(thread)
@@ -676,9 +634,7 @@ def _scan(
     )
     if card and any(one["open"] != one["commit"] for one in rows):
         names = ", ".join(one["name"] for one in rows if one["open"] != one["commit"])
-        raise No(
-            f"There is open work in {names}. A move that waits for a person can't take it along. Commit it, then ask again."
-        )
+        raise No(f"There is open work in {names}. A move that waits for a person can't take it along. Commit it, then ask again.")
     project = _project_of(rows, kind)
     record["loose"] = move_code.beside(kind, root, project)
     ids = _searched(record, root)
@@ -690,11 +646,7 @@ def _scan(
         return [*move_code.stays(row, own), *_open_secrets(row)]
 
     record["left"] += [one for said in move_code.each(rest, rows) for one in said]
-    record["stashes"] = [
-        one
-        for said in move_code.each(partial(move_code.stashes, where=here(config)), rows)
-        for one in said
-    ]
+    record["stashes"] = [one for said in move_code.each(partial(move_code.stashes, where=here(config)), rows) for one in said]
     ignored = move_code.each(partial(move_code.ignored, where=here(config)), rows)
     record["unseen"] = list[str]()
     for row, (alone, said) in zip(rows, ignored, strict=True):
@@ -728,19 +680,10 @@ def _scan(
     if lead:
         lead |= {"reached": there["reaches"], "known": there["knows"]}
     if not there["there"] or not all(one["there"] for one in there["repos"]):
-        lacks = [
-            r["name"]
-            for r, t in zip(rows, there["repos"], strict=True)
-            if not t["there"]
-        ]
-        raise No(
-            f"The project {project.name} is not on {name} ({', '.join(lacks) or 'no folder'}). "
-            f"First: `harness move project {project} --to {name}`"
-        )
+        lacks = [r["name"] for r, t in zip(rows, there["repos"], strict=True) if not t["there"]]
+        raise No(f"The project {project.name} is not on {name} ({', '.join(lacks) or 'no folder'}). First: `harness move project {project} --to {name}`")
     if kind == "one" and not there["project_id"]:
-        raise No(
-            f"T3 on {name} doesn't have the project {project.name}. First: `harness move project {project} --to {name}`"
-        )
+        raise No(f"T3 on {name} doesn't have the project {project.name}. First: `harness move project {project} --to {name}`")
     if there["account"]:
         raise No(there["account"])
     if not there["finishes"]:
@@ -771,11 +714,7 @@ def _scan(
     }
     record["left"] += [f"the schedule “{one}” stays here" for one in now["clock"]]
     record["left"] += [f"the watch on {one} stays here" for one in now["watches"]]
-    record["left"] += [
-        f"the folder of its helper “{title}” stays here: {path}"
-        for path, title in now["below"].items()
-        if Path(path).is_dir()
-    ]
+    record["left"] += [f"the folder of its helper “{title}” stays here: {path}" for path, title in now["below"].items() if Path(path).is_dir()]
     for key in ("left", "unseen", "stashes", "used"):
         record[key] = [printable(one) for one in record[key]]
     for row in rows:
@@ -791,9 +730,7 @@ def _project_of(rows: Sequence[Mapping[str, Any]], kind: str) -> Path:
         return homes[0]
     if len({one.parent for one in homes}) != 1:
         raise No("The repositories of this thread belong to different projects.")
-    if odd := [
-        r["name"] for r, home in zip(rows, homes, strict=True) if home.name != r["name"]
-    ]:
+    if odd := [r["name"] for r, home in zip(rows, homes, strict=True) if home.name != r["name"]]:
         raise No(f"{', '.join(odd)} has another name in the project's own folder.")
     return homes[0].parent
 
@@ -801,9 +738,7 @@ def _project_of(rows: Sequence[Mapping[str, Any]], kind: str) -> Path:
 def _home_of(config: paths.HarnessPaths, path: Path) -> Path:
     near = path.is_relative_to(config.home)
     ups = () if near else path.parents
-    return next(
-        (up for up in ups if move_there.same_place(up, config.home)), config.home
-    )
+    return next((up for up in ups if move_there.same_place(up, config.home)), config.home)
 
 
 def there_as(config: paths.HarnessPaths, path: Path) -> str:
@@ -820,18 +755,10 @@ def _label(row: Mapping[str, Any], move: str) -> str:
     return f"{slug[:60]}-{move[:8]}"
 
 
-def _old_paths(
-    config: paths.HarnessPaths, thread: str, folder: Path
-) -> list[dict[str, str]]:
+def _old_paths(config: paths.HarnessPaths, thread: str, folder: Path) -> list[dict[str, str]]:
     came = [read(one) for one in (move_there.state() / "arrived").glob("*.json")]
-    own = [
-        one
-        for one in came
-        if one.get("thread") == thread and move_there.same_place(one["folder"], folder)
-    ]
-    before: list[dict[str, str]] = (
-        max(own, key=lambda x: x["at"])["paths"] if own else []
-    )
+    own = [one for one in came if one.get("thread") == thread and move_there.same_place(one["folder"], folder)]
+    before: list[dict[str, str]] = max(own, key=lambda x: x["at"])["paths"] if own else []
     rows = [{"path": one["path"], "home": one["home"]} for one in before]
     now = {"path": str(folder), "real": os.path.realpath(folder)}
     return [*rows, now | {"home": str(_home_of(config, folder))}]
@@ -859,9 +786,7 @@ def _environments() -> list[dict[str, Any]]:
         raise No(f"{error}.") from None
 
 
-def _stay(
-    record: Record, row: Mapping[str, Any], names: Iterable[str], why: str
-) -> None:
+def _stay(record: Record, row: Mapping[str, Any], names: Iterable[str], why: str) -> None:
     noted = [Path(os.path.realpath(one)) for one in record["noted"]]
     for name in names:
         path = Path(row["path"]) / name
@@ -872,11 +797,7 @@ def _stay(
 
 def _searched(record: Record, folder: Path) -> list[str]:
     said = conversation(record["thread"])
-    record["secrets"] = [
-        f"{found} in what was written on {_when(at)}"
-        for at, text in said
-        for found in _secrets(text)
-    ]
+    record["secrets"] = [f"{found} in what was written on {_when(at)}" for at, text in said for found in _secrets(text)]
     ids = move_code.ids_in(text for _, text in said)
     kept, goes = dict[str, str](), list[str]()
     for root in [*record["notes"], *(str(folder / one) for one in record["loose"])]:
@@ -969,23 +890,17 @@ def _note(record: Record, here: str) -> dict[str, Any]:
     }
 
 
-def send(
-    config: paths.HarnessPaths, record: Record, have: Sequence[Mapping[str, Any]]
-) -> None:
+def send(config: paths.HarnessPaths, record: Record, have: Sequence[Mapping[str, Any]]) -> None:
     checkout = move_code.check(record)
     machine, _ = target(config, record["machine"])
-    work = files.ensure_private_dir(
-        config.state / "moves" / record["move"], base=config.state
-    )
+    work = files.ensure_private_dir(config.state / "moves" / record["move"], base=config.state)
     try:
         repos: list[dict[str, Any]] = record["repos"]
 
         def pack(row: Mapping[str, Any]) -> tuple[int, int]:
             at: int = row["at"]
             area = move_code.area(record["move"], at)
-            return move_code.pack(
-                repos[at], have[at], area, work / f"{at}.bundle", checkout=checkout
-            )
+            return move_code.pack(repos[at], have[at], area, work / f"{at}.bundle", checkout=checkout)
 
         sizes = move_code.each(pack, [{"at": at} for at in range(len(repos))])
         parts = [work / f"{at}.bundle" for at, size in enumerate(sizes) if size[0]]
@@ -993,13 +908,10 @@ def send(
             parts.append(packed)
         needs = 2 * sum(one.stat().st_size for one in parts) + sum(s[1] for s in sizes)
         if record["free"] < needs + SPARE:
-            raise No(
-                f"{record['machine']} has {record['free'] >> 30} GB left, and this needs {needs / SPARE:.1f} GB "
-                "and one to spare."
-            )
+            raise No(f"{record['machine']} has {record['free'] >> 30} GB left, and this needs {needs / SPARE:.1f} GB and one to spare.")
         _led(config, record)
         if why := _set_words_aside(config, record):
-            raise No(f"What the owner has said there could not be set aside ({why}), and T3 forgets it here after the move.")  # fmt: skip
+            raise No(f"What the owner has said there could not be set aside ({why}), and T3 forgets it here after the move.")
         note = _note(record, here(config))
         listed = [(one.name, one.stat().st_size, _digest(one)) for one in parts]
         job = {"do": "prepare", "note": note, "parts": listed}
@@ -1017,9 +929,7 @@ def _led(config: paths.HarnessPaths, record: Record) -> None:
     try:
         desk.remember(config.state, [record["thread"]], time.time())
     except _FAILS as error:
-        record["left"].append(
-            f"who gave it its work could not be noted ({reason(error)}), so `harness desk` may not know it after the move"
-        )
+        record["left"].append(f"who gave it its work could not be noted ({reason(error)}), so `harness desk` may not know it after the move")
 
 
 def _set_words_aside(config: paths.HarnessPaths, record: Record) -> str:
@@ -1071,9 +981,7 @@ def _wanted(config: paths.HarnessPaths, record: Mapping[str, Any]) -> None:
         raise CalledOff("The move was called off.")
 
 
-def wait_for_rest(
-    config: paths.HarnessPaths, record: Record, until: float, say: Say
-) -> None:
+def wait_for_rest(config: paths.HarnessPaths, record: Record, until: float, say: Say) -> None:
     told = ""
     while why := _busy(seen(record["thread"])):
         _wanted(config, record)
@@ -1109,9 +1017,7 @@ def stays(config: paths.HarnessPaths, record: Record, why: str) -> None:
         save(config, record, "stayed")
 
 
-def _leave(
-    config: paths.HarnessPaths, record: Record, until: float, say: Say
-) -> Record:
+def _leave(config: paths.HarnessPaths, record: Record, until: float, say: Say) -> Record:
     tries = 0
     while True:
         wait_for_rest(config, record, until, say)
@@ -1171,9 +1077,7 @@ def _hold(config: paths.HarnessPaths, record: Record) -> None:
     _may_go(now)
     folder = Path(now["folder"])
     checkout = move_code.check(record, folder=folder)
-    if checkout and record.get("source_head") != move_code.registration(
-        folder, checkout, head=True
-    ):
+    if checkout and record.get("source_head") != move_code.registration(folder, checkout, head=True):
         raise move_code.Again("the branch changed while the checkout was being sent.")
     rows = move_code.each(
         lambda row: move_code.describe(Path(row["path"]), record["kind"]),
@@ -1200,17 +1104,9 @@ def _start(config: paths.HarnessPaths, record: Record) -> str:
     over, gone = threading.Event(), False
     job = {"do": "arrive", "move": record["move"], "wait": move_t3.START_S}
     with ThreadPoolExecutor(1) as pool:
-        helper = (
-            pool.submit(
-                ask, record["machine"], machine, job, seconds=move_t3.START_S, stop=over
-            )
-            if record["kind"] == "many"
-            else None
-        )
+        helper = pool.submit(ask, record["machine"], machine, job, seconds=move_t3.START_S, stop=over) if record["kind"] == "many" else None
         try:
-            said = move_t3.start(
-                record["thread"], record["environment"], record["project_id"]
-            )
+            said = move_t3.start(record["thread"], record["environment"], record["project_id"])
             gone = said.get("state") == "departed"
             return ""
         except move_t3.Refused as no:
@@ -1306,9 +1202,7 @@ def settle(
         waits = record["stage"] == "card" and state != "deleted"
         if state in ("pending", "departing") or waits or record["stage"] == "done":
             return record
-        why = (
-            "It was deleted here before it had gone." if state == "deleted" else answer
-        )
+        why = "It was deleted here before it had gone." if state == "deleted" else answer
         if ours:
             why = str(going.get("lastError") or answer)
             with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
@@ -1347,9 +1241,7 @@ def _clear_there(config: paths.HarnessPaths, name: str, move: str) -> bool:
     return True
 
 
-def _thaw(
-    record: Record, *, release: bool, remember: Callable[[], None] | None = None
-) -> list[str]:
+def _thaw(record: Record, *, release: bool, remember: Callable[[], None] | None = None) -> list[str]:
     if record.get("kind") == "one" or "checkout" in record:
         return move_code.release(record, remember) if release else []
     if "kind" not in record or not Path(record["folder"]).is_dir():
@@ -1357,9 +1249,7 @@ def _thaw(
     if record.get("top"):
         move_code.uncover(Path(record["folder"]), record["note"], record["top"])
         record["top"] = None
-    said = move_code.each(
-        lambda row: move_code.thaw(row, release=release), record["repos"]
-    )
+    said = move_code.each(lambda row: move_code.thaw(row, release=release), record["repos"])
     return [one for one in said if one]
 
 
@@ -1380,9 +1270,7 @@ def still_out(record: Mapping[str, Any]) -> str:
     )
 
 
-def _went(
-    config: paths.HarnessPaths, record: Record, going: Mapping[str, Any]
-) -> Record:
+def _went(config: paths.HarnessPaths, record: Record, going: Mapping[str, Any]) -> Record:
     if record["stage"] == "done":
         return record
     if going["environmentId"] != record["environment"] and "owes" not in record:
@@ -1410,11 +1298,7 @@ def _went(
         try:
             told = ask(record["machine"], machine, job | {"wait": 30}, seconds=300)
         except No as no:
-            kept = (
-                "".join(f"\n{printable(line)}" for line in record["newer"])
-                if record.get("kind") == "one"
-                else ""
-            )
+            kept = "".join(f"\n{printable(line)}" for line in record["newer"]) if record.get("kind") == "one" else ""
             raise Incomplete(
                 f"The thread is on {record['machine']} now: {address(record)}\nBut its folder there is not complete yet: "
                 f"{no} Try again with: harness move finish {record['move']}\n{still_out(record)}{kept}",
@@ -1435,9 +1319,7 @@ def _went(
 _FAILS: Final = (No, HarnessError, OSError, sqlite3.Error)
 
 
-def tell_leads(
-    config: paths.HarnessPaths, moved: Iterable[Record], *, shown: bool = False
-) -> None:
+def tell_leads(config: paths.HarnessPaths, moved: Iterable[Record], *, shown: bool = False) -> None:
     reader = (move_t3.here(), _reader()) if shown else ()
     with (
         suppress(HarnessError, OSError),
@@ -1473,10 +1355,7 @@ def _news(helpers: Sequence[Record]) -> str:
         if len(helpers) > 1
         else "Your helper has moved. It stands by itself there, with its conversation and its work:"
     )
-    rows = [
-        f"- “{one['title']}” (here it was {one['thread']}) is on {one['machine']}: {address(one)}"
-        for one in helpers
-    ]
+    rows = [f"- “{one['title']}” (here it was {one['thread']}) is on {one['machine']}: {address(one)}" for one in helpers]
     end = (
         "This is only for you to know. If you have nothing to do right now, end your turn. If you have just asked a "
         "person something, this is not the answer: ask again."
@@ -1489,9 +1368,7 @@ def for_a_lead(helpers: Sequence[Mapping[str, Any]]) -> str:
         "`task_status` and `task_cancel` do not reach a helper that has moved, and T3 does not tell its lead any more "
         "when it ends a turn. `t3_thread_send` with both numbers does reach it. "
     )
-    if older := sorted(
-        {one["machine"] for one in helpers if not one["lead"].get("known")}
-    ):
+    if older := sorted({one["machine"] for one in helpers if not one["lead"].get("known")}):
         return (
             f"{said}The harness on {', '.join(older)} is older than this one, so nobody has told it there who its lead is. "
             "Write to it first, with your own address, and say that it has to report by itself."
@@ -1520,11 +1397,7 @@ def _machine_of(config: paths.HarnessPaths, environment: str) -> str:
         if environment == went and one["machine"] in known:
             return one["machine"]
     with suppress(No, *neighbours.broken()), neighbours.opened(config.state, 0.5) as db:
-        rows = (
-            db.execute("SELECT name FROM machines WHERE id = ?", (environment,))
-            if db
-            else ()
-        )
+        rows = db.execute("SELECT name FROM machines WHERE id = ?", (environment,)) if db else ()
         return next((name for (name,) in rows if name in known), "")
     return ""
 
@@ -1578,9 +1451,7 @@ def card(config: paths.HarnessPaths, record: Record, *, own: bool = False) -> Re
     with at_it(config, record["thread"]):
         try:
             if not own and (why := _busy(seen(record["thread"]))):
-                raise No(
-                    f"The thread does not rest: {why}. Ask it to run this command itself."
-                )
+                raise No(f"The thread does not rest: {why}. Ask it to run this command itself.")
             return _card(config, record)
         except Exception as error:
             stays(config, record, reason(error))
@@ -1622,9 +1493,7 @@ def back(config: paths.HarnessPaths, move: str) -> Record:
                 return record
             _return(config, record)
             if record["stage"] == "back":
-                raise Unreached(
-                    f"Here everything is as before. {record['machine']} can't be reached. The next look clears it there."
-                )
+                raise Unreached(f"Here everything is as before. {record['machine']} can't be reached. The next look clears it there.")
             save(config, record, "stayed")
             return record
 
@@ -1637,23 +1506,16 @@ def finish(config: paths.HarnessPaths, move: str) -> Record:
             raise Taken("This thread is already being moved.")
         latest = [r for r in records(config) if r["thread"] == record["thread"]][-1]
         if record["stage"] == "stayed" and latest["move"] != move:
-            raise No(
-                "This move is over, and the thread stayed here then. A later one counts: "
-                f"harness move finish {latest['move']}"
-            )
+            raise No(f"This move is over, and the thread stayed here then. A later one counts: harness move finish {latest['move']}")
         return settle(config, record)
 
 
-def bring_to_an_end(
-    config: paths.HarnessPaths, threads: Sequence[str] = ()
-) -> list[Record]:
+def bring_to_an_end(config: paths.HarnessPaths, threads: Sequence[str] = ()) -> list[Record]:
     shown: list[Record] = []
     for record in records(config):
         if threads and record["thread"] not in threads:
             continue
-        waits = record["stage"] == "done" and (
-            record.get("owes") or record.get("words")
-        )
+        waits = record["stage"] == "done" and (record.get("owes") or record.get("words"))
         if waits or record["stage"] in ("asked", *move_rest.ON_ITS_WAY):
             with suppress(Taken), at_it(config, record["thread"]):
                 record = _further(config, record_of(config, record["move"]))
@@ -1661,18 +1523,14 @@ def bring_to_an_end(
     if untold := [
         one
         for one in shown
-        if one["stage"] == "done"
-        and one.get("untold") not in (None, "", move_rest.DELETED)
-        and time.time() - one.get("gone_at", one["at"]) < move_rest.DAY_S
+        if one["stage"] == "done" and one.get("untold") not in (None, "", move_rest.DELETED) and time.time() - one.get("gone_at", one["at"]) < move_rest.DAY_S
     ]:
         tell_leads(config, untold)
     return shown
 
 
 def _further(config: paths.HarnessPaths, record: Record) -> Record:
-    if record["stage"] == "asked" and not files.lock_is_held(
-        _hands(config, record["move"])
-    ):
+    if record["stage"] == "asked" and not files.lock_is_held(_hands(config, record["move"])):
         record["why"] = "It was cut off before anything was sent."
         _sweep(config, record)
         _forget_words(config, record)
@@ -1726,8 +1584,7 @@ def _apart(command: Sequence[str], unit: str, seconds: int, log: Path) -> bool:
     passed = [
         f"--setenv={key}={value}"
         for key, value in os.environ.items()
-        if key in ("HOME", "PATH", "PYTHONPATH", "T3CODE_HOME", "SSH_AUTH_SOCK")
-        or key.startswith("XDG_")
+        if key in ("HOME", "PATH", "PYTHONPATH", "T3CODE_HOME", "SSH_AUTH_SOCK") or key.startswith("XDG_")
     ]
     service = [
         "systemd-run",
@@ -1746,9 +1603,7 @@ def _apart(command: Sequence[str], unit: str, seconds: int, log: Path) -> bool:
     env = {**os.environ}
     env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     try:
-        done = subprocess.run(
-            service, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30
-        )
+        done = subprocess.run(service, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
     except OSError, subprocess.SubprocessError:
         return False
     return not done.returncode
@@ -1774,7 +1629,5 @@ def _go(config: paths.HarnessPaths, move: str, wait: float, say: Say) -> Record:
         with suppress(No):
             while move_there.asks(record["thread"]) and time.monotonic() < until:
                 time.sleep(LOOK_S)
-            move_there.tell(
-                {"thread": record["thread"], "text": move_there.HARNESS + said}
-            )
+            move_there.tell({"thread": record["thread"], "text": move_there.HARNESS + said})
         raise

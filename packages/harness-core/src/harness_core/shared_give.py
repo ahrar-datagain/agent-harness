@@ -116,25 +116,15 @@ def _existing(repo: Path, tips: dict[str, str], asked: Row) -> Row:
     if not all(isinstance(oid, str) and OID.fullmatch(oid) for oid in known.values()):
         raise shared.No("the list of existing names can't be read")
     copies = shared.copied_lines(repo, known, cast(Row, log))
-    rest = {
-        name: oid
-        for name, oid in known.items()
-        if tips[name] != oid and name not in copies
-    }
+    rest = {name: oid for name, oid in known.items() if tips[name] != oid and name not in copies}
     here = set(own_changes.here(repo, set(rest.values())))
     here -= shared_take.outside(repo, here, tips.values())
     compare = {name: oid for name, oid in rest.items() if oid in here}
-    behind = {
-        name: ahead
-        for name, (oid, ahead, _) in shared.distances(repo, compare).items()
-        if tips[name] == oid
-    }
+    behind = {name: ahead for name, (oid, ahead, _) in shared.distances(repo, compare).items() if tips[name] == oid}
     return {"copies": copies, "behind": behind}
 
 
-def _answer(
-    config: paths.HarnessPaths, said: Row, offers: list[tuple[Path, list[str]]]
-) -> Row:
+def _answer(config: paths.HarnessPaths, said: Row, offers: list[tuple[Path, list[str]]]) -> Row:
     if said.get("v") not in (VERSION, LINES):
         raise shared.No("its harness has another version of this")
     asked = _question(said)
@@ -179,9 +169,7 @@ def _answer(
             for one in listed["repos"]:
                 one |= {"repo": name, "ends": ends, "store": len(offers)}
                 listings.append((repo, one))
-                offers.append(
-                    (repo, [end.rpartition("..")[2] for end in ends.values()])
-                )
+                offers.append((repo, [end.rpartition("..")[2] for end in ends.values()]))
             if who:
                 found["unread"] += listed["unread"]
                 found["shut"] += listed["shut"]
@@ -272,18 +260,12 @@ def _chosen(
     out = shared_take.outside(repo, {*known.values()}, {*meant.values()})
     known = {end: commit for end, commit in known.items() if commit not in out}
     many += [w for w, some in words.items() if any(x in twice for x in some)]
-    return {
-        word: "..".join(known[end] for end in some)
-        for word, some in words.items()
-        if all(end in known for end in some)
-    }
+    return {word: "..".join(known[end] for end in some) for word, some in words.items() if all(end in known for end in some)}
 
 
 def _numbers(repo: Path, numbers: Sequence[str]) -> tuple[dict[str, str], set[str]]:
     commits = who_has.commits_of(repo, numbers)
-    known = {
-        one: commit for one, commit in zip(numbers, commits, strict=True) if commit
-    }
+    known = {one: commit for one, commit in zip(numbers, commits, strict=True) if commit}
     left = [one for one in numbers if one not in known]
     if not left:
         return known, set()
@@ -310,15 +292,11 @@ def _people(config: paths.HarnessPaths) -> Threads:
 
 
 def _by_address(people: Threads, said: str) -> list[Row]:
-    known = {
-        (who["machine"], who["thread"]): who for some in people.values() for who in some
-    }
+    known = {(who["machine"], who["thread"]): who for some in people.values() for who in some}
     found: list[Row] = []
     for machine, _, thread in (one.partition(" ") for one in said.split(",") if one):
         gone = {"machine": machine, "thread": thread, "title": "", "state": "gone"}
-        if neighbours.ADDRESS.fullmatch(machine) and neighbours.ADDRESS.fullmatch(
-            thread
-        ):
+        if neighbours.ADDRESS.fullmatch(machine) and neighbours.ADDRESS.fullmatch(thread):
             found.append(known.get((machine, thread), gone))
     return found[:_MOST]
 

@@ -32,14 +32,14 @@ WORD: Final = "word"
 STUCK: Final = "stuck"
 DONT: Final = "dont"
 PART: Final = "part"
-PARTS: Final = {"machines": "machines, room, disks, commits, notes, hooks and the settings of T3"}  # fmt: skip
+PARTS: Final = {"machines": "machines, room, disks, commits, notes, hooks and the settings of T3"}
 ONCE: Final = "once"
 NOTE: Final = " (note)"
 FOLLOW: Final = "follow"
 LED: Final = "led:"
 HARNESS: Final[Address] = (PART, "b5d46474bfecf005c02371c2482df0486f8a4d52")
 LEADS: Final = "harness desk take-over project"
-_THREAD: Final = re.compile(r"(?:mcp|thread|node|import):|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")  # fmt: skip
+_THREAD: Final = re.compile(r"(?:mcp|thread|node|import):|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")
 OF_TICKETS: Final = ("ticket:", "start:")
 LANDS: Final = "landing:"
 NOTICED: Final = "harness:noticed:"
@@ -123,9 +123,7 @@ _MESSAGES: Final = "orchestration_v2_projection_messages"
 _RUNS: Final = "orchestration_v2_projection_runs"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _THREADS: dict.fromkeys(("thread_id", "title", "payload_json"), "TEXT"),
-    _MESSAGES: dict.fromkeys(
-        ("thread_id", "role", "updated_at", "payload_json"), "TEXT"
-    ),
+    _MESSAGES: dict.fromkeys(("thread_id", "role", "updated_at", "payload_json"), "TEXT"),
     _RUNS: {
         **dict.fromkeys(("thread_id", "status", "payload_json"), "TEXT"),
         "ordinal": "INTEGER",
@@ -286,29 +284,15 @@ class World:
     blind: list[str] = field(default_factory=list[str])
     last: dict[Address, float] = field(default_factory=dict[Address, float])
     trouble: str = ""
-    repos: dict[Address, Collection[str]] = field(
-        default_factory=dict[Address, Collection[str]]
-    )
+    repos: dict[Address, Collection[str]] = field(default_factory=dict[Address, Collection[str]])
     projects: dict[Address, str] = field(default_factory=dict[Address, str])
-    heirs: list[tuple[float, Address, Address]] = field(
-        default_factory=list[tuple[float, Address, Address]]
-    )
-    heard: dict[tuple[str, Address], float] = field(
-        default_factory=dict[tuple[str, Address], float]
-    )
-    readings: dict[str, tuple[float, Row]] = field(
-        default_factory=dict[str, tuple[float, Row]]
-    )
+    heirs: list[tuple[float, Address, Address]] = field(default_factory=list[tuple[float, Address, Address]])
+    heard: dict[tuple[str, Address], float] = field(default_factory=dict[tuple[str, Address], float])
+    readings: dict[str, tuple[float, Row]] = field(default_factory=dict[str, tuple[float, Row]])
     older: dict[str, Row] = field(default_factory=dict[str, Row])
-    boards: dict[str, tuple[float, Row]] = field(
-        default_factory=dict[str, tuple[float, Row]]
-    )
-    tickets: dict[str, tuple[float, Row]] = field(
-        default_factory=dict[str, tuple[float, Row]]
-    )
-    titles: dict[Address, tuple[str, float]] = field(
-        default_factory=dict[Address, tuple[str, float]]
-    )
+    boards: dict[str, tuple[float, Row]] = field(default_factory=dict[str, tuple[float, Row]])
+    tickets: dict[str, tuple[float, Row]] = field(default_factory=dict[str, tuple[float, Row]])
+    titles: dict[Address, tuple[str, float]] = field(default_factory=dict[Address, tuple[str, float]])
     began: dict[Address, float] = field(default_factory=dict[Address, float])
     asked: dict[Address, float] = field(default_factory=dict[Address, float])
     queue_held: set[Address] = field(default_factory=set[Address])
@@ -316,36 +300,20 @@ class World:
     words: list[Assignment] = field(default_factory=list[Assignment])
     local_words: dict[Assignment, str] = field(default_factory=dict[Assignment, str])
     old_notices: bool = False
-    past: list[tuple[float, Address, Address]] = field(
-        default_factory=list[tuple[float, Address, Address]]
-    )
-    spoke: list[tuple[float, Address, Address, float]] = field(
-        default_factory=list[tuple[float, Address, Address, float]]
-    )
-    reported: list[tuple[float, Address, Address, float]] = field(
-        default_factory=list[tuple[float, Address, Address, float]]
-    )
-    still: dict[Address, tuple[bool, str]] = field(
-        default_factory=dict[Address, tuple[bool, str]]
-    )
-    origins: dict[Address, tuple[str, Collection[str]]] = field(
-        default_factory=dict[Address, tuple[str, Collection[str]]]
-    )
+    past: list[tuple[float, Address, Address]] = field(default_factory=list[tuple[float, Address, Address]])
+    spoke: list[tuple[float, Address, Address, float]] = field(default_factory=list[tuple[float, Address, Address, float]])
+    reported: list[tuple[float, Address, Address, float]] = field(default_factory=list[tuple[float, Address, Address, float]])
+    still: dict[Address, tuple[bool, str]] = field(default_factory=dict[Address, tuple[bool, str]])
+    origins: dict[Address, tuple[str, Collection[str]]] = field(default_factory=dict[Address, tuple[str, Collection[str]]])
     handed_in: dict[Address, set[str]] = field(default_factory=dict[Address, set[str]])
-    roots: dict[str, Collection[str]] = field(
-        default_factory=dict[str, Collection[str]]
-    )
+    roots: dict[str, Collection[str]] = field(default_factory=dict[str, Collection[str]])
     fresh: bool = False
     known: Any = field(default=None, repr=False, compare=False)
-    newest: dict[tuple[Address, str], Line] = field(
-        default_factory=dict[tuple[Address, str], Line]
-    )
+    newest: dict[tuple[Address, str], Line] = field(default_factory=dict[tuple[Address, str], Line])
     last_line: dict[Address, Line] = field(default_factory=dict[Address, Line])
-    halted: dict[tuple[Address, str], float] = field(default_factory=dict[tuple[Address, str], float])  # fmt: skip
+    halted: dict[tuple[Address, str], float] = field(default_factory=dict[tuple[Address, str], float])
     verdicts: dict[str, str] = field(default_factory=dict[str, str])
-    told: dict[str, tuple[str, float]] = field(
-        default_factory=dict[str, tuple[str, float]]
-    )
+    told: dict[str, tuple[str, float]] = field(default_factory=dict[str, tuple[str, float]])
 
     def now(self, address: Address) -> Address:
         from harness_core import who_hears
@@ -354,7 +322,7 @@ class World:
 
     @property
     def keys(self) -> set[str]:
-        return {key for _, said in self.tickets.values() for key in said.get("keys", ())}  # fmt: skip
+        return {key for _, said in self.tickets.values() for key in said.get("keys", ())}
 
     def typed(self, address: Address) -> Address:
         ids = {name: id_ for id_, (name, _) in self.told.items()}
@@ -376,11 +344,11 @@ class World:
 
     def dealt(self, line: Line) -> float:
         mark = self.mark(line.key)
-        return mark.first or mark.over if mark.over >= line.at else self.dropped(line)  # fmt: skip
+        return mark.first or mark.over if mark.over >= line.at else self.dropped(line)
 
     def unfinished(self) -> dict[Address, Line | Ask]:
-        asks = [(ask.when, ask) for ask in self.asks if ask.kind in KINDS and ask.route != ONCE and self.open(ask)]  # fmt: skip
-        lines = [(line.said, line) for line in self.latest() if line.ready and line.route != ONCE and not self.dealt(line)]  # fmt: skip
+        asks = [(ask.when, ask) for ask in self.asks if ask.kind in KINDS and ask.route != ONCE and self.open(ask)]
+        lines = [(line.said, line) for line in self.latest() if line.ready and line.route != ONCE and not self.dealt(line)]
         both = sorted((*asks, *lines), key=lambda one: one[0])
         return {self.now(one.sender): one for _, one in both if is_thread(one.sender)}
 
@@ -395,7 +363,7 @@ class World:
         if self.dealt(line):
             return "stopped"
         who = self.now(line.sender)
-        there = who in self.states and who not in self.done and self.last_line.get(who, line) == line  # fmt: skip
+        there = who in self.states and who not in self.done and self.last_line.get(who, line) == line
         return "" if line.ready or there or not self.read(line) else "read"
 
     def open(self, ask: Ask) -> bool:
@@ -424,15 +392,15 @@ class World:
         return self.states.get(who) in ENDED and who not in self.moving
 
     def _wanted(self, ask: Ask) -> bool:
-        if ask.sender[0] == self.here and self.states.get(ask.sender) not in _STILL[ask.kind]:  # fmt: skip
+        if ask.sender[0] == self.here and self.states.get(ask.sender) not in _STILL[ask.kind]:
             return False
         who = self.now(ask.sender)
-        lines = [line for (one, _), line in self.newest.items() if one == who and not line.note]  # fmt: skip
+        lines = [line for (one, _), line in self.newest.items() if one == who and not line.note]
         last = max(lines, key=lambda line: line.said, default=None)
         if not last or not last.ready:
             return True
         begun = self.began.get(who, 0) > last.said
-        return begun or any(self.verdicts.get(x.tip) == "fix" and x.ready and not self.dealt(x) for x in lines)  # fmt: skip
+        return begun or any(self.verdicts.get(x.tip) == "fix" and x.ready and not self.dealt(x) for x in lines)
 
     def latest(self, lead: Address | None = None) -> list[Line]:
         newest: dict[tuple[Address, str], Line] = {}
@@ -446,12 +414,7 @@ class World:
 
     def units(self, project: str, mine: Address | None = None) -> list[Line]:
         if mine is None:
-            repos = {
-                repo
-                for who, title in self.projects.items()
-                if title == project
-                for repo in self.repos.get(who, ())
-            }
+            repos = {repo for who, title in self.projects.items() if title == project for repo in self.repos.get(who, ())}
         elif mine[1] and mine in self.repos:
             repos = set(self.repos[mine])
         else:
@@ -482,7 +445,7 @@ class World:
         lines = [line for line in self.lines if self.now(line.sender) == mine]
         newest = {line.unit: line for line in sorted(lines, key=lambda x: x.said)}
         asks = [ask for ask in self.asks if self.now(ask.sender) == mine]
-        return [*newest.values()], [ask for ask in asks if not ask.over and ask.kind in KINDS]  # fmt: skip
+        return [*newest.values()], [ask for ask in asks if not ask.over and ask.kind in KINDS]
 
     def on(self, one: Line | Ask, lead: Address) -> bool:
         if not lead[1]:
@@ -494,9 +457,9 @@ class World:
         return self.now(one.lead) == lead or self.hears(one).whom == lead
 
     def of(self, lead: Address) -> tuple[list[Line], list[Ask]]:
-        lines = [x for x in self.latest(lead) if not self.dealt(x) and (x.ready or not lead[1] or not self.read(x, lead))]  # fmt: skip
+        lines = [x for x in self.latest(lead) if not self.dealt(x) and (x.ready or not lead[1] or not self.read(x, lead))]
         asks = [ask for ask in self.asks if self.open(ask) and self.on(ask, lead)]
-        asks = [ask for ask in asks if ask.kind != WENT or lead[1] and not self.read(ask, lead)]  # fmt: skip
+        asks = [ask for ask in asks if ask.kind != WENT or lead[1] and not self.read(ask, lead)]
         lines.sort(key=lambda line: (not line.ready, line.when))
         asks.sort(key=lambda ask: (_GRAVEST.index(ask.kind), ask.when))
         return lines, asks
@@ -532,9 +495,7 @@ def store(state: Path) -> Path:
 
 
 @contextmanager
-def writing(
-    state: Path, wait: float = 5, also: str = ""
-) -> Generator[sqlite3.Connection]:
+def writing(state: Path, wait: float = 5, also: str = "") -> Generator[sqlite3.Connection]:
     with migration_view.writing(state, store(state), wait, also=_DDL + also) as db:
         yield db
 
@@ -543,7 +504,7 @@ _LED: Final = "SELECT 1 FROM sqlite_master WHERE name = 'desk_led'"
 
 
 def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> Row:
-    found: Row = {"lines": [], "asks": [], "marks": {}, "heirs": [], "blind": [], "led": {}}  # fmt: skip
+    found: Row = {"lines": [], "asks": [], "marks": {}, "heirs": [], "blind": [], "led": {}}
     with migration_view.opened(store(state), wait) as db:
         if db is None:
             return found
@@ -569,16 +530,14 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
                     ask_["route"] = route
         for row in db.execute("SELECT * FROM desk_marks"):
             what, seen, over = row["what"], row["seen"], row["over"]
-            taken = over and (over == seen or row["said"] in RUNS) and (len(what) == _KEY_SIZE or row["said"])  # fmt: skip
+            taken = over and (over == seen or row["said"] in RUNS) and (len(what) == _KEY_SIZE or row["said"])
             found["marks"][what] = [
                 seen,
                 over,
                 row["said"],
                 row["at"] if taken else row["first"],
             ]
-        if db.execute(
-            "SELECT 1 FROM sqlite_master WHERE name = 'desk_heirs'"
-        ).fetchone():
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'desk_heirs'").fetchone():
             heirs = db.execute("SELECT old, new, at FROM desk_heirs")
             found["heirs"] = [[*row] for row in heirs]
         if db.execute(_LED).fetchone():
@@ -591,26 +550,24 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
             ask = """SELECT at, thread, lead FROM desk_past
                      WHERE kind IN ('follow', 'once', 'ready', 'report') AND at > ? ORDER BY at DESC"""
             found["spoke"] = db.execute(ask, (now - _EACH_S,)).fetchall()
-        blind = db.execute("SELECT what FROM desk_told WHERE thread = '' AND what LIKE 'blind:%'")  # fmt: skip
+        blind = db.execute("SELECT what FROM desk_told WHERE thread = '' AND what LIKE 'blind:%'")
         found["blind"] = [row[0].split(":", 2)[-1] for row in blind]
     return found
 
 
-_SUBJECT: Final = re.compile(rf"(?:own:|taken:)?([0-9a-f]{{{_KEY_SIZE}}}|[0-9a-f]{{6}})(?=\.|$)")  # fmt: skip
+_SUBJECT: Final = re.compile(rf"(?:own:|taken:)?([0-9a-f]{{{_KEY_SIZE}}}|[0-9a-f]{{6}})(?=\.|$)")
 
 
-def _needed(
-    marks: Mapping[str, Sequence[Any]], named: Collection[str], now: float
-) -> Row:
+def _needed(marks: Mapping[str, Sequence[Any]], named: Collection[str], now: float) -> Row:
 
     def gone(name: str) -> bool:
         its = _SUBJECT.match(name)
         return bool(named and its and its[1] not in named)
 
     held = {name for name, mark in marks.items() if mark[1] or name.startswith(_OWN)}
-    whole = {name: marks[name] for name in held if marks[name][3] > now - 86_400 or not gone(name)}  # fmt: skip
+    whole = {name: marks[name] for name in held if marks[name][3] > now - 86_400 or not gone(name)}
     read = sorted(marks.keys() - held, key=lambda name: -marks[name][3])
-    return whole | {name: marks[name] for name in read[: max(2 * MOST, 4 * MOST - len(whole))]}  # fmt: skip
+    return whole | {name: marks[name] for name in read[: max(2 * MOST, 4 * MOST - len(whole))]}
 
 
 def everywhere(
@@ -627,21 +584,13 @@ def everywhere(
         (row for row in said["lines"] if not row["thread"].startswith(NOTICED + LED)),
         key=lambda row: -row["at"],
     )[:SENT]
-    lines.extend(
-        row for row in said["lines"] if row["thread"].startswith(NOTICED + LED)
-    )
+    lines.extend(row for row in said["lines"] if row["thread"].startswith(NOTICED + LED))
     current = {(line["thread"], line["lead"], line["at"]) for line in lines}
-    asks = [row for row in said["asks"] if not row["over"] or row["over"] > now - OVER_S]  # fmt: skip
+    asks = [row for row in said["asks"] if not row["over"] or row["over"] > now - OVER_S]
     return {
         "lines": lines,
-        "past": [
-            [at, thread, lead]
-            for at, thread, lead in said.get("past", ())
-            if thread in active and (thread, lead, at) not in current
-        ],  # fmt: skip
-        "spoke": [[*row] for row in said.get("spoke", ()) if row[1] in active][
-            : 4 * MOST
-        ],  # fmt: skip
+        "past": [[at, thread, lead] for at, thread, lead in said.get("past", ()) if thread in active and (thread, lead, at) not in current],
+        "spoke": [[*row] for row in said.get("spoke", ()) if row[1] in active][: 4 * MOST],
         "asks": sorted(asks, key=lambda row: -row["at"])[:SENT],
         "led": dict(
             sorted(
@@ -685,21 +634,12 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
         world.lines.append(Line(**{name: about[name] for name in Line._fields}))
     for row in said.get("asks", ()):
         whose = {"sender": (machine, row["thread"]), "when": row["at"] + shift}
-        about = (
-            {"route": "", "original": None, "called": ""}
-            | row
-            | whose
-            | {"lead": address(row["lead"]), "word": None}
-        )
+        about = {"route": "", "original": None, "called": ""} | row | whose | {"lead": address(row["lead"]), "word": None}
         ask = Ask(**{name: about[name] for name in Ask._fields})
         world.asks.append(_known(ask, KINDS, WORD))
     for old, new, when in said.get("heirs", ()):
         if old.startswith(LED):
-            if (
-                not new.startswith(LED)
-                or old.count("\t") != 2
-                or new.count("\t") not in (1, 3)
-            ):
+            if not new.startswith(LED) or old.count("\t") != 2 or new.count("\t") not in (1, 3):
                 continue
             word = _assignment(old, new, when + shift)
             world.words.append(word)
@@ -744,15 +684,15 @@ def _stops(world: World, machine: str, said: Row, shift: float) -> None:
         left = resets - world.at if resets else 0
         said_, again = row["text"], AGAIN if left < 0 else ""
         if row["kind"] == WENT:
-            said_, again = f"stopped at {clock(resets)}, its account was empty, and has gone on with {said_} since {clock(when)}", ""  # fmt: skip
+            said_, again = f"stopped at {clock(resets)}, its account was empty, and has gone on with {said_} since {clock(when)}", ""
         elif left > 0 and row.get("goes"):
-            said_, again = f"{said_}. It goes on by itself in {_until(left)} at the latest, at {clock(resets)}", ITSELF  # fmt: skip
+            said_, again = f"{said_}. It goes on by itself in {_until(left)} at the latest, at {clock(resets)}", ITSELF
         elif left > 0:
             said_ += f", room again in {_until(left)} at the latest"
         if row.get("until"):
             when = max(when, row["until"] + shift - STOOD_S)
-        what = row["kind"], said_, again, row["at"], 0, when, row.get("word")  # fmt: skip
-        for lead in (NOBODY, *([neighbours.address(row["to"])] if row.get("to") else ())):  # fmt: skip
+        what = row["kind"], said_, again, row["at"], 0, when, row.get("word")
+        for lead in (NOBODY, *([neighbours.address(row["to"])] if row.get("to") else ())):
             ask = Ask(row["id"], (machine, row["thread"]), row["unit"], lead, *what)
             world.asks.append(_known(ask, OUTSIDE, STOPPED))
 
@@ -760,12 +700,12 @@ def _stops(world: World, machine: str, said: Row, shift: float) -> None:
 def _pieces(state: Path, world: World, wait: float) -> None:
     from harness_core import readings, who_hears
 
-    world.newest = {(world.now(line.sender), line.unit): line for line in world.latest()}  # fmt: skip
-    world.last_line = {who: line for (who, _), line in sorted(world.newest.items(), key=lambda one: one[1].said) if not line.note}  # fmt: skip
+    world.newest = {(world.now(line.sender), line.unit): line for line in world.latest()}
+    world.last_line = {who: line for (who, _), line in sorted(world.newest.items(), key=lambda one: one[1].said) if not line.note}
     ready = [line for line in world.newest.values() if line.ready and line.tip]
     with suppress(*readings.broken()):
-        its = readings.known(state, world, world.at, {line.tip for line in ready}, wait=wait)  # fmt: skip
-        world.verdicts = {tip: one.state for (tip, whose), one in its.tips.items() if not whose and one.state != readings.VOID}  # fmt: skip
+        its = readings.known(state, world, world.at, {line.tip for line in ready}, wait=wait)
+        world.verdicts = {tip: one.state for (tip, whose), one in its.tips.items() if not whose and one.state != readings.VOID}
         named = {one.unit for one in its.stops if one.unit}
         for line in world.newest.values():
             if line.unit in named and (repo := world.mark(_itself(line)).said):
@@ -773,8 +713,8 @@ def _pieces(state: Path, world: World, wait: float) -> None:
                     world.handed_in.setdefault(who, set()).add(repo)
         for one in (*world.newest.values(), *world.asks):
             if one.unit in named:
-                lead = world.now(one.lead) if one.lead[1] else who_hears.leads(world, one.sender)  # fmt: skip
-                if (stop := its.stopped(lead or world.now(one.sender), one.unit)) and stop.unit:  # fmt: skip
+                lead = world.now(one.lead) if one.lead[1] else who_hears.leads(world, one.sender)
+                if (stop := its.stopped(lead or world.now(one.sender), one.unit)) and stop.unit:
                     world.halted[world.now(one.sender), one.unit] = stop.when
 
 
@@ -782,14 +722,14 @@ def _rests(world: World) -> None:
     from harness_core import readings, who_hears
 
     states, now_ = {**world.rested, **world.states}, cache(world.now)
-    orders: dict[tuple[Address, Address], tuple[float, float]] = defaultdict(lambda: (0, 0))  # fmt: skip
+    orders: dict[tuple[Address, Address], tuple[float, float]] = defaultdict(lambda: (0, 0))
     said: dict[tuple[Address, Address], float] = defaultdict(float)
     for when, sender, to, at in world.spoke:
         both = now_(sender), now_(to)
         orders[both] = max(orders[both], (when, at))
     own = [(x.said, x.sender, x.lead) for x in world.lines]
     own += [(x.when, x.sender, x.lead) for x in world.asks if x.kind in KINDS]
-    for when, sender, to in chain((x[:3] for x in (*world.spoke, *world.reported)), own):  # fmt: skip
+    for when, sender, to in chain((x[:3] for x in (*world.spoke, *world.reported)), own):
         both = now_(sender), now_(to)
         said[both] = max(said[both], when)
 
@@ -799,9 +739,7 @@ def _rests(world: World) -> None:
         if not lead or not world.rests(who):
             continue
         wrote, at = orders[lead, who]
-        if who_hears.subject_captain(world, who) and (
-            starter := who_hears.started_by(world, who)
-        ):
+        if who_hears.subject_captain(world, who) and (starter := who_hears.started_by(world, who)):
             starter = now_(starter)
             request = orders[starter, who]
             if request[0] > said[who, starter]:
@@ -809,20 +747,20 @@ def _rests(world: World) -> None:
         if wrote > said[who, lead]:
             unit = unit_of(world.titles.get(who, (who[1], 0))[0])
             id_ = key(f"{who[1]}\n{RESTS}", str(at))[:6]
-            owes[who] = Ask(id_, who, unit, lead, RESTS, words, "", at, 0, world.last.get(who, world.at))  # fmt: skip
+            owes[who] = Ask(id_, who, unit, lead, RESTS, words, "", at, 0, world.last.get(who, world.at))
     if not owes:
         return
     waits = {who for who, (wakes, _) in world.still.items() if wakes}
     for (who, _), x in world.newest.items():
-        if x.ready and x.tip and not world.dealt(x) and world.at - x.said < who_hears.OLD_S and world.verdicts.get(x.tip, readings.OPEN) == readings.OPEN:  # fmt: skip
+        if x.ready and x.tip and not world.dealt(x) and world.at - x.said < who_hears.OLD_S and world.verdicts.get(x.tip, readings.OPEN) == readings.OPEN:
             waits.add(who)
-    todo = [*waits, *(who for who, state in states.items() if state in WORKS or state == "queued")]  # fmt: skip
+    todo = [*waits, *(who for who, state in states.items() if state in WORKS or state == "queued")]
     todo += [who for who, ask in owes.items() if not world.read(ask, ask.lead)]
     while todo:
         if (lead := who_hears.leads(world, todo.pop())) and lead not in waits:
             waits.add(lead)
             todo.append(lead)
-    world.asks += [ask for who, ask in owes.items() if world.at - ask.when >= REST_S and who not in waits]  # fmt: skip
+    world.asks += [ask for who, ask in owes.items() if world.at - ask.when >= REST_S and who not in waits]
 
 
 def _part(found: World, machine: str, at: float, said: Row) -> None:
@@ -862,12 +800,8 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         else:
             found.last[machine, id_] = last + shift
     found.moving.update((machine, id_) for id_ in said.get("moving", ()))
-    found.queue_held.update(
-        (machine, id_) for id_ in said.get("waits", {}).get("held", ())
-    )
-    found.machines[machine] = said["trouble"] or (
-        NO_QUEUE if NO_QUEUE in said["unread"] else ""
-    )
+    found.queue_held.update((machine, id_) for id_ in said.get("waits", {}).get("held", ()))
+    found.machines[machine] = said["trouble"] or (NO_QUEUE if NO_QUEUE in said["unread"] else "")
     found.listed[machine] = at
     for old, (lead, when) in said.get("desk", {}).get("led", {}).items():
         found.led[machine, old] = neighbours.address(lead) if lead else NOBODY
@@ -879,19 +813,19 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         from harness_core.words import told_at
 
         began = min(said.get("since", {}).get(part, said["made"]) for part in lost)
-        found.lost[machine] = f"it {' and '.join(its[part] for part in lost)} since {told_at(began + shift)}"  # fmt: skip
+        found.lost[machine] = f"it {' and '.join(its[part] for part in lost)} since {told_at(began + shift)}"
         if machine != found.here:
             name = found.told[machine][0] or "Another machine"
-            found.blind.append(f"{name}: {found.lost[machine]}. What stands here of that may be old or incomplete.")  # fmt: skip
-    if why := said["trouble"] or (NO_STOPS in said["unread"] and "it could not be read"):  # fmt: skip
+            found.blind.append(f"{name}: {found.lost[machine]}. What stands here of that may be old or incomplete.")
+    if why := said["trouble"] or (NO_STOPS in said["unread"] and "it could not be read"):
         found.unseen.add(machine)
         where = "here" if machine == found.here else "on another machine"
-        found.blind.append(f"It can't be seen {where} right now which threads have stopped: {why}.")  # fmt: skip
+        found.blind.append(f"It can't be seen {where} right now which threads have stopped: {why}.")
     _stops(found, machine, said.get("desk", {}), shift)
-    found.still |= {(machine, id_): (bool(wakes), last) for id_, (wakes, last) in said.get("still", {}).items()}  # fmt: skip
+    found.still |= {(machine, id_): (bool(wakes), last) for id_, (wakes, last) in said.get("still", {}).items()}
     for pair, when in chain(said["heard"].items(), said.get("told", {}).items()):
         to, _, sender = pair.partition("\t")
-        found.spoke.append((when + shift, neighbours.address(sender), (machine, to), when))  # fmt: skip
+        found.spoke.append((when + shift, neighbours.address(sender), (machine, to), when))
     if machine != found.here:
         _add(found, machine, said.get("desk", {}), shift)
         return
@@ -924,7 +858,7 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
             _part(found, machine, at, decoded(_parts, current, machine, packed))
         except _broken() as exc:
             found.trouble = _TROUBLE.format(type(exc).__name__)
-            found.machines[machine] = f"what it said can't be read ({type(exc).__name__})"  # fmt: skip
+            found.machines[machine] = f"what it said can't be read ({type(exc).__name__})"
             found.unread.add(machine)
     _parts = current
     heard = db.execute("SELECT id, heard FROM machines").fetchall() if db else ()
@@ -936,7 +870,7 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
             found.machines[machine] = f"it was last heard {since(silent)} ago"
 
 
-_TROUBLE: Final = "What agents on other machines have said can't be read here right now ({})."  # fmt: skip
+_TROUBLE: Final = "What agents on other machines have said can't be read here right now ({})."
 
 
 def _broken() -> tuple[type[Exception], ...]:
@@ -953,18 +887,10 @@ def _origins(found: World, wait: float) -> None:
     for _, sender, to in found.past:
         needed.update((sender, to))
     for one in (*found.lines, *found.asks):
-        if (
-            not one.route
-            and not one.sender[1].startswith(NOTICED)
-            and (isinstance(one, Line) or one.kind == WORD)
-        ):
+        if not one.route and not one.sender[1].startswith(NOTICED) and (isinstance(one, Line) or one.kind == WORD):
             needed.update((one.sender, one.original or one.lead))
     needed.update(threads.follow(found.moves, who) for who in list(needed))
-    needed.update(
-        old
-        for old in found.moves
-        if old[0] == here and threads.follow(found.moves, old) in needed
-    )
+    needed.update(old for old in found.moves if old[0] == here and threads.follow(found.moves, old) in needed)
     missing: set[str] = set()
     for who in needed:
         if who[0] != here:
@@ -980,9 +906,7 @@ def _origins(found: World, wait: float) -> None:
         try:
             places = words.places_of(missing, wait)
         except HarnessError, sqlite3.Error, OSError:
-            found.blind.append(
-                "T3 cannot confirm the projects of earlier reports. They cannot name a new lead without evidence."
-            )
+            found.blind.append("T3 cannot confirm the projects of earlier reports. They cannot name a new lead without evidence.")
         else:
             for name, place in places.items():
                 if place.title:
@@ -990,11 +914,7 @@ def _origins(found: World, wait: float) -> None:
                         place.title,
                         found.roots.get(place.root, ()),
                     )
-    found.origins = {
-        who: data
-        for who, data in found.origins.items()
-        if who[0] != here or who in needed
-    }
+    found.origins = {who: data for who, data in found.origins.items() if who[0] != here or who in needed}
 
 
 def world(state: Path, here: str, wait: float = 1) -> World:
@@ -1056,7 +976,7 @@ def kept[T](
     if old and now < old[0] and old[1] == mark and old[2] in (None, missing):
         return cast(T, old[3])
     made = make()
-    _kept[what] = (now + _LACKS_S, mark, missing, made) if lacks(made) else (now + _KEPT_S, mark, None, made)  # fmt: skip
+    _kept[what] = (now + _LACKS_S, mark, missing, made) if lacks(made) else (now + _KEPT_S, mark, None, made)
     return made
 
 
@@ -1076,10 +996,7 @@ def for_prompt(state: Path, mine: Address) -> World | None:
     with migration_view.opened(store(state), 0) as local:
         heirs = (
             local.execute("SELECT old, new, at FROM desk_heirs").fetchall()
-            if local
-            and local.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='desk_heirs'"
-            ).fetchone()
+            if local and local.execute("SELECT 1 FROM sqlite_master WHERE name='desk_heirs'").fetchone()
             else []
         )
     found = World(mine[0], time.time())
@@ -1105,20 +1022,13 @@ def for_prompt(state: Path, mine: Address) -> World | None:
         kept = migration_view.kept(db, "refused", *names)
     for machine, (_, at) in found.told.items():
         one = kept.get("roles:" + machine)
-        if (
-            not one
-            or one["number"] != versions[machine]
-            or one["at"] != at
-            or "threads" in kept.get("refused", {}).get(machine, {})
-        ):
+        if not one or one["number"] != versions[machine] or one["at"] != at or "threads" in kept.get("refused", {}).get(machine, {}):
             return None
         heard = found.listed[machine]
         candidates = set(one["candidates"])
         if machine == found.here:
             candidates.add(mine[1])
-        one["threads"] = {
-            name: one["threads"][name] for name in candidates if name in one["threads"]
-        }
+        one["threads"] = {name: one["threads"][name] for name in candidates if name in one["threads"]}
         _part(found, machine, at, one)
         if machine == found.here:
             _add(found, machine, {**one["desk"], "heirs": heirs}, at - one["made"])
@@ -1127,9 +1037,7 @@ def for_prompt(state: Path, mine: Address) -> World | None:
     found.moves = found.moved.copy()
     for line in found.lines:
         who = found.now(line.sender)
-        if not line.note and (
-            who not in found.last_line or line.said > found.last_line[who].said
-        ):
+        if not line.note and (who not in found.last_line or line.said > found.last_line[who].said):
             found.last_line[who] = line
     return found
 
@@ -1163,13 +1071,13 @@ def _t3() -> Generator[Any]:
         ) as db:
             yield db
     except sqlite3.Error, HarnessError:
-        raise No("desk_t3_unreadable", "T3's store can't be read right now. Try again, or write to your lead with `t3_thread_send`.") from None  # fmt: skip
+        raise No("desk_t3_unreadable", "T3's store can't be read right now. Try again, or write to your lead with `t3_thread_send`.") from None
 
 
 def me() -> Address:
     here, thread = threads.machine(), os.environ.get("T3CODE_THREAD_ID", "")
     if not here or not thread:
-        raise No("desk_no_thread", "The desk belongs to threads of T3, and this is none.")  # fmt: skip
+        raise No("desk_no_thread", "The desk belongs to threads of T3, and this is none.")
     return here, thread
 
 
@@ -1180,7 +1088,7 @@ def begun(names: Collection[str]) -> dict[str, tuple[str, Address | None]]:
         rows = db.execute(_ABOUT, (json.dumps([*names]),)).fetchall()
     for name, title, about_, first in rows:
         lead: Address | None = None
-        machine, thread, parent, relation, made = json.loads(about_ or "[null, null, null, null, null]")  # fmt: skip
+        machine, thread, parent, relation, made = json.loads(about_ or "[null, null, null, null, null]")
         by, local, there, linked = json.loads(first or "[null, null, null, null]")
         if machine and thread:
             lead = machine, thread
@@ -1213,7 +1121,7 @@ def remember(state: Path, names: Collection[str], now: float) -> bool:
         new = {thread for machine, thread in found.values() if machine == here} - known
     if leads:
         with writing(state) as db:
-            rows = [(name, "\t".join(x) if x != NOBODY else "", now) for name, x in leads.items()]  # fmt: skip
+            rows = [(name, "\t".join(x) if x != NOBODY else "", now) for name, x in leads.items()]
             db.execute(
                 """INSERT OR IGNORE INTO desk_led(thread, lead, at)
                    SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?)""",
@@ -1225,9 +1133,7 @@ def remember(state: Path, names: Collection[str], now: float) -> bool:
 
 def _expired(state: Path, found: World, names: Collection[str]) -> None:
     now, here = found.at, found.here
-    if not found.old_notices and all(
-        word.when > now - 3 * KEPT_S for word in found.local_words
-    ):
+    if not found.old_notices and all(word.when > now - 3 * KEPT_S for word in found.local_words):
         return
 
     from harness_core import board
@@ -1240,16 +1146,9 @@ def _expired(state: Path, found: World, names: Collection[str]) -> None:
     active.update(who for who in found.states if who[0] != here)
     active.update(current(one.sender) for one in (*found.lines, *found.asks))
     for machine, (_, said) in found.readings.items():
-        active.update(
-            current((machine, row["thread"])) for row in said.get("readings", ())
-        )
+        active.update(current((machine, row["thread"])) for row in said.get("readings", ()))
     for machine, (shift, said) in found.boards.items():
-        active.update(
-            current((machine, row["thread"]))
-            for kind in ("said", "handed")
-            for row in said.get(kind, ())
-            if row["at"] + shift >= now - board.WORK_S
-        )
+        active.update(current((machine, row["thread"])) for kind in ("said", "handed") for row in said.get(kind, ()) if row["at"] + shift >= now - board.WORK_S)
     last: dict[Address, float] = {}
     for one in found.words:
         who = current(one.writer)
@@ -1272,11 +1171,7 @@ def _expired(state: Path, found: World, names: Collection[str]) -> None:
             )
             if gone:
                 local = {current((here, name)) for name in board.writers(db, now)}
-                expired = [
-                    (key_, at)
-                    for key_, at, who in gone
-                    if who not in local or last[who] != at and at <= now - PAST_S
-                ]
+                expired = [(key_, at) for key_, at, who in gone if who not in local or last[who] != at and at <= now - PAST_S]
                 db.execute(
                     """DELETE FROM desk_heirs WHERE (old, at) IN
                               (SELECT value ->> 0, value ->> 1 FROM json_each(?))""",
@@ -1284,19 +1179,13 @@ def _expired(state: Path, found: World, names: Collection[str]) -> None:
                 )
 
 
-def above(state: Path, here: str, names: Collection[str], *, origins: Row | None = None, named: set[str] | None = None) -> set[str]:  # fmt: skip
+def above(state: Path, here: str, names: Collection[str], *, origins: Row | None = None, named: set[str] | None = None) -> set[str]:
     found = world(state, here)
     if named is not None and not (found.trouble or found.unread or found.lost):
         named.update((line.key for line in found.lines), (ask.id for ask in found.asks))
     _expired(state, found, names)
     if origins is not None:
-        origins.update(
-            {
-                name: data
-                for (machine, name), data in found.origins.items()
-                if machine == here
-            }
-        )
+        origins.update({name: data for (machine, name), data in found.origins.items() if machine == here})
     todo = [(here, name) for name in names]
     todo += [lead for who, lead in found.led.items() if who[0] != here]
     todo += [one.original or one.lead for one in (*found.lines, *found.asks)]
@@ -1340,7 +1229,7 @@ def closed(world_: World, some: Collection[Address]) -> dict[Address, str]:
 
         who_hears.fresh(world_)
     known = (world_.moving, world_.states, world_.rested)
-    ids = sorted(who[1] for who in some if who[0] == world_.here and not any(who in one for one in known))  # fmt: skip
+    ids = sorted(who[1] for who in some if who[0] == world_.here and not any(who in one for one in known))
     found = {(world_.here, id_): "" for id_ in ids}
     with suppress(HarnessError), _t3() as db:
         for id_, state in db.execute(_CLOSED, (json.dumps(ids),)) if ids else ():
@@ -1365,9 +1254,7 @@ def unit_of(title: str) -> str:
     return threads.one_line(short, 60)
 
 
-def clean(
-    text: str, what: str, most: int = LETTERS, more: str = "", *, literal: bool = False
-) -> str:
+def clean(text: str, what: str, most: int = LETTERS, more: str = "", *, literal: bool = False) -> str:
     from harness_core import credential_text
 
     said = text if literal else threads.one_line(text, len(text) + 1)
@@ -1375,11 +1262,11 @@ def clean(
         raise No("desk_empty", f"Say {what} in a few words.")
     wrong: list[No] = []
     if any(found.sure for found in credential_text.find(said)):
-        wrong.append(No("desk_secret", f"This looks like a password or a key, in {what}. It goes to other machines, so leave it out."))  # fmt: skip
+        wrong.append(No("desk_secret", f"This looks like a password or a key, in {what}. It goes to other machines, so leave it out."))
     if literal and not text.isprintable():
         wrong.append(No("desk_multiline", f"Keep {what} on one printable line."))
     if len(said) > most:
-        wrong.append(No("desk_too_long", f"Keep {what} to {most} letters, it has {len(said)}. {more}".strip()))  # fmt: skip
+        wrong.append(No("desk_too_long", f"Keep {what} to {most} letters, it has {len(said)}. {more}".strip()))
     if wrong:
         raise No(wrong[0].code, "\n".join(one.said for one in wrong))
     return said
@@ -1388,16 +1275,16 @@ def clean(
 def address(machine: str, thread: str) -> Address:
     found = machine.strip(), thread.strip()
     if not all(map(_ID.fullmatch, found)):
-        raise No("desk_no_such_thread", f"{threads.one_line(' '.join(found), 120)} is no thread: name it with its ID, as in the address of a message.")  # fmt: skip
+        raise No("desk_no_such_thread", f"{threads.one_line(' '.join(found), 120)} is no thread: name it with its ID, as in the address of a message.")
     return found
 
 
-def tell_each(state: Path, world_: World, now: float, by: str, said: Mapping[Address, dict[str, tuple[str, float]]]) -> bool:  # fmt: skip
+def tell_each(state: Path, world_: World, now: float, by: str, said: Mapping[Address, dict[str, tuple[str, float]]]) -> bool:
     before: defaultdict[str, Row] = defaultdict(dict)
     for line in world_.lines:
         if line.sender[0] == world_.here and line.sender[1].startswith(by):
             before[line.sender[1]][line.unit] = line.text, line.at
-    new = {by + key(*to): (to, {unit: (threads.one_line(text, LETTERS), at) for unit, (text, at) in its.items()}) for to, its in said.items()}  # fmt: skip
+    new = {by + key(*to): (to, {unit: (threads.one_line(text, LETTERS), at) for unit, (text, at) in its.items()}) for to, its in said.items()}
     if before != {name: its for name, (_, its) in new.items()}:
         with writing(state) as db:
             current: defaultdict[str, Row] = defaultdict(dict)
@@ -1453,9 +1340,9 @@ def say(
             columns = {row[1] for row in db.execute("PRAGMA table_info(desk_lines)")}
             for name in ("asked", "seen", "different", "route", "ticket"):
                 if name not in columns:
-                    db.execute(f"ALTER TABLE desk_lines ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")  # fmt: skip
+                    db.execute(f"ALTER TABLE desk_lines ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
             if "said" not in columns:
-                db.execute("ALTER TABLE desk_lines ADD COLUMN said REAL NOT NULL DEFAULT 0")  # fmt: skip
+                db.execute("ALTER TABLE desk_lines ADD COLUMN said REAL NOT NULL DEFAULT 0")
             db.execute(
                 "INSERT OR REPLACE INTO desk_lines "
                 "(thread, unit, lead, ready, text, unchecked, branch, tip, file, at, asked, seen, different, route, said, ticket) "
@@ -1477,7 +1364,7 @@ def say(
                     report,
                     now,
                     ticket,
-                ),  # fmt: skip
+                ),
             )
         for kind, (what, meanwhile) in (asks or {}).items():
             ids.append(id_ := token_hex(3))
@@ -1487,7 +1374,7 @@ def say(
                 (id_, thread, unit, to, kind, what, meanwhile, now),
             )
         kinds = [(place, report or ("ready" if ready else "report"))] if text else []
-        kinds += [(unit, f"{route}:{id_}") for id_ in ids] if route else [(unit, kind) for kind in asks or {}]  # fmt: skip
+        kinds += [(unit, f"{route}:{id_}") for id_ in ids] if route else [(unit, kind) for kind in asks or {}]
         db.executemany(
             "INSERT INTO desk_past(at, thread, unit, lead, kind) VALUES(?, ?, ?, ?, ?)",
             [(now, thread, about, to, kind) for about, kind in kinds],
@@ -1504,14 +1391,14 @@ def say(
     return ids
 
 
-def reports(db: sqlite3.Connection, sender: str, lead: Address | None, lines: Mapping[str, tuple[str, float]]) -> None:  # fmt: skip
+def reports(db: sqlite3.Connection, sender: str, lead: Address | None, lines: Mapping[str, tuple[str, float]]) -> None:
     _reports(db, [sender], {sender: (lead, lines)} if lead and lines else {})
 
 
-def _reports(db: sqlite3.Connection, senders: Collection[str], current: Mapping[str, tuple[Address, Mapping[str, tuple[str, float]]]]) -> None:  # fmt: skip
-    db.execute("DELETE FROM desk_lines WHERE thread IN (SELECT value FROM json_each(?))", (json.dumps([*senders]),))  # fmt: skip
+def _reports(db: sqlite3.Connection, senders: Collection[str], current: Mapping[str, tuple[Address, Mapping[str, tuple[str, float]]]]) -> None:
+    db.execute("DELETE FROM desk_lines WHERE thread IN (SELECT value FROM json_each(?))", (json.dumps([*senders]),))
     if current:
-        rows = [(sender, unit, "\t".join(lead), text, at) for sender, (lead, lines) in current.items() for unit, (text, at) in lines.items()]  # fmt: skip
+        rows = [(sender, unit, "\t".join(lead), text, at) for sender, (lead, lines) in current.items() for unit, (text, at) in lines.items()]
         db.execute(
             """INSERT INTO desk_lines(thread, unit, lead, ready, text, unchecked, branch, tip, file, at)
                SELECT value ->> 0, value ->> 1, value ->> 2, 0, value ->> 3, '', '', '', '', value ->> 4 FROM json_each(?)""",
@@ -1519,7 +1406,7 @@ def _reports(db: sqlite3.Connection, senders: Collection[str], current: Mapping[
         )
 
 
-def renew(state: Path, thread: str, unit: str, tip: str, lead: Address, now: float, wait: float = 5) -> None:  # fmt: skip
+def renew(state: Path, thread: str, unit: str, tip: str, lead: Address, now: float, wait: float = 5) -> None:
     with writing(state, wait) as db:
         ask = "UPDATE desk_lines SET at = ?, lead = ? WHERE thread = ? AND unit = ? AND tip = ? AND ready"
         db.execute(ask, (now, "\t".join(lead), thread, unit, tip))
@@ -1572,10 +1459,10 @@ def note(state: Path, names: Collection[str], now: float, wait: float = 5) -> No
 
 def open_ask(world_: World, lead: Address, id_: str) -> Ask:
     found = next((ask for ask in world_.of(lead)[1] if ask.id == id_), None)
-    if not found and not world_.mark(id_).over and id_ not in {ask.id for ask in world_.asks}:  # fmt: skip
+    if not found and not world_.mark(id_).over and id_ not in {ask.id for ask in world_.asks}:
         found = _in_message(world_, lead, id_)
     if not found:
-        raise No("desk_not_open", f"Nothing on your desk that is open is called {id_}, and no message to you today names it. `harness desk` shows what is.")  # fmt: skip
+        raise No("desk_not_open", f"Nothing on your desk that is open is called {id_}, and no message to you today names it. `harness desk` shows what is.")
     return found
 
 
@@ -1591,7 +1478,7 @@ def _in_message(world_: World, lead: Address, id_: str) -> Ask | None:
     sender = machine or world_.here, far or near or ""
     unit = unit_of(title or world_.titles.get(sender, ("",))[0]) or "Whoever asked"
     said = threads.one_line(text.partition(f"(harness desk answer {id_})")[0], 300)
-    return Ask(id_, sender, unit, lead, WORD, said, "", time.time() + _APART_S, 0, _seconds(row[0]))  # fmt: skip
+    return Ask(id_, sender, unit, lead, WORD, said, "", time.time() + _APART_S, 0, _seconds(row[0]))
 
 
 def ours(ask: Ask) -> bool:
@@ -1632,30 +1519,30 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         its, mark = found.mark(_itself(x)), found.mark(x.key)
         sure = its.said and its.seen > its.over
         waiting = mark.over < x.at or mark.said in (RUNS if sure else (LANDED,))
-        if x.ready and x.tip and waiting and (sure or mark.over >= x.at or found.read(x)):  # fmt: skip
-            for id_ in [its.said] if its.said else found.repos.get(found.now(x.sender)) or all_:  # fmt: skip
+        if x.ready and x.tip and waiting and (sure or mark.over >= x.at or found.read(x)):
+            for id_ in [its.said] if its.said else found.repos.get(found.now(x.sender)) or all_:
                 waits[id_][x.short] = x
     now_: Row = {}
     gone: list[str] = []
     for git, about in repos.items():
         mine, part = waits.get(about["id"], {}), f"live.{about['id'][:16]}."
-        said_ = [x for x in found.asks if x.sender[0] == found.here and x.sender[1].startswith(part) and not x.over]  # fmt: skip
+        said_ = [x for x in found.asks if x.sender[0] == found.here and x.sender[1].startswith(part) and not x.over]
         repo = Path(git).parent if Path(git).name == ".git" else Path(git)
-        runs = running.of(state, repo, older_git.Version("")) if mine or said_ else None  # fmt: skip
-        gone += [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]  # fmt: skip
+        runs = running.of(state, repo, older_git.Version("")) if mine or said_ else None
+        gone += [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]
         came = cast(dict[str, str], lands.get(about["id"], {}).get("came_as", {}))
         begins = lands.get(about["id"], {}).get("since", math.inf)
-        now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else []), *[*came.values()][-1:]], sorted(mine)]  # fmt: skip
+        now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else []), *[*came.values()][-1:]], sorted(mine)]
         at, known = seen.get(git, ([], []))
-        new = [mine[id_] for id_ in (mine.keys() if at != now_[git][0] else mine.keys() - {*known})]  # fmt: skip
-        full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}  # fmt: skip
-        if not runs or not any(full.values()) or not (live := older_git.version(repo).tip):  # fmt: skip
+        new = [mine[id_] for id_ in (mine.keys() if at != now_[git][0] else mine.keys() - {*known})]
+        full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}
+        if not runs or not any(full.values()) or not (live := older_git.version(repo).tip):
             continue
-        itself = {*parity.read(repo, "rev-list", "--first-parent", live).decode().split()}  # fmt: skip
+        itself = {*parity.read(repo, "rev-list", "--first-parent", live).decode().split()}
         said_new = {x for x in full if found.mark(_itself(x)).said}
         squashed = [oid for oid in full.values() if came.get(oid)]
-        here = dict(zip(squashed, who_has.commits_of(repo, [came[oid] for oid in squashed]), strict=True)) if squashed else {}  # fmt: skip
-        full = {x: here.get(oid) or oid for x, oid in full.items() if x in said_new or oid not in itself}  # fmt: skip
+        here = dict(zip(squashed, who_has.commits_of(repo, [came[oid] for oid in squashed]), strict=True)) if squashed else {}
+        full = {x: here.get(oid) or oid for x, oid in full.items() if x in said_new or oid not in itself}
         tips = {*full.values()} - {""}
         known_ = {oid for x, oid in full.items() if x.said >= begins}
         sees, version = bool(runs.tip) or not runs.sees, runs.tip or live
@@ -1667,17 +1554,17 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         for x, oid in full.items():
             mark = found.mark(x.key)
             before = mark.said if mark.over >= x.at else ""
-            said = LIVE if sees and oid in there else BACK if oid in back else LANDED if oid in on else ""  # fmt: skip
-            if said and said != before and (when >= mark.seen if before else said != BACK):  # fmt: skip
+            said = LIVE if sees and oid in there else BACK if oid in back else LANDED if oid in on else ""
+            if said and said != before and (when >= mark.seen if before else said != BACK):
                 rows.append((x.key, when, x.at, said, now))
         _set(state, rows)
     if gone:
         with writing(state) as db:
-            db.execute("UPDATE desk_asks SET over = ? WHERE id IN (SELECT value FROM json_each(?))", (now, json.dumps(gone)))  # fmt: skip
+            db.execute("UPDATE desk_asks SET over = ? WHERE id IN (SELECT value FROM json_each(?))", (now, json.dumps(gone)))
     return now_
 
 
-def _on(repo: Path, tips: Collection[str], line: str, now: float, known: Collection[str] = ()) -> set[str]:  # fmt: skip
+def _on(repo: Path, tips: Collection[str], line: str, now: float, known: Collection[str] = ()) -> set[str]:
     from harness_core import older_git, own_changes, parity
 
     above = parity.outside(repo, tips, [line])
@@ -1691,37 +1578,33 @@ def _on(repo: Path, tips: Collection[str], line: str, now: float, known: Collect
         own[tip] = {one for one in under if len(above[one]) < 2}
     if not own:
         return {*tips}
-    mine = {one for tip, its in own.items() if tip not in known and len(its) <= _LONG for one in its}  # fmt: skip
+    mine = {one for tip, its in own.items() if tip not in known and len(its) <= _LONG for one in its}
     came = own_changes.copies(repo, [line], now)
-    names = {one: came[x.key] for one, x in own_changes.left(repo, mine).items() if x.key in came}  # fmt: skip
+    names = {one: came[x.key] for one, x in own_changes.left(repo, mine).items() if x.key in came}
     pairs = {(one, line) for one in mine} | {*names.items()}
-    has = older_git.stands_there(repo, pairs, without=older_git.deleted(repo, line, _DAYS))  # fmt: skip
-    there = {one for (one, _), (n, many) in has.items() if (2 * n >= many if many >= _FEW else n == many)}  # fmt: skip
-    anew = {tip for tip, its in own.items() if tip not in known and its and its <= there and sum(has[one, line][1] for one in its) >= 2 * _FEW}  # fmt: skip
-    return {*tips} - own.keys() | anew | parity.patch_matches(repo, line, own.keys() - anew)  # fmt: skip
+    has = older_git.stands_there(repo, pairs, without=older_git.deleted(repo, line, _DAYS))
+    there = {one for (one, _), (n, many) in has.items() if (2 * n >= many if many >= _FEW else n == many)}
+    anew = {tip for tip, its in own.items() if tip not in known and its and its <= there and sum(has[one, line][1] for one in its) >= 2 * _FEW}
+    return {*tips} - own.keys() | anew | parity.patch_matches(repo, line, own.keys() - anew)
 
 
 _FEW, _DAYS, _LONG = 5, 30, 100
 
 
-def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: float) -> Ask:  # fmt: skip
+def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: float) -> Ask:
     found = open_ask(world_, lead, id_)
     _set(state, [(id_, found.at, found.at, text, now)])
     return found
 
 
-def take(state: Path, world_: World, lead: Address, names: Collection[str], now: float) -> tuple[list[Line], list[str]]:  # fmt: skip
+def take(state: Path, world_: World, lead: Address, names: Collection[str], now: float) -> tuple[list[Line], list[str]]:
     lines = [line for line in world_.latest(lead) if not world_.dealt(line)]
     found = [line for line in lines if line.unit in names or line.key in names]
     lost = sorted(set(names) - {line.unit for line in found} - {x.key for x in found})
     if not found:
-        raise No("desk_no_line", f"No line on your desk is called {', '.join(lost)}. `harness desk` shows them.")  # fmt: skip
+        raise No("desk_no_line", f"No line on your desk is called {', '.join(lost)}. `harness desk` shows them.")
     rows = [(line.key, line.at, line.at, "", now) for line in found]
-    rows += [
-        (f"taken:{x.key}", x.at, x.at, "", now)
-        for x in found
-        if x.sender[1].startswith(NOTICED)
-    ]
+    rows += [(f"taken:{x.key}", x.at, x.at, "", now) for x in found if x.sender[1].startswith(NOTICED)]
     _set(state, rows)
     return found, lost
 
@@ -1744,10 +1627,10 @@ class _Shown:
     told: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     began: set[str] = field(default_factory=set[str])
 
-    def read(self, lead: Address, lines: Collection[Line], asks: Collection[Ask], now: float) -> None:  # fmt: skip
+    def read(self, lead: Address, lines: Collection[Line], asks: Collection[Ask], now: float) -> None:
         both = (*lines, *asks)
         names = [*(one.key for one in lines), *(one.id for one in asks)]
-        self.rows += [(name, one.at, 0.0, "", now) for name, one in zip(names, both, strict=True)]  # fmt: skip
+        self.rows += [(name, one.at, 0.0, "", now) for name, one in zip(names, both, strict=True)]
         self.rows += [(read_by(one, lead), one.at, 0.0, "", now) for one in both]
         self.began |= {lead[1]} if both else set()
 
@@ -1776,46 +1659,46 @@ def project_there(mine: Address, now: float) -> tuple[str, set[str], list[str]]:
     from harness_core import own_changes, parity
 
     look = threads.look(now)
-    one = next((one for one in look.threads if one.id == mine[1]), None) if look else None  # fmt: skip
+    one = next((one for one in look.threads if one.id == mine[1]), None) if look else None
     root = Path(one.root) if one and one.root else Path.cwd()
     inside = [repo for repo, _ in own_changes.checkouts(root)]
     named, broken = parity.apart(inside, own_changes.identity)
     repos = {*named.values()} - {""}
     unread = [threads.one_line(str(repo), 200) for repo in broken]
     if not repos:
-        why = f"{', '.join(unread)} can't be read" if unread else f"{root} has no repository with a commit"  # fmt: skip
-        raise No("desk_no_repository", f"{why}, so no other machine would know which project that is.")  # fmt: skip
+        why = f"{', '.join(unread)} can't be read" if unread else f"{root} has no repository with a commit"
+        raise No("desk_no_repository", f"{why}, so no other machine would know which project that is.")
     return one.project if one else root.name, repos, unread
 
 
-def leads(state: Path, world_: World, mine: Address, parts: Collection[str], now: float) -> set[Address]:  # fmt: skip
+def leads(state: Path, world_: World, mine: Address, parts: Collection[str], now: float) -> set[Address]:
     its = [(PART, one) for one in parts]
     had = {who for one in its if (who := world_.now(one)) != one}
     if had == {mine} and all(world_.now(one) == mine for one in its):
         raise No("desk_yours", "You lead that already.")
     with writing(state) as db:
-        db.executemany("INSERT OR REPLACE INTO desk_heirs(old, new, at) VALUES(?, ?, ?)", [("\t".join(one), "\t".join(mine), now) for one in its])  # fmt: skip
+        db.executemany("INSERT OR REPLACE INTO desk_heirs(old, new, at) VALUES(?, ?, ?)", [("\t".join(one), "\t".join(mine), now) for one in its])
     return had - {mine}
 
 
-def take_over(state: Path, world_: World, mine: Address, old: Address, now: float) -> bool:  # fmt: skip
+def take_over(state: Path, world_: World, mine: Address, old: Address, now: float) -> bool:
     if (old := world_.now(old)) == mine:
         raise No("desk_yours", "That is your own desk already.")
     known = old in world_.states or any(world_.of(old))
     if old[0] == mine[0] and not known and not (known := bool(about(old)[0])):
-        raise No("desk_no_such_thread", f"No thread {old[1]} is known here. Check its ID, and name its machine with --at.")  # fmt: skip
+        raise No("desk_no_such_thread", f"No thread {old[1]} is known here. Check its ID, and name its machine with --at.")
     if not known and old[0] not in world_.machines:
-        raise No("desk_no_such_thread", f"No machine {old[0]} is known here. --at takes the ID of its environment, as in the address of a message.")  # fmt: skip
+        raise No("desk_no_such_thread", f"No machine {old[0]} is known here. --at takes the ID of its environment, as in the address of a message.")
     with writing(state) as db:
         db.execute(
             "INSERT OR REPLACE INTO desk_heirs(old, new, at) VALUES(?, ?, ?)",
             ("\t".join(old), "\t".join(mine), now),
         )
-        db.execute("DELETE FROM desk_told WHERE thread = ? AND what LIKE 'heir:%'", (mine[1],))  # fmt: skip
+        db.execute("DELETE FROM desk_told WHERE thread = ? AND what LIKE 'heir:%'", (mine[1],))
     return known
 
 
-def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Collection[Address], now: float) -> dict[Address, list[str]]:  # fmt: skip
+def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Collection[Address], now: float) -> dict[Address, list[str]]:
     from harness_core import who_hears
 
     if (heir := world_.now(lead)) != lead:
@@ -1829,10 +1712,7 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
         up = who_hears.leads(world_, up)
     if above_.intersection(selected):
         raise No("desk_cycle", "A writer cannot lead themselves or their own lead.")
-    if any(
-        word.when >= now and threads.follow(world_.moves, word.writer) in selected
-        for word in seen
-    ):
+    if any(word.when >= now and threads.follow(world_.moves, word.writer) in selected for word in seen):
         raise No(
             "desk_changed",
             "A recorded assignment is as new as this one or newer. Check the clock and look again.",
@@ -1852,11 +1732,7 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
             ):
                 confirmed = True
                 continue
-            changed = current not in seen and (
-                writer in related
-                or writer not in world_.states
-                or world_.now(current.lead) in selected
-            )
+            changed = current not in seen and (writer in related or writer not in world_.states or world_.now(current.lead) in selected)
         else:
             changed = (
                 at,
@@ -1876,10 +1752,10 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
     open_ = world_.unfinished()
     for who in selected:
         line = open_.get(who) or world_.last_line.get(who)
-        old = who_hears.leads(world_, who) or (world_.now(line.lead) if line and line.lead[1] and line.route != ONCE else None)  # fmt: skip
+        old = who_hears.leads(world_, who) or (world_.now(line.lead) if line and line.lead[1] and line.route != ONCE else None)
         if old and old != lead:
-            before[old].append(unit_of(world_.titles.get(who, ("", 0))[0]) or (line.unit if line else who[1]))  # fmt: skip
-        rows.append((prefix + "\t".join(who), to + ("\t" + "\t".join(old) if old and old != lead else "")))  # fmt: skip
+            before[old].append(unit_of(world_.titles.get(who, ("", 0))[0]) or (line.unit if line else who[1]))
+        rows.append((prefix + "\t".join(who), to + ("\t" + "\t".join(old) if old and old != lead else "")))
     called = unit_of(world_.titles.get(lead, ("", 0))[0]) or lead[1]
     changed = db.execute(
         """INSERT INTO desk_heirs(old, new, at) SELECT value ->> 0, value ->> 1, ? FROM json_each(?) WHERE true
@@ -1892,12 +1768,12 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
             "desk_changed",
             "Another lead has just taken a thread. Look at the list again.",
         )
-    db.execute("DELETE FROM desk_lines WHERE thread GLOB ? AND at < ?", (NOTICED + LED + "*", now - KEPT_S))  # fmt: skip
+    db.execute("DELETE FROM desk_lines WHERE thread GLOB ? AND at < ?", (NOTICED + LED + "*", now - KEPT_S))
     notices: list[tuple[str, str, str]] = []
     batch = token_hex(8)
     for old, names in before.items():
-        text = threads.one_line(f"{called} leads {len(names)} of your threads now: {', '.join(names)}", 200)  # fmt: skip
-        text += ". What they say goes there. To have one back: `harness desk mine ID --yes`"  # fmt: skip
+        text = threads.one_line(f"{called} leads {len(names)} of your threads now: {', '.join(names)}", 200)
+        text += ". What they say goes there. To have one back: `harness desk mine ID --yes`"
         notices.append((f"{NOTICED}{LED}{key(*old)}{batch}", "\t".join(old), text))
     db.execute(
         """INSERT OR REPLACE INTO desk_lines(thread, unit, lead, ready, text, unchecked, branch, tip, file, at)
@@ -1923,7 +1799,7 @@ def claims(asked: str, seen: str, unchecked: str, different: str) -> list[str]:
 
 def shown(line: Line, now: float, note: str = "") -> str:
     where = "".join(f" · {x}" for x in [f"{line.branch} {line.tip[:12]}".strip()] if x)
-    said = "".join(f" · {one}" for one in claims(line.asked, line.seen, line.unchecked, line.different))  # fmt: skip
+    said = "".join(f" · {one}" for one in claims(line.asked, line.seen, line.unchecked, line.different))
     file = f" · more: {line.file}" if line.file else ""
     word = "ready" if line.ready else "report"
     read = f" · {note}" if note else ""
@@ -1952,17 +1828,19 @@ def brief(line: Line, now: float, note: str = "") -> str:
 def _all_the_same(text: str, *asks: Ask) -> str:
     from harness_core import goes_on
 
-    return goes_on.all_the_same(text, *dict.fromkeys(ask.id for ask in asks)) if all(ask.word for ask in asks) else ""  # fmt: skip
+    return goes_on.all_the_same(text, *dict.fromkeys(ask.id for ask in asks)) if all(ask.word for ask in asks) else ""
 
 
 def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
     if ask.called:
-        ask = ask._replace(text=f"{ask.text} (a newer harness calls this “{ask.called}”)")  # fmt: skip
+        ask = ask._replace(text=f"{ask.text} (a newer harness calls this “{ask.called}”)")
     state = world_.states.get(ask.sender, "")
     ago, way = since(now - ask.when), neighbours.send(*ask.sender, state)
     if ask.kind == RESTS:
         last = f' Its last words: "{ask.text}"' if ask.text else ""
-        return f"{ask.unit} RESTS since {ago}, nothing will wake it, and it hasn't answered its last order, from {clock(ask.at)}.{last} If it is to go on: {way}"
+        return (
+            f"{ask.unit} RESTS since {ago}, nothing will wake it, and it hasn't answered its last order, from {clock(ask.at)}.{last} If it is to go on: {way}"
+        )
     if ask.kind == WENT:
         return f"{ask.unit} {ask.text}. There is nothing to do."
     if ask.kind == LIMIT and ask.meanwhile == AGAIN:
@@ -1991,25 +1869,27 @@ def goes(thread: str) -> str:
 
 
 def word(world_: World, ask: Ask, stood: float = 0) -> tuple[str, float]:
-    said_ = max((world_.mark(name) for name in (goes(ask.sender[1]), f"{GOES}{ask.id}")), key=lambda mark: mark.over)  # fmt: skip
+    said_ = max((world_.mark(name) for name in (goes(ask.sender[1]), f"{GOES}{ask.id}")), key=lambda mark: mark.over)
     return (said_.said, said_.over) if said_.over > (stood or ask.at) else ("", 0.0)
 
 
-def go_on(state: Path, world_: World, lead: Address, ids: Collection[str], instance: str, now: float) -> tuple[list[Ask], list[str]]:  # fmt: skip
+def go_on(state: Path, world_: World, lead: Address, ids: Collection[str], instance: str, now: float) -> tuple[list[Ask], list[str]]:
     found = [open_ask(world_, lead, id_) for id_ in dict.fromkeys(ids)]
     if other := [ask.id for ask in found if ask.kind != LIMIT]:
-        raise No("desk_not_stopped", f"{', '.join(other)}: no thread whose account is empty. `harness desk` shows which are.")  # fmt: skip
+        raise No("desk_not_stopped", f"{', '.join(other)}: no thread whose account is empty. `harness desk` shows which are.")
     from harness_core.goes_on import older
 
     can = [ask for ask in found if ask.word]
-    not_ = [f"{ask.unit}: {_A_PERSON if ask.word is False else older(ask.sender)}." for ask in found if not ask.word]  # fmt: skip
+    not_ = [f"{ask.unit}: {_A_PERSON if ask.word is False else older(ask.sender)}." for ask in found if not ask.word]
     if not can:
         raise No("desk_nobody_can", " ".join(not_))
-    _set(state, [(name, now, now, instance, now) for ask in can for name in (goes(ask.sender[1]), f"{GOES}{ask.id}")])  # fmt: skip
+    _set(state, [(name, now, now, instance, now) for ask in can for name in (goes(ask.sender[1]), f"{GOES}{ask.id}")])
     return can, not_
 
 
-_A_PERSON: Final = "the harness doesn't let it go on, because a person has begun or stopped it, it waits for one, or it is a reader for whom the harness begins another one"  # fmt: skip
+_A_PERSON: Final = (
+    "the harness doesn't let it go on, because a person has begun or stopped it, it waits for one, or it is a reader for whom the harness begins another one"
+)
 
 
 GATHER_S: Final = 120
@@ -2019,19 +1899,19 @@ GATHERED_S: Final = 300
 def gathers(asks: Collection[Ask], now: float, due: Callable[[Ask], float]) -> float:
     stuck = [ask for ask in asks if ask.kind == LIMIT and ask.when <= now]
     first = min((due(ask) for ask in stuck), default=now + 1)
-    return min(max(ask.when for ask in stuck) + GATHER_S, first + GATHERED_S) if first <= now else 0  # fmt: skip
+    return min(max(ask.when for ask in stuck) + GATHER_S, first + GATHERED_S) if first <= now else 0
 
 
-def gathered(asks: Collection[Ask], now: float, due: Callable[[Ask], float]) -> list[Ask]:  # fmt: skip
+def gathered(asks: Collection[Ask], now: float, due: Callable[[Ask], float]) -> list[Ask]:
     until = gathers(asks, now, due)
-    return [ask for ask in asks if (0 < until <= now and ask.when <= now if ask.kind == LIMIT else due(ask) <= now)]  # fmt: skip
+    return [ask for ask in asks if (0 < until <= now and ask.when <= now if ask.kind == LIMIT else due(ask) <= now)]
 
 
 def together(world_: World, asks: Sequence[Ask], now: float) -> dict[str, str]:
     groups: dict[tuple[str, str], list[Ask]] = {}
     for ask in asks:
         whose = ask.text.partition(" has no room left")[0]
-        key_ = (LIMIT, whose) if ask.kind == LIMIT and ask.meanwhile != AGAIN else (WENT, "") if ask.kind == WENT else ("", ask.id)  # fmt: skip
+        key_ = (LIMIT, whose) if ask.kind == LIMIT and ask.meanwhile != AGAIN else (WENT, "") if ask.kind == WENT else ("", ask.id)
         groups.setdefault(key_, []).append(ask)
     said: dict[str, str] = {}
     for (kind, whose), its in groups.items():
@@ -2040,7 +1920,7 @@ def together(world_: World, asks: Sequence[Ask], now: float) -> dict[str, str]:
             said |= {ask.id: asked(world_, ask, now) for ask in its}
         elif kind == WENT:
             text = "; ".join(dict.fromkeys(f"{ask.unit} {ask.text}" for ask in its))
-            said |= dict.fromkeys((ask.id for ask in its), f"{len(one)} threads have gone on, and there is nothing to do: {text}.")  # fmt: skip
+            said |= dict.fromkeys((ask.id for ask in its), f"{len(one)} threads have gone on, and there is nothing to do: {text}.")
         else:
             said |= dict.fromkeys((ask.id for ask in its), _stuck(world_, whose, its))
     return {ask.id: said[ask.id] for ask in asks}
@@ -2051,29 +1931,27 @@ def _unanswered(world_: World, ask: Ask) -> str:
 
     said_, _ = word(world_, ask)
     name = NAMES.get(said_, said_)
-    return f"you have said {name}, and its machine does that at its next look" if said_ and f"{SAID}{name}," not in ask.text else ""  # fmt: skip
+    return f"you have said {name}, and its machine does that at its next look" if said_ and f"{SAID}{name}," not in ask.text else ""
 
 
 def _stuck(world_: World, whose: str, asks: Sequence[Ask]) -> str:
     whys: dict[str, list[Ask]] = {}
     until = ""
     for ask in {ask.id: ask for ask in asks}.values():
-        why, dot, end = ask.text.partition(" has no room left")[2].partition(". It goes on by itself")  # fmt: skip
+        why, dot, end = ask.text.partition(" has no room left")[2].partition(". It goes on by itself")
         why = why.removeprefix(", and ")
         until = until or f". They go on by themselves{end}"[: 400 * bool(dot)]
         if said_ := _unanswered(world_, ask):
             whys.setdefault(said_, []).append(ask)
         else:
-            whys.setdefault(why or "they go on or wait by themselves", []).append(ask)  # fmt: skip
+            whys.setdefault(why or "they go on or wait by themselves", []).append(ask)
 
     def units(its: Sequence[Ask]) -> str:
         return ", ".join(dict.fromkeys(ask.unit for ask in its))
 
     many = len({ask.sender for ask in asks})
-    out = [f"{many} THREADS ARE STUCK since {clock(min(ask.at for ask in asks))}: {whose} has no room left{until}. A message to one only fails too."]  # fmt: skip
-    out += [
-        f"- {units(its)}: {why}.{_all_the_same(why, *its)}" for why, its in whys.items()
-    ]
+    out = [f"{many} THREADS ARE STUCK since {clock(min(ask.at for ask in asks))}: {whose} has no room left{until}. A message to one only fails too."]
+    out += [f"- {units(its)}: {why}.{_all_the_same(why, *its)}" for why, its in whys.items()]
     return "\n".join(out)
 
 
@@ -2130,10 +2008,7 @@ def _warnings(found: World, thread: str) -> list[Ask]:
         for ask in found.asks
         if ask.kind == DONT
         and found.open(ask)
-        and not (
-            who_hears.leads(found, found.now(ask.sender)) == mine
-            and who_hears.captain_hold(found, ask.sender, ask.lead)
-        )
+        and not (who_hears.leads(found, found.now(ask.sender)) == mine and who_hears.captain_hold(found, ask.sender, ask.lead))
     ]
 
 
@@ -2144,9 +2019,7 @@ def donts(state: Path, thread: str, root: Path | None = None) -> list[str]:
     try:
         found = world(state, here)
     except _broken() as exc:
-        return [
-            f"Whether somebody has said a don't can't be read right now ({type(exc).__name__}): see `harness desk`."
-        ]
+        return [f"Whether somebody has said a don't can't be read right now ({type(exc).__name__}): see `harness desk`."]
     said = _warnings(found, thread)
     if said:
         desks, repos = _above(state, found, thread), works_in(root or Path.cwd())
@@ -2155,15 +2028,9 @@ def donts(state: Path, thread: str, root: Path | None = None) -> list[str]:
             for ask in said
             if desks is None
             or desks & {found.now(ask.lead), found.hears(ask).whom}
-            or any(
-                repos & {*found.repos.get(found.now(who), ())}
-                for who in (ask.sender, ask.lead)
-            )
+            or any(repos & {*found.repos.get(found.now(who), ())} for who in (ask.sender, ask.lead))
         ]
-    told = [
-        f"{ask.unit} says since {since(now - ask.when)}: {ask.text} (`harness desk`, {ask.id})"
-        for ask in said
-    ]
+    told = [f"{ask.unit} says since {since(now - ask.when)}: {ask.text} (`harness desk`, {ask.id})" for ask in said]
     return told + ([found.trouble] if found.trouble else [])
 
 
@@ -2207,15 +2074,10 @@ def came(thread: str, wanted: Mapping[str, float]) -> set[str]:
             rows = db.execute(_CAME, (thread, begin)).fetchall()
     except HarnessError:
         return set()
-    return {
-        name
-        for at, text in rows
-        for name, when in wanted.items()
-        if name in str(text or "") and _seconds(at) >= when - NEAR_S
-    }
+    return {name for at, text in rows for name, when in wanted.items() if name in str(text or "") and _seconds(at) >= when - NEAR_S}
 
 
-def _notes(state: Path, found: World, lines: Collection[Line], now: float) -> dict[str, str]:  # fmt: skip
+def _notes(state: Path, found: World, lines: Collection[Line], now: float) -> dict[str, str]:
     if not any(line.ready and line.tip for line in lines):
         return {}
     from harness_core import readings
@@ -2223,7 +2085,7 @@ def _notes(state: Path, found: World, lines: Collection[Line], now: float) -> di
     return readings.on_desk(state, found, lines, now)
 
 
-def _again(state: Path, found: World, lead: Address, asks: Collection[Ask], now: float) -> dict[str, str]:  # fmt: skip
+def _again(state: Path, found: World, lead: Address, asks: Collection[Ask], now: float) -> dict[str, str]:
     if not asks:
         return {}
     with migration_view.opened(store(state)) as db:
@@ -2232,10 +2094,10 @@ def _again(state: Path, found: World, lead: Address, asks: Collection[Ask], now:
     read = [found.mark(name).first for x in asks for name in (x.id, read_by(x, lead))]
     if now - max(last or 0, *read) < STILL_S:
         return {}
-    return {x.id: f"Still open: {named(x, now)}: {threads.one_line(x.text, 100)}" for x in asks}  # fmt: skip
+    return {x.id: f"Still open: {named(x, now)}: {threads.one_line(x.text, 100)}" for x in asks}
 
 
-def _blind(state: Path, found: World, lead: Address, now: float, room: int, done: _Shown) -> list[str]:  # fmt: skip
+def _blind(state: Path, found: World, lead: Address, now: float, room: int, done: _Shown) -> list[str]:
     out, _ = _fits([("", text) for text in found.blind], room)
     if not out:
         return []
@@ -2264,7 +2126,11 @@ def _for_lead(
     was = {line.key: line for line in lines}
     moved = landing.later(state, found, lines)
     lines = [x for x in moved if x == was[x.key] or x.when <= now]
-    own = {f"differs:{key(x.key, said)}": f"handed in · {x.unit}{said}" for x in moved if x not in lines and (said := differs(x)) and not found.read(was[x.key], lead)}  # fmt: skip
+    own = {
+        f"differs:{key(x.key, said)}": f"handed in · {x.unit}{said}"
+        for x in moved
+        if x not in lines and (said := differs(x)) and not found.read(was[x.key], lead)
+    }
     own = {name: text for name, text in own.items() if not found.mark(name).seen}
     unread = [ask for ask in asks if not found.read(ask, lead)]
     fresh = [line for line in lines if not found.read(line, lead)]
@@ -2273,7 +2139,7 @@ def _for_lead(
     known = [ask for ask in unread if ask.id in named]
     told = [line for line in fresh if line.short in named]
     done.read(lead, told, known, now)
-    late = gathered([ask for ask in unread if ask not in known], now, lambda ask: ask.when + _grace(ask))  # fmt: skip
+    late = gathered([ask for ask in unread if ask not in known], now, lambda ask: ask.when + _grace(ask))
     fresh = [line for line in fresh if line not in told]
     if fresh and not begins:
         with migration_view.opened(store(state)) as db:
@@ -2282,7 +2148,7 @@ def _for_lead(
         if last and 0 <= now - last < QUIET_S:
             fresh = [line for line in fresh if line.ready]
     fresh.sort(key=lambda line: (not line.ready, -line.when))
-    again = _again(state, found, lead, [x for x in asks if x not in unread and x.kind != RESTS], now) if begins else {}  # fmt: skip
+    again = _again(state, found, lead, [x for x in asks if x not in unread and x.kind != RESTS], now) if begins else {}
     whose, all_ = dict[str, str](), together(found, late, now) | again
     for ask in asks:
         if ask.id in all_:
@@ -2311,19 +2177,19 @@ def _for_lead(
     return [HEAD, *out, said_once.once(_ALL)]
 
 
-def tell(state: Path, thread: str, what: Collection[str], now: float, over: str = "") -> None:  # fmt: skip
+def tell(state: Path, thread: str, what: Collection[str], now: float, over: str = "") -> None:
     with writing(state) as db:
         told(db, thread, what, now, over)
 
 
-def told(db: sqlite3.Connection, thread: str, what: Collection[str], now: float, over: str, marks: Collection[str] = ()) -> None:  # fmt: skip
+def told(db: sqlite3.Connection, thread: str, what: Collection[str], now: float, over: str, marks: Collection[str] = ()) -> None:
     db.execute("DELETE FROM desk_told WHERE thread = ? AND what = ?", (thread, over))
     _tell(db, [(thread, one) for one in what], now)
     if marks:
         _put(db, [(name, now, 0.0, "", now) for name in marks])
 
 
-def _tell(db: sqlite3.Connection, told: Collection[tuple[str, str]], now: float) -> None:  # fmt: skip
+def _tell(db: sqlite3.Connection, told: Collection[tuple[str, str]], now: float) -> None:
     db.execute(
         "INSERT OR REPLACE INTO desk_told(thread, what, at) SELECT value ->> 0, value ->> 1, ? FROM json_each(?)",
         (now, json.dumps(list(told))),
@@ -2331,9 +2197,7 @@ def _tell(db: sqlite3.Connection, told: Collection[tuple[str, str]], now: float)
     db.execute("DELETE FROM desk_told WHERE at < ?", (now - PAST_S - KEPT_S,))
 
 
-def _for_sender(
-    state: Path, world_: World, mine: Address, room: int, done: _Shown
-) -> list[str]:
+def _for_sender(state: Path, world_: World, mine: Address, room: int, done: _Shown) -> list[str]:
     _, asks = world_.said_by(mine)
     if not asks:
         return []
@@ -2355,9 +2219,7 @@ def _for_sender(
     return out
 
 
-def brings(
-    unit: str, ready: bool, text: str, short: str, details: Collection[str] = ()
-) -> str:
+def brings(unit: str, ready: bool, text: str, short: str, details: Collection[str] = ()) -> str:
     head = f"For your desk: {unit}, {'ready' if ready else 'report'}. {text} (harness desk, {short})"
     return "\n".join([head, *details])
 
@@ -2379,11 +2241,7 @@ def why_not(passed: Collection[tuple[Address, str]]) -> str:
 def last_lead(state: Path, thread: str) -> Address | None:
     with migration_view.opened(store(state)) as db:
         ask = "SELECT lead FROM desk_past WHERE thread = ? AND kind IN ('ready', 'report') AND at > ? ORDER BY at DESC LIMIT 1"
-        row = (
-            db.execute(ask, (thread, time.time() - 3 * KEPT_S)).fetchone()
-            if db
-            else None
-        )
+        row = db.execute(ask, (thread, time.time() - 3 * KEPT_S)).fetchone() if db else None
     return neighbours.address(row[0]) if row else None
 
 
@@ -2393,14 +2251,12 @@ def took_over(state: Path, since: Mapping[str, float]) -> set[str]:
         suppress(sqlite3.Error, HarnessError),
         migration_view.opened(store(state), 0.1) as db,
     ):
-        rows = db.execute("SELECT new, MAX(at) FROM desk_heirs WHERE at >= ? GROUP BY new", (min(since.values(), default=0),)) if db else ()  # fmt: skip
+        rows = db.execute("SELECT new, MAX(at) FROM desk_heirs WHERE at >= ? GROUP BY new", (min(since.values(), default=0),)) if db else ()
         last: dict[str, float] = {}
         for new, at in rows:
             name = "\t".join(str(new).removeprefix(LED).split("\t", 2)[:2])
             last[name] = max(last.get(name, 0), at)
-        return {
-            one for one, then in since.items() if last.get(f"{here}\t{one}", -1) >= then
-        }
+        return {one for one, then in since.items() if last.get(f"{here}\t{one}", -1) >= then}
     return set()
 
 
@@ -2439,15 +2295,19 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
 def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
     found, has, done = glimpse(state, threads.machine()), set[str](), _Shown()
     with migration_view.opened(store(state), HOOK_S) as db:
-        told = {row[0] for row in db.execute("SELECT what FROM desk_told WHERE thread = ?", (thread,))} if db else set[str]()  # fmt: skip
-    asks = [x for x in _warnings(found, thread) if f"dont:{x.id}" not in told and (begins or f"looked:{x.id}" not in told) and (found.here, thread) not in (x.sender, found.now(x.lead))]  # fmt: skip
+        told = {row[0] for row in db.execute("SELECT what FROM desk_told WHERE thread = ?", (thread,))} if db else set[str]()
+    asks = [
+        x
+        for x in _warnings(found, thread)
+        if f"dont:{x.id}" not in told and (begins or f"looked:{x.id}" not in told) and (found.here, thread) not in (x.sender, found.now(x.lead))
+    ]
     if not asks:
         return ""
     known = {who: unit_of(title) for who, (title, _) in found.titles.items()}
     whose = dict[str, set[Address]]()
     for x in asks:
-        near = {*found.repos.get(found.now(x.sender), ()), *found.repos.get(found.now(x.lead), ())}  # fmt: skip
-        whose[x.id] = {who for who, unit in known.items() if unit == x.unit and near & {*found.repos.get(who, ())}}  # fmt: skip
+        near = {*found.repos.get(found.now(x.sender), ()), *found.repos.get(found.now(x.lead), ())}
+        whose[x.id] = {who for who, unit in known.items() if unit == x.unit and near & {*found.repos.get(who, ())}}
         if not whose[x.id] and known.get(found.now(x.sender), x.unit) != x.unit:
             whose[x.id] = {found.now(x.lead)}
     if not (asks := [x for x in asks if whose[x.id]]):
@@ -2457,26 +2317,32 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
     first = dict[str, tuple[float, Address]]()
     with neighbours.opened(state, HOOK_S) as db:
         parts = neighbours_list.parts(db) if db else []
-    folders = {part.said["threads"][thread]["folder"] for part in parts if part.machine == found.here and thread in part.said.get("threads", {})} - {""}  # fmt: skip
+    folders = {part.said["threads"][thread]["folder"] for part in parts if part.machine == found.here and thread in part.said.get("threads", {})} - {""}
 
     def new(repo: Path) -> set[str]:
         told = own_changes.published(repo, own_changes.lines_of(repo), ())[0]
         return {one.key for one in own_changes.commits(repo, ["HEAD"], told).values()}
 
     inside, closed = parity.apart(map(Path, folders), own_changes.around)
-    read, unread = parity.apart([repo for all_ in inside.values() for repo, _ in all_], new)  # fmt: skip
+    read, unread = parity.apart([repo for all_ in inside.values() for repo, _ in all_], new)
     has.update(*read.values())
-    for part, who, keys in ((part, who, row["keys"]) for part in parts for who, row in part.said.get("people", {}).items()):  # fmt: skip
+    for part, who, keys in ((part, who, row["keys"]) for part in parts for who, row in part.said.get("people", {}).items()):
         for key in has & keys.keys():
-            one = keys[key][0] + part.shift, threads.follow(found.moves, neighbours.address(who))  # fmt: skip
+            one = keys[key][0] + part.shift, threads.follow(found.moves, neighbours.address(who))
             first[key] = min(first.get(key, one), one)
     made = {who for _, who in first.values()}
-    said, names = _fits([(f"dont:{x.id}", f"Your branch has commits of {x.unit}, and since {since(now - x.when)} somebody says: \"{x.text}\" Ask your lead how to go on (`harness desk`, {x.id}).") for x in asks if made & whose[x.id]], room)  # fmt: skip
-    looked = {
-        f"looked:{x.id}"
-        for x in asks
-        if not (closed or unread) and not made & whose[x.id]
-    } - told
+    said, names = _fits(
+        [
+            (
+                f"dont:{x.id}",
+                f'Your branch has commits of {x.unit}, and since {since(now - x.when)} somebody says: "{x.text}" Ask your lead how to go on (`harness desk`, {x.id}).',
+            )
+            for x in asks
+            if made & whose[x.id]
+        ],
+        room,
+    )
+    looked = {f"looked:{x.id}" for x in asks if not (closed or unread) and not made & whose[x.id]} - told
     done.tell(thread, [*names, *looked])
     with suppress(sqlite3.Error, OSError, HarnessError):
         done.write(state, now, HOOK_S)

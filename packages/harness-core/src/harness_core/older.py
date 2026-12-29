@@ -44,21 +44,24 @@ _STANDS: Final[Mapping[str, tuple[str, re.Pattern[str]]]] = {
     LIVE: ("Its repair {} is live.", re.compile(r"^Its repair ([0-9a-f]+) is live\.$")),
     NONE: ("This was no fault: {}", re.compile(r"^This was no fault: (.+)$")),
     OLD: ("{}", re.compile(r"^((?:Its repair is ready in |It was gone and is back: |Not gone with: ).+)$")),
-}  # fmt: skip
-_WHERE: Final = re.compile(
-    r"^Where: (?:(?P<repo>[^,:]+), )?(?P<path>[^:]+?)(?::(?P<line>\d+))?(?: \((?P<place>.*?)\))?(?:, also (?P<also>.*))?$"
-)
+}
+_WHERE: Final = re.compile(r"^Where: (?:(?P<repo>[^,:]+), )?(?P<path>[^:]+?)(?::(?P<line>\d+))?(?: \((?P<place>.*?)\))?(?:, also (?P<also>.*))?$")
 _BY: Final = re.compile(r"^From: (?P<by>.*?)\.? ID (?P<id>[0-9a-f]{8})$")
 _HEAD: Final = re.compile(r"^(CRITICAL|HIGH|MEDIUM|LOW) · (.*)$", re.S)
 _READING: Final = re.compile(
     r"^(CRITICAL|HIGH|MEDIUM|LOW) from a reading of ([A-Z][A-Z0-9_]*-\d+)[:,] (.*)$",
     re.S,
 )
-_LABELS: Final = {"day": "When: ", "came": "It came with ", "piece": "Due the same day, from a reading of ", "known": "Repair: ", "base": "Seen in version ", "ids": "Also numbered: "}  # fmt: skip
+_LABELS: Final = {
+    "day": "When: ",
+    "came": "It came with ",
+    "piece": "Due the same day, from a reading of ",
+    "known": "Repair: ",
+    "base": "Seen in version ",
+    "ids": "Also numbered: ",
+}
 _GRAVE: Final = "How grave: "
-_PAST: Final = re.compile(
-    r"^(?:.+ has this one(?: until .+)?\.|Its place is no longer in the live version\..*)$"
-)
+_PAST: Final = re.compile(r"^(?:.+ has this one(?: until .+)?\.|Its place is no longer in the live version\..*)$")
 
 
 class Fault(NamedTuple):
@@ -142,13 +145,13 @@ def said(one: Fault) -> tuple[str, str]:
 
 
 def read(item: Row) -> Fault | None:
-    return _read(f"{item.get('title') or ''}", f"{item.get('note') or ''}", item.get("state") == "done", str(item["id"]))  # fmt: skip
+    return _read(f"{item.get('title') or ''}", f"{item.get('note') or ''}", item.get("state") == "done", str(item["id"]))
 
 
 @lru_cache(65_536)
 def _read(title: str, note: str, done: bool, number: str) -> Fault | None:
     if first := _READING.match(note.partition("\n")[0]) or _READING.match(title):
-        return Fault(digest(number)[:8], first[1], first[3], piece=first[2], done=done, item=number)  # fmt: skip
+        return Fault(digest(number)[:8], first[1], first[3], piece=first[2], done=done, item=number)
     rows = note.split("\n")
     by = next((hit for row in reversed(rows) if (hit := _BY.match(row))), None)
     if not by:
@@ -182,11 +185,11 @@ def _read(title: str, note: str, done: bool, number: str) -> Fault | None:
         elif row and not _BY.match(row) and not _PAST.match(row):
             more.append(row)
     what = found.pop("what", head[2] if head else title)
-    return Fault(by["id"], weight, what, more="\n".join(more), **found)  # fmt: skip
+    return Fault(by["id"], weight, what, more="\n".join(more), **found)
 
 
 def line_id(fault: str, many: int = 0) -> str:
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"harness older\n{fault}" + f"\n{many}" * bool(many)))  # fmt: skip
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"harness older\n{fault}" + f"\n{many}" * bool(many)))
 
 
 def number(*of: object) -> str:
@@ -239,13 +242,13 @@ def first_time(state: Path, now: float, ids: Iterable[str]) -> list[str]:
         asked: Row = migration_view.kept(db, "asked").get("asked", {})
         new = [id_ for id_ in wanted if id_ not in asked]
         if new:
-            newest = sorted({**asked, **dict.fromkeys(new, now)}.items(), key=lambda one: one[1])[-MOST_ASKED:]  # fmt: skip
+            newest = sorted({**asked, **dict.fromkeys(new, now)}.items(), key=lambda one: one[1])[-MOST_ASKED:]
             neighbours_list.keep(db, now, asked=dict(newest))
     return new
 
 
 def short(word: Word) -> Row:
-    return {name: value for name, value in word._asdict().items() if value != Word._field_defaults.get(name)}  # fmt: skip
+    return {name: value for name, value in word._asdict().items() if value != Word._field_defaults.get(name)}
 
 
 def told(part: Row) -> dict[str, Word]:
@@ -261,7 +264,7 @@ def _weighs(said: str) -> str:
     return said if said in WEIGHTS else GRAVE[-1]
 
 
-def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[[Any], str]], time_: Callable[[Any], float]) -> Row:  # fmt: skip
+def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[[Any], str]], time_: Callable[[Any], float]) -> Row:
 
     def address(value: Any) -> list[str]:
         return [id_(value[0]), id_(value[1])]
@@ -285,7 +288,7 @@ def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[
         return found
 
     def open__(row: Any) -> list[Any]:
-        return [int(time_(x)) if n == 4 else texts(400)(x) for n, x in enumerate(row)]  # fmt: skip
+        return [int(time_(x)) if n == 4 else texts(400)(x) for n, x in enumerate(row)]
 
     def each(kind: str, form: Callable[[Any], Any], where: Row = said) -> Row:
         found: Row = {}
@@ -333,9 +336,9 @@ def everywhere(state: Path) -> Row:
     trouble: list[str] = []
     if has_list():
         noted = writes(state)
-        trouble = [f"The known faults don't reach their tickets: {why}"] if (why := noted.get("trouble")) else []  # fmt: skip
-        board = {"list": True, "turn": int(noted.get("turn") or 0), **{name: noted.get(name, {}) for name in ("had", "open", "who", "past")}}  # fmt: skip
-    return {"out": own["out"], "live": own["live"].get("of", {}), "board": board, "trouble": trouble}  # fmt: skip
+        trouble = [f"The known faults don't reach their tickets: {why}"] if (why := noted.get("trouble")) else []
+        board = {"list": True, "turn": int(noted.get("turn") or 0), **{name: noted.get(name, {}) for name in ("had", "open", "who", "past")}}
+    return {"out": own["out"], "live": own["live"].get("of", {}), "board": board, "trouble": trouble}
 
 
 def parts(state: Path, world: desk.World) -> dict[str, Row]:
@@ -343,9 +346,9 @@ def parts(state: Path, world: desk.World) -> dict[str, Row]:
 
     def last(name: str) -> tuple[int, float, str]:
         board: Row = all_[name].get("board") or {}
-        return -board.get("turn", 0), -max(board.get("had", {}).values(), default=0), name  # fmt: skip
+        return -board.get("turn", 0), -max(board.get("had", {}).values(), default=0), name
 
-    lists = sorted((name for name in all_ if all_[name].get("board", {}).get("list")), key=last)  # fmt: skip
+    lists = sorted((name for name in all_ if all_[name].get("board", {}).get("list")), key=last)
     return {name: all_[name] for name in [*lists, *sorted(all_.keys() - lists)]}
 
 
@@ -381,9 +384,9 @@ def _beside(state: Path, world: desk.World) -> bool:
 
     first = None
     with suppress(HarnessError, sqlite3.Error), neighbours.opened(state) as db:
-        first = db.execute("SELECT min(first) FROM machines").fetchone()[0] if db and not world.trouble else None  # fmt: skip
+        first = db.execute("SELECT min(first) FROM machines").fetchone()[0] if db and not world.trouble else None
     try:
-        return (first is None or time.time() - first < _SET_UP_S) and bool(machines.load(paths.resolve()))  # fmt: skip
+        return (first is None or time.time() - first < _SET_UP_S) and bool(machines.load(paths.resolve()))
     except HarnessError:
         return True
 
@@ -421,12 +424,12 @@ def past(state: Path, world: desk.World) -> list[Past]:
 def open_(state: Path, world: desk.World) -> list[Open]:
     all_ = parts(state, world)
     first: Row = [*all_.values()][0].get("board", {})
-    found = {key: Open(key, _weighs(row[0]), *row[1:]) for key, row in first.get("open", {}).items()}  # fmt: skip
+    found = {key: Open(key, _weighs(row[0]), *row[1:]) for key, row in first.get("open", {}).items()}
     had = first.get("had", {})
-    words = [word for part in all_.values() for key, word in told(part).items() if key not in had]  # fmt: skip
+    words = [word for part in all_.values() for key, word in told(part).items() if key not in had]
     for word in sorted(words, key=lambda word: (word.kind != FOUND, word.at)):
         if word.kind == FOUND and word.id not in found:
-            found[word.id] = Open(word.id, word.weight, cut(word.what, 120), word.repo, word.path, word.line, word.place, "")  # fmt: skip
+            found[word.id] = Open(word.id, word.weight, cut(word.what, 120), word.repo, word.path, word.line, word.place, "")
         elif word.kind == NO:
             found.pop(word.id, None)
     return [*found.values()]
@@ -435,29 +438,26 @@ def open_(state: Path, world: desk.World) -> list[Open]:
 def repositories(state: Path) -> dict[str, Path]:
     with neighbours.opened(state) as db:
         kept = migration_view.kept(db, "ids", "offer") if db else {}
-    works, has = (
-        {repo: Path(git).parent for git, repo in ids.items() if repo}
-        for ids in (kept.get("ids", {}), kept.get("offer", {}).get("ids", {}))
-    )
+    works, has = ({repo: Path(git).parent for git, repo in ids.items() if repo} for ids in (kept.get("ids", {}), kept.get("offer", {}).get("ids", {})))
     return works | {repo: at for repo, at in has.items() if repo not in works}
 
 
 def project(at: Path) -> str:
     with suppress(HarnessError, OSError, ValueError):
-        return colophon_tickets.discover_project(at, saved=work.saved_project(paths.resolve(), at, strict=True))[0]  # fmt: skip
+        return colophon_tickets.discover_project(at, saved=work.saved_project(paths.resolve(), at, strict=True))[0]
     return ""
 
 
-def over(state: Path, world: desk.World, live: Collection[str], now: float) -> set[str]:  # fmt: skip
+def over(state: Path, world: desk.World, live: Collection[str], now: float) -> set[str]:
     own = told({"out": kept(state, "out")["out"]})
     all_ = parts(state, world)
-    had = all_[by]["board"].get("had", {}).keys() if (by := turn(state, world)[0]) else set[str]()  # fmt: skip
-    gone = {word.id for part in all_.values() for word in told(part).values() if word.kind == NO}  # fmt: skip
+    had = all_[by]["board"].get("had", {}).keys() if (by := turn(state, world)[0]) else set[str]()
+    gone = {word.id for part in all_.values() for word in told(part).values() if word.kind == NO}
     gone.update(live)
 
     def old(word: Word) -> bool:
         found = word.kind == FOUND
-        return now - word.at > (_DAY if found else 7 * _DAY) and (not found or word.id in gone)  # fmt: skip
+        return now - word.at > (_DAY if found else 7 * _DAY) and (not found or word.id in gone)
 
     return {key for key, word in own.items() if key in had or old(word)}
 

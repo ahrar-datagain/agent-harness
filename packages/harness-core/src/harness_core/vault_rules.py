@@ -28,7 +28,7 @@ KINDS: Final[dict[str, Kind]] = {
     "unsorted": Kind("from a card without a name, until somebody sorts it", True, True),
     "live-sign-in": Kind("a sign-in to a site that customers use", True, True, ready=False),
     "release-key": Kind("a key that only a release may use", True, True, ready=False),
-}  # fmt: skip
+}
 USERS: Final = ("claude", "antigravity", "codex", "shell")
 TAKES: Final = ("card", "chat")
 PERSON: Final = "shell"
@@ -169,11 +169,7 @@ def _same_place(was: str, is_: str) -> bool:
     if not (_parts(was)[0].place == _parts(is_)[0].place != ""):
         return False
     were, are = ([part for part in _parts(of) if part.first] for of in (was, is_))
-    return not were or any(
-        old.first == new.first and (old.source == new.source or not _address(old))
-        for old in were
-        for new in are
-    )
+    return not were or any(old.first == new.first and (old.source == new.source or not _address(old)) for old in were for new in are)
 
 
 def _address(part: _Part) -> bool:
@@ -195,15 +191,7 @@ def fits(given: str, asker: str) -> bool:
 
 def grown(projects: Collection[str], asker: str) -> list[str]:
     new = _sources(asker)
-    return [
-        asker
-        if "#" in one
-        and "|" not in one
-        and new - _sources(one)
-        and _same_place(one, asker)
-        else one
-        for one in projects
-    ]
+    return [asker if "#" in one and "|" not in one and new - _sources(one) and _same_place(one, asker) else one for one in projects]
 
 
 def meant(one: str, projects: Iterable[str]) -> str:
@@ -267,9 +255,7 @@ def _lists(said: Row) -> dict[str, tuple[str, ...]]:
     lists: dict[str, tuple[str, ...]] = {}
     for key, (known, unsaid) in _LISTS.items():
         value = said.get(key, unsaid)
-        if not isinstance(value, list | tuple) or not known.issuperset(
-            cast(Sequence[Any], value)
-        ):
+        if not isinstance(value, list | tuple) or not known.issuperset(cast(Sequence[Any], value)):
             raise no("settings", key=key)
         lists[key] = tuple(cast(Sequence[str], value))
     return lists

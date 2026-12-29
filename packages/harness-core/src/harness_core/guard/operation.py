@@ -70,9 +70,7 @@ def _risk(args: list[str]) -> bool:
     if name == "clean":
         return _clean(rest) is not None
     flags, _ = split(rest)
-    if name in ("apply", "interpret-trailers", "submodule") and any(
-        re.search(r"[$`*?\[{]", word) for word in flags
-    ):
+    if name in ("apply", "interpret-trailers", "submodule") and any(re.search(r"[$`*?\[{]", word) for word in flags):
         return True
     if name == "submodule":
         action = next((word for word in flags if not word.startswith("-")), "")
@@ -81,50 +79,27 @@ def _risk(args: list[str]) -> bool:
         # With `--apply` it writes after all: https://git-scm.com/docs/git-apply#Documentation/git-apply.txt---apply
         previews = {"--check", "--stat", "--numstat", "--summary"}
         safe = previews | {"--index", "--cached", "-R", "--reverse", "-v", "--verbose"}
-        return previews.isdisjoint(flags) or any(
-            word.startswith("-") and word not in safe and word != "-" for word in flags
-        )
+        return previews.isdisjoint(flags) or any(word.startswith("-") and word not in safe and word != "-" for word in flags)
     if name == "interpret-trailers":
         # Git takes a shortened option too: https://git-scm.com/docs/gitcli#_abbreviating_long_options
-        return any(
-            word.startswith("--") and "--in-place".startswith(word) for word in flags
-        )
+        return any(word.startswith("--") and "--in-place".startswith(word) for word in flags)
     if "-h" in flags or "--help" in flags:
         return False
     if name == "stash":
         return not flags or flags[0] not in ("list", "show", "create")
     if name == "worktree":
-        return "remove" in flags and any(
-            x == "--force" or re.fullmatch("-f+", x) for x in flags
-        )
+        return "remove" in flags and any(x == "--force" or re.fullmatch("-f+", x) for x in flags)
     if name == "mv":
         return _forced_move(flags)
     if name == "reset":
         mode, _ = _reset(flags)
         return mode != "--soft"
-    if (
-        len(rest) == 2
-        and not rest[1].startswith("-")
-        and (
-            (name == "switch" and rest[0] in ("-c", "--create"))
-            or (name == "checkout" and rest[0] == "-b")
-        )
-    ):
+    if len(rest) == 2 and not rest[1].startswith("-") and ((name == "switch" and rest[0] in ("-c", "--create")) or (name == "checkout" and rest[0] == "-b")):
         return False
-    if (
-        name in ("add", "rm")
-        and "--no-dry-run" not in flags
-        and any(
-            opt == "--dry-run" or re.fullmatch(r"-[fdqvXxurnA]*n[fdqvXxurnA]*", opt)
-            for opt in flags
-        )
-    ):
+    if name in ("add", "rm") and "--no-dry-run" not in flags and any(opt == "--dry-run" or re.fullmatch(r"-[fdqvXxurnA]*n[fdqvXxurnA]*", opt) for opt in flags):
         return False
     if name == "add":
-        return not rest or any(
-            arg in ("--all", "--update", ".", ":/", "-A", "-u", "-au") or "*" in arg
-            for arg in rest
-        )
+        return not rest or any(arg in ("--all", "--update", ".", ":/", "-A", "-u", "-au") or "*" in arg for arg in rest)
     return True
 
 
@@ -134,9 +109,7 @@ def outside_worktree(args: list[str]) -> bool:
     if args[0] == "worktree":
         return _risk(args)
     if args[0] == "stash":
-        return any(
-            arg in {"clear", "drop", "pop", "branch"} for arg in split(args[1:])[0]
-        )
+        return any(arg in {"clear", "drop", "pop", "branch"} for arg in split(args[1:])[0])
     return False
 
 
@@ -266,10 +239,7 @@ def parse(args: list[str], revision: Callable[[str], bool]) -> Operation:
     if (
         len(rest) == 3
         and not any(s.startswith("-") for s in rest[1:])
-        and (
-            (verb == "switch" and rest[0] in ("-c", "--create"))
-            or (verb == "checkout" and rest[0] == "-b")
-        )
+        and ((verb == "switch" and rest[0] in ("-c", "--create")) or (verb == "checkout" and rest[0] == "-b"))
     ):
         return Operation(verb, (), rest[-1], ordinary_switch=True)
     options, paths = split(rest)
@@ -319,13 +289,7 @@ def parse(args: list[str], revision: Callable[[str], bool]) -> Operation:
             elif opt in ("--source", "-s") or opt.startswith(("--source=", "-s")):
                 if source:
                     raise shell.Unreadable
-                source = (
-                    options.pop(0)
-                    if opt in ("-s", "--source")
-                    else opt.removeprefix("--source=")
-                    if opt.startswith("--")
-                    else opt[2:]
-                )
+                source = options.pop(0) if opt in ("-s", "--source") else opt.removeprefix("--source=") if opt.startswith("--") else opt[2:]
                 if not source:
                     raise shell.Unreadable
             else:
@@ -353,20 +317,12 @@ def parse(args: list[str], revision: Callable[[str], bool]) -> Operation:
     if verb == "checkout" and paths:
         if len(words) > 1 or detach:
             raise shell.Unreadable
-        return Operation(
-            verb, tuple(paths), words[0] if words else "", bool(words), True, overlay
-        )
+        return Operation(verb, tuple(paths), words[0] if words else "", bool(words), True, overlay)
     if len(words) > 1 or (paths and disk):
         raise shell.Unreadable
     if verb == "reset":
         return Operation(verb, tuple(paths), words[0] if words else "HEAD", True, disk)
-    if (
-        verb not in ("switch", "checkout")
-        or paths
-        or "--" in rest
-        or "--overlay" in rest
-        or "--no-overlay" in rest
-    ):
+    if verb not in ("switch", "checkout") or paths or "--" in rest or "--overlay" in rest or "--no-overlay" in rest:
         raise shell.Unreadable
     if not words and verb == "switch" and not detach:
         raise shell.Unreadable

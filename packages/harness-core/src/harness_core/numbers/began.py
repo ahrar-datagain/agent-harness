@@ -26,7 +26,7 @@ KEPT_S: Final = 56 * days.DAY_S
 STEPS: Final = 10
 LARGE: Final = 4_000_000
 _DRIVERS: Final = {"claude": "claudeAgent", "codex": "codex"}
-_SEARCHED: Final = re.compile(rf"{texts.SEARCH}|(?:\\n|[\s;&|(`'\"])(?:ls|tree)(?: |\\n|\"|$)", re.M)  # fmt: skip
+_SEARCHED: Final = re.compile(rf"{texts.SEARCH}|(?:\\n|[\s;&|(`'\"])(?:ls|tree)(?: |\\n|\"|$)", re.M)
 _CALLS: Final = frozenset(("custom_tool_call", "function_call", "local_shell_call"))
 _ROWS: Final = (b'"session_meta"', b'"response_item"')
 
@@ -66,7 +66,7 @@ class _Count:
 
 def _claude(rows: Iterable[bytes], count: _Count) -> None:
     for raw in rows:
-        if not count.has and where_start.BEGINS.encode() in raw and b'"hook_additional_context"' in raw:  # fmt: skip
+        if not count.has and where_start.BEGINS.encode() in raw and b'"hook_additional_context"' in raw:
             its = cast(Row, cast(Row, json.loads(raw)).get("attachment") or {})
             if its.get("type") == "hook_additional_context":
                 count.had()
@@ -74,15 +74,15 @@ def _claude(rows: Iterable[bytes], count: _Count) -> None:
             if count.has:
                 return
             continue
-        if len(raw) > LARGE or not (b'"type":"assistant"' in raw or b'"type":"user"' in raw):  # fmt: skip
+        if len(raw) > LARGE or not (b'"type":"assistant"' in raw or b'"type":"user"' in raw):
             continue
         row = cast(Row, json.loads(raw))
         said = cast(Row, row.get("message") or {})
         if row.get("isSidechain") or row.get("type") not in ("user", "assistant"):
             continue
-        parts = cast(list[Row], said["content"] if isinstance(said.get("content"), list) else [])  # fmt: skip
+        parts = cast(list[Row], said["content"] if isinstance(said.get("content"), list) else [])
         answers = [one for one in parts if one.get("type") == "tool_result"]
-        if row["type"] == "user" and not count.at and not answers and not row.get("isMeta"):  # fmt: skip
+        if row["type"] == "user" and not count.at and not answers and not row.get("isMeta"):
             count.at, count.folder = _when(row["timestamp"]), str(row.get("cwd") or "")
         for one in answers:
             count.came(one.get("content"))
@@ -113,7 +113,7 @@ def _codex(rows: Iterable[bytes], count: _Count) -> None:
                 count.had()
         elif what in _CALLS:
             count.step(str(said.get("call_id")))
-            count.calls(str(said.get("name")), said.get("input") or said.get("arguments") or said.get("action"))  # fmt: skip
+            count.calls(str(said.get("name")), said.get("input") or said.get("arguments") or said.get("action"))
         elif what.endswith("_call_output"):
             count.came(said.get("output"))
 
@@ -125,10 +125,10 @@ def _when(text: str) -> float:
 def read(file: Path, claude: bool) -> Begun | None:
     count = _Count()
     with file.open("rb") as lines:
-        (_claude if claude else _codex)((raw for raw in lines if raw.endswith(b"\n")), count)  # fmt: skip
+        (_claude if claude else _codex)((raw for raw in lines if raw.endswith(b"\n")), count)
     if not count.at:
         return None
-    return Begun(count.at, count.folder, count.has, [count.searched, count.letters] if count.ten else [])  # fmt: skip
+    return Begun(count.at, count.folder, count.has, [count.searched, count.letters] if count.ten else [])
 
 
 def _file(state: Path) -> Path:
@@ -138,7 +138,7 @@ def _file(state: Path) -> Path:
 def look(config: paths.HarnessPaths, now: float) -> None:
     files.ensure_private_dir(_file(config.state).parent, base=config.state)
     kept = cast(Row, files.read_state(_file(config.state), default={}))
-    known = {key: row for key, row in cast(dict[str, list[Any]], kept.get("of") or {}).items() if row[1] > now - KEPT_S}  # fmt: skip
+    known = {key: row for key, row in cast(dict[str, list[Any]], kept.get("of") or {}).items() if row[1] > now - KEPT_S}
     new = dict[tuple[str, str], Begun]()
     homes = history_sessions.Homes(config.home / ".codex", config.home / ".claude")
     for source in history_sessions.sources(homes).values():
@@ -147,14 +147,14 @@ def look(config: paths.HarnessPaths, now: float) -> None:
         if "/" in source.id or path.suffix == ".zst" or was[2] and len(was) > 3:
             continue
         with suppress(OSError, ValueError, LookupError, TypeError):
-            if path.stat().st_mtime < max(float(kept.get("at") or 0) - 3_600, now - KEPT_S):  # fmt: skip
+            if path.stat().st_mtime < max(float(kept.get("at") or 0) - 3_600, now - KEPT_S):
                 continue
             if (begun := read(path, program == "claude")) and begun.at > now - KEPT_S:
                 new[program, source.native] = begun
                 known[source.id] = ["", begun.at, begun.has, *begun.first]
     for (program, native), id_ in _projects(new).items():
         known[f"{program}:{native}"][0] = id_
-    files.atomic_write(_file(config.state), json.dumps({"at": now, "of": known}).encode())  # fmt: skip
+    files.atomic_write(_file(config.state), json.dumps({"at": now, "of": known}).encode())
     by = defaultdict[str, defaultdict[str, list[list[int]]]](lambda: defaultdict(list))
     for id_, at, *row in known.values():
         if id_:
@@ -166,16 +166,16 @@ def look(config: paths.HarnessPaths, now: float) -> None:
     files.update_state(days.file(config.state), write)
 
 
-def _projects(new: Mapping[tuple[str, str], Begun]) -> dict[tuple[str, str], str]:  # fmt: skip
+def _projects(new: Mapping[tuple[str, str], Begun]) -> dict[tuple[str, str], str]:
     thread = dict[tuple[str, str], str]()
     t3 = days.t3_of("9")
     if t3.projects:
         for program, driver in _DRIVERS.items():
             its = [native for one, native in new if one == program]
-            thread |= {(program, native): id_ for native, id_ in t3_runs.threads_of(driver, its).items()}  # fmt: skip
+            thread |= {(program, native): id_ for native, id_ in t3_runs.threads_of(driver, its).items()}
     of = days.Whose(t3.projects)
     folders = {one.folder: of.by(one.folder) or "" for one in new.values()}
-    found = {key: t3.threads.get(thread.get(key, "")) or folders[one.folder] for key, one in new.items()}  # fmt: skip
+    found = {key: t3.threads.get(thread.get(key, "")) or folders[one.folder] for key, one in new.items()}
     return {key: id_ for key, id_ in found.items() if id_}
 
 
@@ -184,19 +184,22 @@ def told(said: Iterable[Mapping[str, list[list[int]]]], until: str) -> Row:
     for one in said:
         for day, rows in one.items():
             by[day] += rows
-    since = min((day for day, rows in by.items() if any(row[0] == 1 for row in rows)), default="")  # fmt: skip
+    since = min((day for day, rows in by.items() if any(row[0] == 1 for row in rows)), default="")
     if not since:
         return {}
 
     def ten(first: str, end: str, had: tuple[int, ...]) -> Row:
-        rows = [row[1:] for day, some in by.items() if first <= day < end for row in some if row[0] in had and len(row) > 1]  # fmt: skip
-        return {"cases": len(rows), **({"searched": round(statistics.mean(row[0] for row in rows), 1), "letters": round(statistics.median(row[1] for row in rows))} if rows else {})}  # fmt: skip
+        rows = [row[1:] for day, some in by.items() if first <= day < end for row in some if row[0] in had and len(row) > 1]
+        return {
+            "cases": len(rows),
+            **({"searched": round(statistics.mean(row[0] for row in rows), 1), "letters": round(statistics.median(row[1] for row in rows))} if rows else {}),
+        }
 
     after = [row for day, rows in by.items() if day >= since for row in rows]
     return {
         **{"since": since, "conversations": len(after), "had_it": sum(row[0] > 0 for row in after)},
         **{"week": ten(max(since, days.later(until, -6)), days.later(until, 2), (1,)), "before": ten(days.later(since, -7), since, (0, 1))},
-    }  # fmt: skip
+    }
 
 
 def shown(one: Row) -> list[str]:
@@ -204,12 +207,12 @@ def shown(one: Row) -> list[str]:
         return []
 
     def side(its: Row) -> str:
-        return f"{its['searched']} with a search by hand, {its['letters']:,} letters read ({its['cases']} conversations)" if its["cases"] else "nothing yet"  # fmt: skip
+        return f"{its['searched']} with a search by hand, {its['letters']:,} letters read ({its['cases']} conversations)" if its["cases"] else "nothing yet"
 
     return [
         f"  Began with the picture of the program: {one['had_it']} of {one['conversations']} conversations since {one['since']}",
         f"  Of their first ten steps this week: {side(one['week'])}. In the week before the picture: {side(one['before'])}",
-    ]  # fmt: skip
+    ]
 
 
 def away() -> None:

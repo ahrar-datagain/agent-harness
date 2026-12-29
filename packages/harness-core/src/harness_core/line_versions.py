@@ -114,9 +114,7 @@ class Line:
         model = newest_of(current or eligible)
         return Answer(model, "newest" if model else "left" if names else "missing")
 
-    def refusal(
-        self, listed: Listed | None, word: str, model: str, by: str
-    ) -> str | None:
+    def refusal(self, listed: Listed | None, word: str, model: str, by: str) -> str | None:
         choice, before = self.choice, self.left.get(model)
         names = self.names(listed)
         if by != "owner":
@@ -218,9 +216,7 @@ def _read(db: sqlite3.Connection) -> Record:
 def load(wait: float = 2) -> Record:
     try:
         store().stat()
-        with closing(
-            files.open_sqlite(store(), timeout=wait, isolation_level=None)
-        ) as db:
+        with closing(files.open_sqlite(store(), timeout=wait, isolation_level=None)) as db:
             db.execute("BEGIN")
             return _read(db)
     except FileNotFoundError:
@@ -234,17 +230,8 @@ def load(wait: float = 2) -> Record:
 
 
 def _put(db: sqlite3.Connection, was: Record, then: Record) -> None:
-    rows = [
-        (*key, m, v)
-        for key, line in then.lines.items()
-        for m, v in line.versions.items()
-        if was.line(key).versions.get(m) != v
-    ]
-    said = [
-        (w.at, *key, w.model, w.word, w.by, w.thread, w.why)
-        for key, line in then.lines.items()
-        for w in line.words[len(was.line(key).words) :]
-    ]
+    rows = [(*key, m, v) for key, line in then.lines.items() for m, v in line.versions.items() if was.line(key).versions.get(m) != v]
+    said = [(w.at, *key, w.model, w.word, w.by, w.thread, w.why) for key, line in then.lines.items() for w in line.words[len(was.line(key).words) :]]
     if rows:
         db.execute(_KEEP, (json.dumps(rows),))
     if said:
@@ -262,11 +249,7 @@ def _begin(change: Callable[[Record], Record]) -> Record | None:
             _put(db, Record(), then)
             then = _read(db)
         files.ensure_private_dir(store().parent)
-        return (
-            then
-            if files.atomic_write(store(), made.read_bytes(), replace=False)
-            else None
-        )
+        return then if files.atomic_write(store(), made.read_bytes(), replace=False) else None
 
 
 def write(change: Callable[[Record], Record], *, wait: float = 2) -> Record:
@@ -277,9 +260,7 @@ def write(change: Callable[[Record], Record], *, wait: float = 2) -> Record:
     try:
         if not store().exists() and (begun := _begin(change)):
             return begun
-        with closing(
-            files.open_sqlite(store(), write=True, timeout=wait, isolation_level=None)
-        ) as db:
+        with closing(files.open_sqlite(store(), write=True, timeout=wait, isolation_level=None)) as db:
             db.execute("BEGIN IMMEDIATE")
             if (was := _read(db)).broken:
                 raise HarnessError("line_versions_unreadable")
@@ -292,9 +273,7 @@ def write(change: Callable[[Record], Record], *, wait: float = 2) -> Record:
         raise HarnessError(f"line_versions_{what}") from None
 
 
-def say(
-    snapshot: Catalog, word: str, target: str, *, by: str, reason: str
-) -> tuple[Key, str, bool, Line]:
+def say(snapshot: Catalog, word: str, target: str, *, by: str, reason: str) -> tuple[Key, str, bool, Line]:
     if by not in PEOPLE:
         raise HarnessError("line_versions_by")
     if not reason.strip() or not reason.isprintable() or len(reason) > MAX_REASON:
@@ -316,9 +295,7 @@ def say(
             model = choice.model
         elif word != "release" and two_readings(key, model, line.names(listed)):
             raise HarnessError("line_versions_two_readings")
-        already = bool(
-            choice and (choice.word, choice.model, choice.by) == (word, model, by)
-        )
+        already = bool(choice and (choice.word, choice.model, choice.by) == (word, model, by))
         if already:
             return record
         if code := line.refusal(listed, word, model, by):

@@ -81,9 +81,7 @@ class Steps:
         used: dict[str, int] = {}
         try:
             with open(f"{self.group}/work/step-{self.count}/cpu.stat") as stream:
-                used["cpu_us"] = int(
-                    dict(line.split() for line in stream)["usage_usec"]
-                )
+                used["cpu_us"] = int(dict(line.split() for line in stream)["usage_usec"])
         except OSError, ValueError, KeyError:
             pass
         try:
@@ -155,9 +153,7 @@ def watch(step: Step, steps: Steps, until: float) -> tuple[str, int | None, bool
 
 def main() -> int:
     folder = sys.argv[1]
-    kept = os.open(
-        f"{folder}/result.json", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600
-    )  # fmt: skip
+    kept = os.open(f"{folder}/result.json", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
     os.write(kept, b" " * RECORD_SIZE)
     os.fsync(kept)
     ran = 0.0
@@ -195,7 +191,7 @@ def main() -> int:
     os.umask(job["umask"])
     for step in job["before"]:
         since = time.monotonic()
-        most = since + job["limit"] + SETTLE_S if step["counts"] else began + spent + job["before_s"]  # fmt: skip
+        most = since + job["limit"] + SETTLE_S if step["counts"] else began + spent + job["before_s"]
         how, code, _ = watch(step, steps, most)
         if how == "cancelled":
             record("cancelled", reason="before_the_command")
@@ -221,10 +217,7 @@ def main() -> int:
     if not more:
         return 0 if how == "finished" else 1
     until = time.monotonic() + job["after_s"]
-    good = all(
-        steps.settled() and watch(step, steps, until) == ("finished", 0, True)
-        for step in job["after"]
-    )
+    good = all(steps.settled() and watch(step, steps, until) == ("finished", 0, True) for step in job["after"])
     record(how, code, looked=good)
     return 0
 

@@ -21,9 +21,7 @@ def _activity(raw: object) -> Row:
         if isinstance(source.get(section), dict):
             counts = machine_table.fields(source[section])
             found[section] = {
-                key: counts[key]
-                for key in ("Claude", "Codex", "Gemini", "unknown")
-                if type(counts.get(key)) is int and 0 <= counts[key] < (1 << 62)
+                key: counts[key] for key in ("Claude", "Codex", "Gemini", "unknown") if type(counts.get(key)) is int and 0 <= counts[key] < (1 << 62)
             }
     for key in ("runs", "top"):
         if not isinstance(source.get(key), list):
@@ -35,9 +33,7 @@ def _activity(raw: object) -> Row:
                 continue
             name = threads.one_line(row.get("name"), 80) or "untitled"
             age = machine_table.number(row.get("seconds"))
-            current.append(
-                {"name": name, **({"seconds": age} if age is not None else {})}
-            )
+            current.append({"name": name, **({"seconds": age} if age is not None else {})})
         found[key] = current[:3] if key == "top" else current
     return found
 
@@ -52,11 +48,7 @@ def clean(offer: Mapping[str, Any]) -> Row:
     if helpers := machine_table.fields(offer.get("helpers")):
         from harness_core import machines
 
-        result["helpers"] = {
-            name: machine_table.sample(row)
-            for name, row in helpers.items()
-            if type(name) is str and machines.NAME.fullmatch(name)
-        }
+        result["helpers"] = {name: machine_table.sample(row) for name, row in helpers.items() if type(name) is str and machines.NAME.fullmatch(name)}
     return result
 
 
@@ -79,11 +71,7 @@ def remember(config: HarnessPaths, views: Mapping[str, Row]) -> None:
 
     with suppress(HarnessError, OSError):
         helpers = machines.only_helpers(config)
-        measured = {
-            name: row
-            for name, view in views.items()
-            if name in helpers and (row := machine_table.sample(view.get("host")))
-        }
+        measured = {name: row for name, view in views.items() if name in helpers and (row := machine_table.sample(view.get("host")))}
         if measured:
             folder = config.ensure_state_dir(config.state / "room")
             now = time.time()
@@ -141,9 +129,7 @@ def _helpers(config: HarnessPaths) -> Row:
         known = machines.only_helpers(config)
         if not known:
             return {}
-        last = machine_table.fields(
-            files.read_state(config.state / "room" / "helpers.json")
-        )
+        last = machine_table.fields(files.read_state(config.state / "room" / "helpers.json"))
         result: Row = {}
         now = time.time()
         for name, dest in known.items():
@@ -207,9 +193,7 @@ def local(config: HarnessPaths) -> Row:
     return clean(result)
 
 
-def snapshots(
-    config: HarnessPaths, now: float, *, private: bool = False
-) -> dict[str, Row] | None:
+def snapshots(config: HarnessPaths, now: float, *, private: bool = False) -> dict[str, Row] | None:
     from harness_core import migration_view, neighbours_list
 
     try:
@@ -223,11 +207,7 @@ def snapshots(
         return None
     here = machine_table.fields(kept.get("here")).get("id")
     refused = machine_table.fields(kept.get("refused"))
-    legacy = {
-        machine: Counter[str]()
-        for machine, offer in world.offers.items()
-        if "agents" in (info := offer.get("activity", {})) and "requested" not in info
-    }
+    legacy = {machine: Counter[str]() for machine, offer in world.offers.items() if "agents" in (info := offer.get("activity", {})) and "requested" not in info}
     if legacy:
         for (machine, _), thread in world.people.items():
             if machine in legacy:
@@ -266,9 +246,7 @@ def snapshots(
 
                 activity["providers"] = machine_activity.providers(offer, now)
             view["activity"] = activity
-        elif machine in world.unread or neighbours_list.THREADS in machine_table.fields(
-            refused.get(machine)
-        ):
+        elif machine in world.unread or neighbours_list.THREADS in machine_table.fields(refused.get(machine)):
             view["report_unreadable"] = True
         result[label] = view
     direct = {v["host"].get("id") for v in result.values()} - {None}
@@ -277,9 +255,7 @@ def snapshots(
             if row.get("id") in direct:
                 continue
             if label not in result or (
-                "t3" not in result[label]
-                and machine_table.reading_time(row.get("at"), now)
-                > machine_table.reading_time(result[label]["host"].get("at"), now)
+                "t3" not in result[label] and machine_table.reading_time(row.get("at"), now) > machine_table.reading_time(result[label]["host"].get("at"), now)
             ):
                 result[label] = {"host": row}
     return result
@@ -299,8 +275,7 @@ def details(
     if shared is None:
         if warnings is not None:
             warnings.append(
-                "Could not read the shared machine list. Only direct answers are shown. "
-                "Helpers, agent counts and provider availability may be missing."
+                "Could not read the shared machine list. Only direct answers are shown. Helpers, agent counts and provider availability may be missing."
             )
         shared = {}
     known: dict[str, dict[str, Row]] = {}
@@ -318,9 +293,7 @@ def details(
         if direct_id and direct_id != identity:
             known.setdefault(direct_id, {})[label] = {}
             if warnings is not None and not view.get("report_unreadable"):
-                warnings.append(
-                    f"{label} answered directly, but its shared counts are unavailable."
-                )
+                warnings.append(f"{label} answered directly, but its shared counts are unavailable.")
         if not identity:
             continue
         same = direct_id == identity
@@ -342,22 +315,12 @@ def details(
     for row in table:
         if row["state"] == "away":
             continue
-        sources = [
-            all_views[name]
-            for name in row["aliases"]
-            if machine_table.current_at(all_views[name].get("host", {}), now)
-        ]
+        sources = [all_views[name] for name in row["aliases"] if machine_table.current_at(all_views[name].get("host", {}), now)]
         identity = sources[0]["host"].get("id")
         detail = machine_table.activity(known.get(identity, {}))
         if any("runs" in source for source in sources):
-            active = {
-                item["run"]: item
-                for source in sources
-                for item in source.get("runs", [])
-            }
-            detail.setdefault("runs", []).extend(
-                machine_activity.observed(config, list(active.values()))
-            )
+            active = {item["run"]: item for source in sources for item in source.get("runs", [])}
+            detail.setdefault("runs", []).extend(machine_activity.observed(config, list(active.values())))
         if detail:
             row["activity"] = detail
     return table

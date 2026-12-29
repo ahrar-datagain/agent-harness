@@ -18,12 +18,8 @@ from .scan import Scanner, Sink
 from .text import SEGMENT_BYTES, Reader, decode
 
 _OBJECT_ID: Final = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-_PERSON: Final = re.compile(
-    rb"(?P<name>.*) <(?P<email>[^<>]*)> (?P<when>-?\d+ [+-]\d{4})"
-)
-_SKIP_HEADERS: Final = frozenset(
-    (b"tree", b"parent", b"object", b"type", b"gpgsig", b"gpgsig-sha256", b"encoding")
-)
+_PERSON: Final = re.compile(rb"(?P<name>.*) <(?P<email>[^<>]*)> (?P<when>-?\d+ [+-]\d{4})")
+_SKIP_HEADERS: Final = frozenset((b"tree", b"parent", b"object", b"type", b"gpgsig", b"gpgsig-sha256", b"encoding"))
 _WAIT_S: Final = 30.0
 
 type Identity = tuple[str, str]
@@ -57,9 +53,7 @@ class _CatFile:
                 stderr=subprocess.DEVNULL,
             )
         except OSError:
-            raise LeakError(
-                "leak_git_failed", rule="G.2", detail={"reason": "spawn"}
-            ) from None
+            raise LeakError("leak_git_failed", rule="G.2", detail={"reason": "spawn"}) from None
         assert self._proc.stdin is not None and self._proc.stdout is not None
         self._in = self._proc.stdin
         self._out = self._proc.stdout
@@ -70,16 +64,12 @@ class _CatFile:
             self._in.flush()
             header = self._out.readline()
         except OSError:
-            raise LeakError(
-                "leak_git_failed", rule="G.2", detail={"reason": "pipe"}
-            ) from None
+            raise LeakError("leak_git_failed", rule="G.2", detail={"reason": "pipe"}) from None
         if header.endswith(b" missing\n"):
             return None
         parts = header.split()
         if len(parts) != 3 or not parts[2].isdigit():
-            raise LeakError(
-                "leak_git_failed", rule="G.2", detail={"reason": "protocol"}
-            )
+            raise LeakError("leak_git_failed", rule="G.2", detail={"reason": "protocol"})
         return parts[1].decode("ascii", "replace"), int(parts[2])
 
     def body(self, size: int) -> tuple[Reader, Reader]:
@@ -99,9 +89,7 @@ class _CatFile:
             while read(SEGMENT_BYTES):
                 pass
             if self._out.read(1) != b"\n":
-                raise LeakError(
-                    "leak_git_failed", rule="G.2", detail={"reason": "protocol"}
-                )
+                raise LeakError("leak_git_failed", rule="G.2", detail={"reason": "protocol"})
             return b""
 
         return read, finish
@@ -147,15 +135,10 @@ def _same_name(a: str, b: str) -> bool:
 
 
 def _same_email(a: str, b: str) -> bool:
-    return (
-        unicodedata.normalize("NFC", a).casefold()
-        == unicodedata.normalize("NFC", b).casefold()
-    )
+    return unicodedata.normalize("NFC", a).casefold() == unicodedata.normalize("NFC", b).casefold()
 
 
-def _person(
-    sc: Scanner, sink: Sink, role: str, raw: bytes, identity: Identity | None
-) -> None:
+def _person(sc: Scanner, sink: Sink, role: str, raw: bytes, identity: Identity | None) -> None:
     m = _PERSON.fullmatch(raw)
     if m is None:
         sc.field(sink, f"{role}", decode(raw), substring=True)
@@ -187,9 +170,7 @@ def scan_identity(
     return sc.result()
 
 
-def _metadata(
-    sc: Scanner, sink: Sink, raw: bytes, identity: Identity | None, *, tag: bool
-) -> None:
+def _metadata(sc: Scanner, sink: Sink, raw: bytes, identity: Identity | None, *, tag: bool) -> None:
     head, _, message = raw.partition(b"\n\n")
     headers: list[tuple[bytes, bytes]] = []
     for line in head.split(b"\n"):
@@ -253,22 +234,14 @@ def scan_git(
         try:
             keys = [cache_key(ref) for ref in blobs] if product else shas
             missing = cache.unseen(keys, namespace)
-            todo = (
-                list(dict.fromkeys(k.partition(":")[0] for k in missing))
-                if product
-                else missing
-            )
+            todo = list(dict.fromkeys(k.partition(":")[0] for k in missing)) if product else missing
         except LeakError as exc:
             if evidence is None or exc.code != "leak_cache_unavailable":
                 raise
             cache = None
     clean: list[str] = []
     if todo or commits or tags:
-        with (
-            nullcontext(batch)
-            if batch is not None
-            else _CatFile(repo, originals=evidence is not None) as cat
-        ):
+        with nullcontext(batch) if batch is not None else _CatFile(repo, originals=evidence is not None) as cat:
             for sha in todo:
                 refs_here = by_sha[sha]
                 full = rs.mode == "local" or any(r.changed for r in refs_here)
@@ -304,9 +277,7 @@ def scan_git(
                     if cache is not None and full and not content.items and not refused:
                         if kind == "text" or (product and content.media):
                             clean.append(cache_key(ref))
-            for oid, is_tag in [(c, False) for c in commits] + [
-                (t, True) for t in tags
-            ]:
+            for oid, is_tag in [(c, False) for c in commits] + [(t, True) for t in tags]:
                 sink = Sink()
                 found = cat.request(oid)
                 if found is None:

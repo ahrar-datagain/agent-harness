@@ -31,32 +31,19 @@ class _Range(NamedTuple):
     high: str
 
 
-def commits_of(
-    repo: Path, names: Sequence[str], warned: list[str] | None = None
-) -> list[str]:
+def commits_of(repo: Path, names: Sequence[str], warned: list[str] | None = None) -> list[str]:
     asked = "".join(f"{name}^{{commit}}\n" for name in names)
     how = ("cat-file", "--batch-check=%(objecttype) %(objectname)")
     raw = parity.read(repo, *how, data=os.fsencode(asked), warned=warned)
     said = os.fsdecode(raw).split("\n")
-    return [
-        one[7:] if one[:7] == "commit " and OID.fullmatch(one[7:]) else ""
-        for one in said[: len(names)]
-    ]
+    return [one[7:] if one[:7] == "commit " and OID.fullmatch(one[7:]) else "" for one in said[: len(names)]]
 
 
 def _asked(repo: Path, words: Sequence[str], warned: list[str]) -> list[_Range]:
     cut = [word.rpartition("..") for word in words]
-    ends = [
-        end
-        for low, dots, high in cut
-        for end in ((low or "HEAD", high or "HEAD") if dots else (high, high))
-    ]
+    ends = [end for low, dots, high in cut for end in ((low or "HEAD", high or "HEAD") if dots else (high, high))]
     ids = commits_of(repo, ends, warned)
-    return [
-        _Range(word, ids[2 * n] if cut[n][1] else "", ids[2 * n + 1])
-        for n, word in enumerate(words)
-        if all(ids[2 * n : 2 * n + 2])
-    ]
+    return [_Range(word, ids[2 * n] if cut[n][1] else "", ids[2 * n + 1]) for n, word in enumerate(words) if all(ids[2 * n : 2 * n + 2])]
 
 
 def _shown(repo: Path, commits: Sequence[str]) -> dict[str, Row]:
@@ -86,17 +73,10 @@ class _Git:
         self.repo, self.cut, self.meant = repo, parity.history_cut(repo), meant
         self.broken: dict[str, parity.Way] = {}
         refs, upstreams = parity.ref_inventory(repo, broken=self.broken, decides=True)
-        self.branches = {
-            ref: tip
-            for ref, tip in refs.items()
-            if ref.startswith((_HEADS, parity.REMOTE)) and self.may(ref)
-        }
+        self.branches = {ref: tip for ref, tip in refs.items() if ref.startswith((_HEADS, parity.REMOTE)) and self.may(ref)}
         self.folders = parity.worktrees(repo)
         self.root = self.folders[0].get("branch", "")
-        self.line = (
-            parity.resolve_line(refs, upstreams, self.root, setting, self.broken)[0]
-            or ""
-        )
+        self.line = parity.resolve_line(refs, upstreams, self.root, setting, self.broken)[0] or ""
         self.broken |= damaged_names.headless(self.folders)
         tips = own_changes.here(repo, {*self.branches.values(), *others})
         self.bit = {tip: 1 << n for n, tip in enumerate(tips)}
@@ -121,9 +101,7 @@ class _Git:
         return bool(self.bit.get(tip, 0) & bits)
 
     def on(self, bits: int) -> list[str]:
-        return [
-            self.name(ref) for ref in self.order if self.holds(self.branches[ref], bits)
-        ]
+        return [self.name(ref) for ref in self.order if self.holds(self.branches[ref], bits)]
 
     def name(self, ref: str) -> str:
         short = ref.removeprefix(_HEADS).removeprefix(parity.REMOTE)
@@ -131,16 +109,12 @@ class _Git:
         return ref if taken else short
 
 
-def _left_out(
-    repo: Path, broken: Mapping[str, parity.Way], meant: Collection[str] | None
-) -> dict[str, None]:
+def _left_out(repo: Path, broken: Mapping[str, parity.Way], meant: Collection[str] | None) -> dict[str, None]:
     ways = broken.values() if meant is None else ()
     return {f"a name in {repo.name} ({way})": None for way in ways}
 
 
-def _names(
-    git: _Git, commits: Sequence[str], unread: dict[str, None]
-) -> dict[str, str]:
+def _names(git: _Git, commits: Sequence[str], unread: dict[str, None]) -> dict[str, str]:
     if not commits:
         return {}
     form, warned = "--format=%(objectname) %(refname)", list[str]()
@@ -149,11 +123,7 @@ def _names(
     listed = damaged_names.standing({ref: tip for tip, _, ref in rows}, warned)
     broken = damaged_names.ways(git.repo, warned, listed)
     unread |= _left_out(git.repo, broken, git.meant)
-    rows = [
-        (1 + ref.startswith("refs/t3/"), ref, tip)
-        for ref, tip in listed.items()
-        if not ref.startswith((_HEADS, parity.REMOTE)) and git.may(ref)
-    ]
+    rows = [(1 + ref.startswith("refs/t3/"), ref, tip) for ref, tip in listed.items() if not ref.startswith((_HEADS, parity.REMOTE)) and git.may(ref)]
     rows += [
         (0, f"HEAD in {one['worktree']}", one["HEAD"])
         for one in (git.folders if git.meant is None else ())
@@ -212,9 +182,7 @@ def published(repo: Path) -> str:
     broken: dict[str, parity.Way] = {}
     refs, upstreams = parity.ref_inventory(repo, broken=broken)
     root = parity.worktrees(repo)[0].get("branch", "")
-    setting = parity.line_override(
-        parity.policy(radar.canonical_workspace(repo)), repo.name
-    )
+    setting = parity.line_override(parity.policy(radar.canonical_workspace(repo)), repo.name)
     line = parity.resolve_line(refs, upstreams, root, setting, broken)[0]
     return (line or "").removeprefix(_HEADS).removeprefix(parity.REMOTE)
 
@@ -225,9 +193,7 @@ def _blocks(git: _Git, asked: Sequence[_Range], unread: dict[str, None]) -> Row:
 
     def wanted(commit: str) -> bool:
         bits = git.has[commit]
-        between = any(
-            git.holds(one.high, bits) and not git.holds(one.low, bits) for one in ranges
-        )
+        between = any(git.holds(one.high, bits) and not git.holds(one.low, bits) for one in ranges)
         return between or commit in single
 
     commits = [commit for commit in reversed(git.parents) if wanted(commit)]
@@ -267,11 +233,7 @@ def listing(
     words: Sequence[str],
     only: Mapping[str, Collection[str]] | None = None,
 ) -> Row:
-    words = [
-        one
-        for word in words
-        for one in [one for one in word.splitlines() if one.strip()] or [word]
-    ]
+    words = [one for word in words for one in [one for one in word.splitlines() if one.strip()] or [word]]
     root = radar.canonical_workspace(ws)
     repos = {receipts.canonical_repo_key(r, root): r for r in parity.members(root)}
     repos = {n: repo for n, repo in repos.items() if only is None or n in only}
@@ -296,11 +258,7 @@ def listing(
             if git.cut:
                 unread[f"the older history of {name} (a shallow clone)"] = None
             unread |= _left_out(repo, git.broken, meant)
-            unread |= {
-                f"the commit of {git.name(ref)!r} in {name}": None
-                for ref, tip in git.branches.items()
-                if tip not in git.bit
-            }
+            unread |= {f"the commit of {git.name(ref)!r} in {name}": None for ref, tip in git.branches.items() if tip not in git.bit}
             found.append({"repo": name, **_blocks(git, asked, unread)})
         except (HarnessError, OSError, ValueError) as exc:
             known |= {*words}
@@ -338,9 +296,7 @@ def clock(at: int) -> str:
 
 def _sent(one: Row) -> str:
     what = {shared.HEADS: "branch", shared.OPEN: "open work of the folder"}
-    said = (
-        f"From {screen.name(one['machine'])}: {what[one['kind']]} {_name(one['rest'])}"
-    )
+    said = f"From {screen.name(one['machine'])}: {what[one['kind']]} {_name(one['rest'])}"
     if one["over"]:
         said += f", as it was until {clock(int(one['since']))}"
     if one["on_top"]:
@@ -356,10 +312,7 @@ def block_lines(block: Row, *, alone: bool, more_below: bool = False) -> list[st
     some, made, on = block["commits"], block["made_on"], block["on"]
     name = block["under"]
     it = "them" if len(some) > 1 else "it"
-    out = [
-        f"{one['short']}  {clock(one['at'])}  {screen.line(one['author'])}  {screen.line(one['subject'])}"
-        for one in some[:_COMMITS]
-    ]
+    out = [f"{one['short']}  {clock(one['at'])}  {screen.line(one['author'])}  {screen.line(one['subject'])}" for one in some[:_COMMITS]]
     if more := some[_COMMITS:]:
         out.append(f"and {len(more)} more, up to {more[-1]['short']}")
     where = [f"Made on {_name(made)}."] * bool(made) + [f"On {_named(on)}."] * bool(on)
@@ -374,9 +327,7 @@ def block_lines(block: Row, *, alone: bool, more_below: bool = False) -> list[st
     if not sent and not more_below:
         where = "the branches and " if on else "that name and " if name else ""
         more = ", and run this on the other machines" if alone else ""
-        out.append(
-            f"    This list knows no more of {it}. Look at {where}the author{more}."
-        )
+        out.append(f"    This list knows no more of {it}. Look at {where}the author{more}.")
     return out
 
 
@@ -384,12 +335,7 @@ def lines_of(found: Row) -> list[str]:
     out, left = list[str](), 0
     there: Row | None = found.get("there")
     alone = not there or not there["name"] or bool(there["why"])
-    told = {
-        row["commit"]
-        for repo in (there["repos"] if there else ())
-        for block in repo["blocks"]
-        for row in block["commits"]
-    }
+    told = {row["commit"] for repo in (there["repos"] if there else ()) for block in repo["blocks"] for row in block["commits"]}
     for repo in found["repos"]:
         if len(found["repos"]) > 1:
             out.append(f"{screen.name(repo['repo'])}:")
@@ -402,13 +348,9 @@ def lines_of(found: Row) -> list[str]:
     if left:
         out.append(f"Commits left out here: {left}. `--json` has them all.")
     if found["unread"]:
-        out.append(
-            f"Nobody can look into this, so something can be missing above: {screen.few(found['unread'])}."
-        )
+        out.append(f"Nobody can look into this, so something can be missing above: {screen.few(found['unread'])}.")
     out += found["shut"]
     if found["unknown"]:
         names = _named(found["unknown"])
-        out.append(
-            f"Git knows no commit {names} here, or more than one that begins so."
-        )
+        out.append(f"Git knows no commit {names} here, or more than one that begins so.")
     return out

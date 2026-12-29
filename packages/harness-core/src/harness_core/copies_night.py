@@ -9,9 +9,7 @@ from harness_core.user_timer import Timer, environment, quoted
 
 __all__ = ["apply", "failed", "last", "timer", "units"]
 
-_NIGHTLY: Final = Timer(
-    "copies", "# Written by the harness. A change here is overwritten."
-)
+_NIGHTLY: Final = Timer("copies", "# Written by the harness. A change here is overwritten.")
 _AFTER: Final = timedelta(minutes=5)
 
 

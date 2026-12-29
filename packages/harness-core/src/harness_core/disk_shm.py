@@ -49,32 +49,20 @@ def _births(folders: Mapping[str, Row], until: float) -> dict[str, float]:
         for line in done.stdout.splitlines():
             device, inode, born = line.split()
             dates[int(device), int(inode)] = float(born)
-    return {
-        name: dates.get((row["device"], row["inode"]), 0)
-        for name, row in folders.items()
-    }
+    return {name: dates.get((row["device"], row["inode"]), 0) for name, row in folders.items()}
 
 
-def _said(
-    born: Mapping[str, float], until: float, trouble: list[str]
-) -> list[tuple[str, str]]:
+def _said(born: Mapping[str, float], until: float, trouble: list[str]) -> list[tuple[str, str]]:
     from harness_core import history_days, history_state, history_text
     from harness_core.history_known import Known, Redactor
 
     try:
         config = history_state.settings()
     except HarnessError as exc:
-        if (
-            exc.code == "history_zone_unset"
-            and not paths.resolve().history_toml.exists()
-        ):
+        if exc.code == "history_zone_unset" and not paths.resolve().history_toml.exists():
             return []
         raise
-    days = {
-        datetime.fromtimestamp(at + offset, config.zone).date()
-        for at in born.values()
-        for offset in (0, disk.DAY)
-    }
+    days = {datetime.fromtimestamp(at + offset, config.zone).date() for at in born.values() for offset in (0, disk.DAY)}
 
     def read(state: history_state.State, known: Known) -> list[tuple[str, str]]:
         redact = Redactor(known)
@@ -102,10 +90,7 @@ def _said(
                 for entry in doc.entries:
                     if entry.who == "Agent" and _MINE.search(entry.text):
                         for path in _MINE.findall(redact(entry.text)):
-                            if (
-                                path in born
-                                and 0 <= entry.at.timestamp() - born[path] < disk.DAY
-                            ):
+                            if path in born and 0 <= entry.at.timestamp() - born[path] < disk.DAY:
                                 found.append((path, thread))
         return found
 
@@ -169,9 +154,7 @@ def _targets(words: list[str], assigned: dict[str, str]) -> Iterator[str]:
                 if key not in assigned:
                     continue
                 word = assigned[key] + word[match.end() :]
-            if word.startswith("/dev/shm/") and not re.search(
-                r"[$*?{}]", word.split("/")[3]
-            ):
+            if word.startswith("/dev/shm/") and not re.search(r"[$*?{}]", word.split("/")[3]):
                 yield word
 
 
@@ -184,14 +167,8 @@ def _edits(born: Mapping[str, float], until: float) -> list[tuple[str, str]]:
         if step.get("toolNonExecutionKind") or step.get("exitCode") not in (0, None):
             continue
         if step.get("type") == "file_change":
-            changed = history_text.items_of(step.get("changes")) or [
-                {"path": step.get("fileName"), "operation": step.get("operation")}
-            ]
-            names = [
-                one.get("path")
-                for one in changed
-                if one.get("operation") not in ("delete", "remove")
-            ]
+            changed = history_text.items_of(step.get("changes")) or [{"path": step.get("fileName"), "operation": step.get("operation")}]
+            names = [one.get("path") for one in changed if one.get("operation") not in ("delete", "remove")]
         elif step.get("type") == "command_execution":
             command = step.get("input")
             if not isinstance(command, str) or re.search(r"\bssh\b", command):
@@ -200,19 +177,13 @@ def _edits(born: Mapping[str, float], until: float) -> list[tuple[str, str]]:
         else:
             continue
         for name in names:
-            if (
-                not isinstance(name, str)
-                or not name.startswith("/dev/shm/")
-                or ".." in name.split("/")
-            ):
+            if not isinstance(name, str) or not name.startswith("/dev/shm/") or ".." in name.split("/"):
                 continue
             path = "/".join(name.split("/")[:4])
             if path not in born:
                 continue
             end = datetime.fromisoformat(ended).timestamp()
-            start = datetime.fromisoformat(
-                str(step.get("startedAt") or ended)
-            ).timestamp()
+            start = datetime.fromisoformat(str(step.get("startedAt") or ended)).timestamp()
             if start - 1 <= born[path] <= end + 1 and end - born[path] <= 180:
                 found.append((path, thread))
     return found
@@ -294,9 +265,7 @@ def look(
                         counting=counted,
                         ends=lambda: time.monotonic() >= until,
                     )
-                    row.update(
-                        size=contents.size, newest=contents.last, why=contents.why
-                    )
+                    row.update(size=contents.size, newest=contents.last, why=contents.why)
                     sockets[name] = contents.sockets
                 except TimeoutError:
                     raise
@@ -304,9 +273,7 @@ def look(
                     trouble.append("A folder changed or could not be read")
         eligible = {p: r for p, r in folders.items() if not r["why"] and r["path"] == p}
         _makers(eligible, min(until, time.monotonic() + 30), trouble)
-        idle = {
-            p: r for p, r in eligible.items() if result["at"] - r["newest"] >= disk.DAY
-        }
+        idle = {p: r for p, r in eligible.items() if result["at"] - r["newest"] >= disk.DAY}
         if time.monotonic() >= until:
             raise TimeoutError
         if idle and not space.f_flag & os.ST_NOATIME:
@@ -387,19 +354,12 @@ def notice(state: Path, me: str, now: float, begins: bool, room: int) -> str:
                 "Check whether you still need this space. Nothing was removed."
             )
             if len(rows) > 5:
-                command = (
-                    screen.command("harness disk --owner {}", me) or "harness disk"
-                )
+                command = screen.command("harness disk --owner {}", me) or "harness disk"
                 line += f" See all folders with `{command}`."
             if len(line) > room:
                 return old
             text = line
-            old.setdefault("told", {}).update(
-                {
-                    row["path"]: [row["inode"], row["born"], row["newest"]]
-                    for row in rows
-                }
-            )
+            old.setdefault("told", {}).update({row["path"]: [row["inode"], row["born"], row["newest"]] for row in rows})
         due.pop(me, None)
         return old
 

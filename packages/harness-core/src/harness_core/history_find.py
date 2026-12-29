@@ -22,8 +22,7 @@ from harness_core.history_text import NAMELESS, Doc, Entry, changed, clock_of, l
 __all__ = ["CONTENT_NOTE", "Hit", "Page", "find", "status"]
 
 CONTENT_NOTE: Final = (
-    "This text may hold client data, and passwords somebody typed in a sentence. "
-    "Use it here. Do not copy it into tickets, commits, pages or messages."
+    "This text may hold client data, and passwords somebody typed in a sentence. Use it here. Do not copy it into tickets, commits, pages or messages."
 )
 
 
@@ -67,8 +66,8 @@ _BLANK: Final = r"[\s\x1c-\x1f]+"
 _FEW: Final = 200
 
 
-def candidates(root: Path, files: Sequence[Path], terms: Sequence[str]) -> Iterator[Path]:  # fmt: skip
-    parts = [max(map(str.strip, _PLAIN.findall(term)), key=len, default="") for term in terms]  # fmt: skip
+def candidates(root: Path, files: Sequence[Path], terms: Sequence[str]) -> Iterator[Path]:
+    parts = [max(map(str.strip, _PLAIN.findall(term)), key=len, default="") for term in terms]
     rg = shutil.which("rg")
     left: set[str] | None = None
     for part in sorted(filter(None, {*parts}), key=len, reverse=True) if rg else ():
@@ -140,11 +139,7 @@ def _typed(look_for: _Search) -> Page:
         where = f"{row.project} / {row.title}"
         flat = _flat(row.text)
         same = row.at[:19], flat, row.before
-        if (
-            same in seen
-            or look_for.project not in _flat(where)
-            or any(term not in flat for term in look_for.terms)
-        ):
+        if same in seen or look_for.project not in _flat(where) or any(term not in flat for term in look_for.terms):
             continue
         seen.add(same)
         text, before = redact(row.text), redact(row.before)
@@ -168,12 +163,7 @@ class _Search(NamedTuple):
     def page(self, state: State, known: Known) -> Page:
         config, redact, since = self.config, Redactor(known), self.since
         text = Days(config.root, config.zone)
-        files = [
-            path
-            for key, days in text.walk().items()
-            for day, path in days.items()
-            if key not in state.forgotten and (since is None or day >= since)
-        ]
+        files = [path for key, days in text.walk().items() for day, path in days.items() if key not in state.forgotten and (since is None or day >= since)]
         by_day: defaultdict[date, list[Path]] = defaultdict(list)
         for path in candidates(config.root, sorted(files), self.terms):
             by_day[day_of(path)].append(path)
@@ -193,29 +183,14 @@ class _Search(NamedTuple):
                             of_day.append((0.0, path, None, None))
                     continue
                 name = label(doc)
-                if self.project not in _flat(
-                    f"{doc.about.get('project', '')} / {name}"
-                ):
+                if self.project not in _flat(f"{doc.about.get('project', '')} / {name}"):
                     continue
-                if (
-                    not self.owner
-                    and path.stem[11:] not in titles
-                    and name == doc.title != NAMELESS
-                    and self._in(name)
-                ):
+                if not self.owner and path.stem[11:] not in titles and name == doc.title != NAMELESS and self._in(name):
                     of_day.append((doc.entries[0].at.timestamp(), path, doc, None))
-                of_day += [
-                    (e.at.timestamp(), path, doc, e)
-                    for e in doc.entries
-                    if (e.who == "Owner" or not self.owner) and self._in(e.text)
-                ]
+                of_day += [(e.at.timestamp(), path, doc, e) for e in doc.entries if (e.who == "Owner" or not self.owner) and self._in(e.text)]
             for _, path, doc, e in sorted(of_day, key=lambda one: one[0], reverse=True):
                 hit = _hit(path, doc, e, redact, state)
-                if (
-                    doc is None
-                    or self._in(hit.text)
-                    and self.project in _flat(hit.where)
-                ):
+                if doc is None or self._in(hit.text) and self.project in _flat(hit.where):
                     hits.append(hit)
                     if e is None:
                         titles.add(path.stem[11:])
@@ -232,9 +207,7 @@ class _Search(NamedTuple):
         return all(term in flat for term in self.terms)
 
 
-def _hit(
-    path: Path, doc: Doc | None, e: Entry | None, redact: Redactor, state: State
-) -> Hit:
+def _hit(path: Path, doc: Doc | None, e: Entry | None, redact: Redactor, state: State) -> Hit:
     day = str(day_of(path))
     if doc is None:
         return Hit(day, "", "Damaged", "", 1, path, "", "")

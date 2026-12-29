@@ -42,19 +42,13 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
 
         data = tomllib.loads(raw.decode())
         projects = data.get("repos")
-        if isinstance(projects, dict) and (
-            "provider" in projects or "until" in projects
-        ):
-            return Preference(
-                warning="Ignoring invalid starts.toml. Put provider and until above [repos]."
-            )
+        if isinstance(projects, dict) and ("provider" in projects or "until" in projects):
+            return Preference(warning="Ignoring invalid starts.toml. Put provider and until above [repos].")
         provider, until = data.pop("provider"), data.pop("until")
         single = "repo" in data and "repos" not in data
         if single:
             root = data.pop("repo")
-            data["repos"] = {
-                root if isinstance(root, str) else "": data.pop("project", "")
-            }
+            data["repos"] = {root if isinstance(root, str) else "": data.pop("project", "")}
         projects = data.pop("repos")
         if (
             data
@@ -67,29 +61,14 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
             raise ValueError
         names: list[str] = []
         for number, (repo, label) in enumerate(cast(Row, projects).items(), 1):
-            if (
-                not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", repo)
-                or not isinstance(label, str)
-                or not label.isprintable()
-                or label != label.strip()
-            ):
-                entry = (
-                    "repo and the optional project name"
-                    if single
-                    else f"entry {number} in [repos]"
-                )
-                return Preference(
-                    warning=f"Ignoring invalid starts.toml. Check {entry}. Use a full Git root ID and a plain display name."
-                )
+            if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", repo) or not isinstance(label, str) or not label.isprintable() or label != label.strip():
+                entry = "repo and the optional project name" if single else f"entry {number} in [repos]"
+                return Preference(warning=f"Ignoring invalid starts.toml. Check {entry}. Use a full Git root ID and a plain display name.")
             names.append(label or repo)
         if now >= until.timestamp():
             return Preference()
-        project = (
-            ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
-        )
-        return Preference(
-            frozenset(cast(Row, projects)), provider, until=until, project=project
-        )
+        project = ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
+        return Preference(frozenset(cast(Row, projects)), provider, until=until, project=project)
     except (
         HarnessError,
         OSError,
@@ -131,10 +110,8 @@ def for_call(wish: Preference, call: Row, inherited: str = "") -> Preference:
     ):
         if (
             not match["choice"]
-            or match["choice"].lower().removesuffix(" code")
-            != goes_on.NAMES[wish.provider].lower()
-            or requested(call, "target" in call, inherited).get("providerInstanceId")
-            == wish.provider
+            or match["choice"].lower().removesuffix(" code") != goes_on.NAMES[wish.provider].lower()
+            or requested(call, "target" in call, inherited).get("providerInstanceId") == wish.provider
         ):
             return Preference()
         wish = wish._replace(required=True)
@@ -151,9 +128,7 @@ def model(target: Row) -> Row:
 
 def requested(call: Row, helper: bool, inherited: str = "") -> Row:
     raw: Row = call.get("target" if helper else "modelSelection") or {}
-    instance = raw.get("providerInstanceId" if helper else "instanceId") or raw.get(
-        "driverKind"
-    )
+    instance = raw.get("providerInstanceId" if helper else "instanceId") or raw.get("driverKind")
     if not instance and not raw.get("model") and not raw.get("options"):
         return {}
     options: object = raw.get("options") or {}

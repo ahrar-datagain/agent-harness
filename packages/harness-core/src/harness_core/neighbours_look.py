@@ -131,9 +131,7 @@ def _folders(seen: threads.Look) -> dict[str, _Folder]:
     return found
 
 
-def _shared(
-    who: Mapping[str, _Folder], folders: Mapping[str, Row]
-) -> dict[str, _Folder]:
+def _shared(who: Mapping[str, _Folder], folders: Mapping[str, Row]) -> dict[str, _Folder]:
     found: dict[str, _Folder] = {}
     for at, folder in who.items():
         for link in folders[at].get("links", ()):
@@ -144,9 +142,7 @@ def _shared(
     return found
 
 
-def _claimed(
-    config: paths.HarnessPaths, folder: _Folder, here: str
-) -> dict[str, list[Address]]:
+def _claimed(config: paths.HarnessPaths, folder: _Folder, here: str) -> dict[str, list[Address]]:
     from harness_core import radar
 
     people = set(folder.people)
@@ -168,9 +164,7 @@ def _quiet(config: paths.HarnessPaths, ws: Path) -> bool:
     return False
 
 
-def _rules(
-    inside: Iterable[Sequence[str]], known: dict[str, Row], was: Mapping[str, Row]
-) -> dict[str, Row]:
+def _rules(inside: Iterable[Sequence[str]], known: dict[str, Row], was: Mapping[str, Row]) -> dict[str, Row]:
     from harness_core import migration_map, workspace_policy
 
     found: dict[str, Row] = {}
@@ -216,19 +210,11 @@ def _lists(path: str, ignore: tuple[str, ...]) -> frozenset[str]:
 @dataclass
 class Memory:
     git: Asked = Asked()
-    logs: dict[Path, tuple[object, own_changes.Log]] = field(
-        default_factory=dict[Path, tuple[object, own_changes.Log]]
-    )
-    old: dict[str, dict[str, own_changes.Commit | None]] = field(
-        default_factory=dict[str, dict[str, own_changes.Commit | None]]
-    )
-    copies: dict[str, tuple[list[str], set[str]]] = field(
-        default_factory=dict[str, tuple[list[str], set[str]]]
-    )
+    logs: dict[Path, tuple[object, own_changes.Log]] = field(default_factory=dict[Path, tuple[object, own_changes.Log]])
+    old: dict[str, dict[str, own_changes.Commit | None]] = field(default_factory=dict[str, dict[str, own_changes.Commit | None]])
+    copies: dict[str, tuple[list[str], set[str]]] = field(default_factory=dict[str, tuple[list[str], set[str]]])
     diffs: own_changes.Diffs = field(default_factory=dict[Path, Any])
-    open: dict[str, tuple[list[str], set[str], dict[str, own_changes.Commit]]] = field(
-        default_factory=dict[str, tuple[list[str], set[str], Any]]
-    )
+    open: dict[str, tuple[list[str], set[str], dict[str, own_changes.Commit]]] = field(default_factory=dict[str, tuple[list[str], set[str], Any]])
     clock: float = field(default_factory=lambda: time.time() - time.monotonic())
 
     def forgets(self) -> None:
@@ -238,9 +224,7 @@ class Memory:
             self.logs.clear()
             self.diffs.clear()
 
-    def commits(
-        self, main: Path, heads: Iterable[str], tips: list[str]
-    ) -> dict[str, own_changes.Commit]:
+    def commits(self, main: Path, heads: Iterable[str], tips: list[str]) -> dict[str, own_changes.Commit]:
         wanted, key = {*heads} - {""}, str(main)
         last, before, known = self.open.pop(key, (tips, set[str](), {}))
         found: dict[str, own_changes.Commit] | None = None
@@ -287,9 +271,7 @@ class _Asked:
     loose: Mapping[str, Row]
 
 
-def _repository(
-    memory: Memory, asked: _Asked, kept: Row, now: float, languages: str
-) -> Row:
+def _repository(memory: Memory, asked: _Asked, kept: Row, now: float, languages: str) -> Row:
     from harness_core import parity
 
     main = asked.git.parent if asked.git.name == ".git" else asked.git
@@ -297,9 +279,7 @@ def _repository(
     if not id_:
         return {}
     names = dict.fromkeys((*asked.lines, "origin/main", "origin/master", "origin/qa"))
-    tips, here_ = own_changes.published(
-        main, [f"refs/remotes/{n}" for n in names], asked.told.get(id_, ())
-    )
+    tips, here_ = own_changes.published(main, [f"refs/remotes/{n}" for n in names], asked.told.get(id_, ()))
     checkouts = [
         own_changes.Checkout(
             os.path.realpath(tree["worktree"]),
@@ -309,16 +289,9 @@ def _repository(
         for tree in parity.worktrees(main)
         if "prunable" not in tree
     ]
-    lost = {
-        one.branch: parity.stood(main, one.branch)
-        for one in checkouts
-        if not one.head and parity.stands_on_damaged(Path(one.folder))
-    }
+    lost = {one.branch: parity.stood(main, one.branch) for one in checkouts if not one.head and parity.stands_on_damaged(Path(one.folder))}
     there = own_changes.here(main, {*lost.values()} - {""})
-    checkouts = [
-        one._replace(head=lost[one.branch]) if lost.get(one.branch) in there else one
-        for one in checkouts
-    ]
+    checkouts = [one._replace(head=lost[one.branch]) if lost.get(one.branch) in there else one for one in checkouts]
     open_ = [checkout for checkout in checkouts if checkout.folder in asked.theirs]
     said = {*asked.open.get(id_, ())}
     done = memory.published(main, tips, now)
@@ -336,16 +309,11 @@ def _repository(
             branch = logs.pop(checkout.branch, own_changes.Log({}, {}))
             folder = memory.log(parity.ref_log(Path(checkout.folder), "HEAD"))
             logs[checkout.folder] = own_changes.together(branch, folder)
-    old = memory.left(
-        main, {oid for log in logs.values() for oid in log.made} - found.keys()
-    )
+    old = memory.left(main, {oid for log in logs.values() for oid in log.made} - found.keys())
     of_each = own_changes.own(found, done, open_, logs, old)
     before: Row = kept.get("own", {})
     known: dict[str, own_changes.Places] = {
-        oid: {
-            path: {name: mark for name, (_, mark) in at.items()}
-            for path, at in changed.items()
-        }
+        oid: {path: {name: mark for name, (_, mark) in at.items()} for path, at in changed.items()}
         for one in before.values()
         for _, oid, changed in one.values()
     }
@@ -372,17 +340,10 @@ def _repository(
     }
 
 
-def _dated(
-    mine: own_changes.Mine, at: own_changes.Places, last: Any, loose: Row
-) -> Row:
+def _dated(mine: own_changes.Mine, at: own_changes.Places, last: Any, loose: Row) -> Row:
     was: Row = last[2] if last else {}
     when = mine.since if last else mine.first
-    return {
-        path: own_changes.dated(
-            when, marks, {**loose.get(path, {}), **was.get(path, {})}
-        )
-        for path, marks in at.items()
-    }
+    return {path: own_changes.dated(when, marks, {**loose.get(path, {}), **was.get(path, {})}) for path, marks in at.items()}
 
 
 @dataclass
@@ -393,9 +354,7 @@ class _Work:
     who: dict[str, _Folder]
     folders: dict[str, Row]
     settings: dict[str, Row]
-    claims: dict[str, dict[str, list[Address]]] = field(
-        default_factory=dict[str, dict[str, list[Address]]]
-    )
+    claims: dict[str, dict[str, list[Address]]] = field(default_factory=dict[str, dict[str, list[Address]]])
 
     def counts(self, at: str, checkout: str, path: str, places: Row) -> Row:
         lists = _lists(path, tuple(self.settings[at]["of"][checkout]["ignore"]))
@@ -409,17 +368,13 @@ class _Work:
             return folder.people
         if at not in self.claims:
             self.claims[at] = _claimed(self.config, folder, self.seen.machine)
-        return self.claims[at].get(f"{checkout}/{path}") or (
-            folder.people[:1] if folder.own else []
-        )
+        return self.claims[at].get(f"{checkout}/{path}") or (folder.people[:1] if folder.own else [])
 
     def part(self, git: str, repo: Row, before: Row) -> Row:
         found: Row = {}
 
         def of(person: Address) -> Row:
-            return found.setdefault(
-                join(person), {"keys": {}, "loose": {}, "ranges": []}
-            )
+            return found.setdefault(join(person), {"keys": {}, "loose": {}, "ranges": []})
 
         def ranges(person: Address, key: str, path: str, places: Row) -> None:
             for a, b in own_changes.ranges(places):
@@ -439,15 +394,11 @@ class _Work:
                             continue
                         people = self.people(at, checkout, path)
                         if not folder.own:
-                            people = people or [
-                                one for one in folder.people if was(one, key, path)
-                            ]
+                            people = people or [one for one in folder.people if was(one, key, path)]
                         for person in people:
                             ranges(person, key, path, places)
                             said = of(person)["keys"].setdefault(key, [when, {}])
-                            said[1][path] = {
-                                name: at_ for name, (at_, _) in places.items()
-                            }
+                            said[1][path] = {name: at_ for name, (at_, _) in places.items()}
                 loose = self.folders[at]["loose"].get(checkout, {})
                 for path, all_ in loose.items():
                     if not (places := self.counts(at, checkout, path, all_)):
@@ -460,9 +411,7 @@ class _Work:
         for old, (to, _) in self.seen.moved.items():
             last = before.get(join(to)) or before.get(join((self.seen.machine, old)))
             if last and join(to) not in found:
-                keys = {
-                    key: said for key, said in last["keys"].items() if key not in done
-                }
+                keys = {key: said for key, said in last["keys"].items() if key not in done}
                 found |= {join(to): {"keys": keys, "loose": {}}} if keys else {}
         return {
             **{key: repo[key] for key in ("id", "name", "published")},
@@ -557,12 +506,8 @@ class _Look:
     def run(self) -> bool:
         state, now = self.config.state, self.now
         with neighbours.writing(state) as db:
-            rows = db.execute(
-                "SELECT name, at, said FROM kept WHERE name NOT GLOB 'repo:*'"
-            ).fetchall()
-        kept: dict[str, tuple[float, Any]] = {
-            name: (at, json.loads(said)) for name, at, said in rows
-        }
+            rows = db.execute("SELECT name, at, said FROM kept WHERE name NOT GLOB 'repo:*'").fetchall()
+        kept: dict[str, tuple[float, Any]] = {name: (at, json.loads(said)) for name, at, said in rows}
         since, heard = kept.get("heard", (now - threads.HEARD_S, {}))
         seen = threads.look(since - SAME_S)
         if seen is None:
@@ -587,11 +532,7 @@ class _Look:
                 of_git[git].add(checkout)
                 said = settings[at]["of"][checkout]["lines"]
                 lines[git] |= dict.fromkeys(said)
-        short: dict[str, Row] = {
-            git: repo
-            for git, repo in kept.get("repos", (0.0, {}))[1].items()
-            if git in of_git
-        }
+        short: dict[str, Row] = {git: repo for git, repo in kept.get("repos", (0.0, {}))[1].items() if git in of_git}
         again = {git for git in of_git if self.again(git)}
         never = of_git.keys() - short.keys() - self.failed.keys()
         touched = (self.due | again | never) & of_git.keys()
@@ -633,16 +574,8 @@ class _Look:
             heard[pair] = max(heard.get(pair, 0.0), when)
         heard = {pair: at for pair, at in heard.items() if at > now - threads.HEARD_S}
         work = _Work(self.config, now, seen, who, folders, settings)
-        stale = [
-            (name,)
-            for name in kept
-            for kind, _, rest in [name.partition(":")]
-            if kind in ("folder", "settings") and rest not in who
-        ]
-        stale += [
-            (f"repo:{git}",)
-            for git in kept.get("repos", (0.0, {}))[1].keys() - of_git.keys()
-        ]
+        stale = [(name,) for name in kept for kind, _, rest in [name.partition(":")] if kind in ("folder", "settings") and rest not in who]
+        stale += [(f"repo:{git}",) for git in kept.get("repos", (0.0, {}))[1].keys() - of_git.keys()]
         rules = [rule for one in settings.values() for rule in one["of"].values()]
         broken = {f"{rule['broken']}{GOES_ON}" for rule in rules if rule.get("broken")}
         blind = self.blind(folders)
@@ -675,7 +608,7 @@ class _Look:
             rested = threads.put_to_rest(out_ - open_ids, now - handed.KEPT_S)
         except OSError, sqlite3.Error, HarnessError:
             return self.troubled(seen._replace(trouble=threads.REST_UNKNOWN))
-        more["rested"] = {one.id: [one.state, int(one.finished), one.last] for one in rested}  # fmt: skip
+        more["rested"] = {one.id: [one.state, int(one.finished), one.last] for one in rested}
         more["rested_info"] = {one.id: [one.title, one.began] for one in rested}
         more["moving"] = [one.id for one in (*seen.threads, *rested) if one.moving]
         origins: Row = {}
@@ -701,11 +634,7 @@ class _Look:
             broken.add("could not see which hand-ins are live")
         try:
             more["desk"] = desk.everywhere(state, now, led, seen.left, stops, named)
-            more["desk"]["origins"] = [
-                [name, project, sorted(repos)]
-                for name, (project, repos) in sorted(origins.items())
-                if name not in open_ids
-            ]
+            more["desk"]["origins"] = [[name, project, sorted(repos)] for name, (project, repos) in sorted(origins.items()) if name not in open_ids]
         except OSError, sqlite3.Error, HarnessError:
             broken |= {desk.NO_DESK, desk.NO_STOPS}
         out: Row = {}
@@ -715,18 +644,12 @@ class _Look:
             broken.add("could not read what was handed out")
         try:
             all_ = {one.id: one for one in (*rested, *seen.threads)}
-            still = {
-                id_
-                for id_, one in all_.items()
-                if one.state in desk.ENDED
-                and now - one.last < threads.HEARD_S
-                and not id_.startswith(readings.OURS)
-            }
+            still = {id_ for id_, one in all_.items() if one.state in desk.ENDED and now - one.last < threads.HEARD_S and not id_.startswith(readings.OURS)}
             ends = threads.ends(seen.machine, still, all_, now)
-            wake = handed.still_out(state, now).union(more["waits"]["of"], more["waits"]["held"])  # fmt: skip
-            more["still"] = {id_: [int(wakes or id_ in wake), words_] for id_, (wakes, words_) in ends.rests.items()}  # fmt: skip
-            more["told"] = {"\t".join((to, *who)): at for (to, who), at in ends.told.items()}  # fmt: skip
-            heard |= {"\t".join((to, *who)): at for (to, who), at in ends.heard.items()}  # fmt: skip
+            wake = handed.still_out(state, now).union(more["waits"]["of"], more["waits"]["held"])
+            more["still"] = {id_: [int(wakes or id_ in wake), words_] for id_, (wakes, words_) in ends.rests.items()}
+            more["told"] = {"\t".join((to, *who)): at for (to, who), at in ends.told.items()}
+            heard |= {"\t".join((to, *who)): at for (to, who), at in ends.heard.items()}
         except OSError, ValueError, sqlite3.Error, HarnessError:
             broken.add("could not read how threads rest")
         try:
@@ -768,16 +691,14 @@ class _Look:
         except ValueError, OSError, sqlite3.Error, HarnessError:
             broken.add("could not read the sentences and examples for people")
         try:
-            more["tickets"] = ticket_of.everywhere(
-                self.config, seen.threads, projects_, now
-            )
+            more["tickets"] = ticket_of.everywhere(self.config, seen.threads, projects_, now)
         except (*neighbours.broken(), TypeError, LookupError):
             broken.add("could not read which tickets the threads work on")
         if more.get("tickets") and "rests" not in more["tickets"]:
             broken.add("could not read who has stopped which threads")
         called = state / "called"
         with suppress(OSError):
-            more["called"] = {one.name: one.stat().st_mtime // 86_400 * 86_400 for one in called.iterdir()} if called.is_dir() else {}  # fmt: skip
+            more["called"] = {one.name: one.stat().st_mtime // 86_400 * 86_400 for one in called.iterdir()} if called.is_dir() else {}
         try:
             more["left"] = pulls.left(state)
         except ValueError, OSError:
@@ -788,9 +709,7 @@ class _Look:
             cannot_ += [(why, "older") for why in errors]
             news = _say_all(db, work, repos, short, heard, cannot_, more, out)
             here = {"id": seen.machine}
-            keep(
-                db, now, here=here, heard=heard, repos=short, failed=self.failed, due=[]
-            )
+            keep(db, now, here=here, heard=heard, repos=short, failed=self.failed, due=[])
             if offer is not kept.get("offer", (0.0, {}))[1]:
                 keep(db, now, offer=offer)
             if linked is not kept.get("linked", (0.0, {}))[1]:
@@ -827,23 +746,15 @@ class _Look:
             return last
         try:
             projects, links = threads.for_work()
-            off = [
-                folder
-                for _, folder in projects
-                if _quiet(self.config, radar.canonical_workspace(Path(folder)))
-            ]
+            off = [folder for _, folder in projects if _quiet(self.config, radar.canonical_workspace(Path(folder)))]
             wanted = [one for one in projects if one[1] not in off]
             with self.step():
-                said, ids, unread = neighbours_place.offer(
-                    self.config, wanted, links, last["ids"], self.failed
-                )
+                said, ids, unread = neighbours_place.offer(self.config, wanted, links, last["ids"], self.failed)
         except ERRORS:
             return {**last, "said": {}}
         return {"said": said, "ids": ids, "off": off, "unread": unread}
 
-    def linked(
-        self, kept: Mapping[str, tuple[float, Any]], urls: Collection[str]
-    ) -> Row:
+    def linked(self, kept: Mapping[str, tuple[float, Any]], urls: Collection[str]) -> Row:
         at, last = kept.get("linked", (0.0, {}))
         fresh = 0 <= self.now - at < ALL_S and last.get("urls") == sorted(urls)
         if fresh or not urls and not last:
@@ -869,7 +780,7 @@ class _Look:
 
             with neighbours.opened(self.config.state) as db:
                 known = own(db, seen.machine).get(THREADS, (0, empty))[1] if db else {}
-            more["versions"] = versions.look(self.config, known.get("versions", {}), self.now)  # fmt: skip
+            more["versions"] = versions.look(self.config, known.get("versions", {}), self.now)
         with neighbours.writing(self.config.state) as db:
             _this_machine(db, seen.machine, self.now)
             number, last = own(db, seen.machine).get(THREADS, (0, empty))
@@ -878,7 +789,7 @@ class _Look:
             full = disk_said.alarm(self.config, self.now, alone=True)
             said = {THREADS: {**last, **more, "trouble": seen.trouble, "full": full}}
             if out is not None:
-                said[HANDED] = own(db, seen.machine).get(HANDED, (0, {}))[1] | {"jobs": out}  # fmt: skip
+                said[HANDED] = own(db, seen.machine).get(HANDED, (0, {}))[1] | {"jobs": out}
             news = bool(say(db, seen.machine, said, self.now, 0 if number else 1))
             keep(db, self.now, here={"id": seen.machine})
             if news:
@@ -921,18 +832,8 @@ class _Look:
         with ThreadPoolExecutor(4) as pool:
             for some in batched(sorted(self.wanted(who, kept)), 16):
                 new: dict[str, object] = {}
-                old = {
-                    at
-                    for at in some
-                    if not 0
-                    <= self.now - kept.get(f"settings:{at}", (0.0, 0))[0]
-                    < RARELY_S
-                }
-                off = {
-                    at
-                    for at in some
-                    if (quiet(at) if at in old else settings[at]["quiet"])
-                }
+                old = {at for at in some if not 0 <= self.now - kept.get(f"settings:{at}", (0.0, 0))[0] < RARELY_S}
+                off = {at for at in some if (quiet(at) if at in old else settings[at]["quiet"])}
 
                 def one_of_them(at: str, off: Collection[str] = off) -> Row:
                     if at in off:
@@ -945,11 +846,7 @@ class _Look:
                 for at, one in zip(some, fresh, strict=True):
                     last = folders[at]
                     self.due.update(one["read"])
-                    gone = [
-                        x
-                        for x in last.get("checkouts", ())
-                        if x not in one["checkouts"]
-                    ]
+                    gone = [x for x in last.get("checkouts", ()) if x not in one["checkouts"]]
                     self.due.update(git for _, git in gone)
                     for link in {*last.get("links", ())} - {*one["links"]}:
                         there = kept.get(f"folder:{link}", (0.0, {}))[1]
@@ -977,28 +874,15 @@ class _Look:
         if new:
             self.keep({**new, "due": sorted(self.due)})
 
-    def wanted(
-        self, who: Mapping[str, _Folder], kept: Mapping[str, tuple[float, Any]]
-    ) -> set[str]:
-        found = {
-            at
-            for folder in self.asked
-            for at in (folder, *map(str, Path(folder).parents))
-            if at in who
-        }
+    def wanted(self, who: Mapping[str, _Folder], kept: Mapping[str, tuple[float, Any]]) -> set[str]:
+        found = {at for folder in self.asked for at in (folder, *map(str, Path(folder).parents)) if at in who}
         found |= {at for at in who if f"folder:{at}" not in kept}
         for at in who.keys() - found:
             inside = kept[f"folder:{at}"][1]["checkouts"]
             many = kept[f"folder:{at}"][1].get("many", {}).values()
-            if any(map(self.again, (f"{at}/", *(one for one, _ in inside)))) or any(
-                map(self.stayed, many)
-            ):
+            if any(map(self.again, (f"{at}/", *(one for one, _ in inside)))) or any(map(self.stayed, many)):
                 found.add(at)
-        late = {
-            at: abs(self.now - kept[f"folder:{at}"][0])
-            / (ALL_S if who[at].active else RARELY_S)
-            for at in who.keys() - found
-        }
+        late = {at: abs(self.now - kept[f"folder:{at}"][0]) / (ALL_S if who[at].active else RARELY_S) for at in who.keys() - found}
         waits = sorted((at for at in late if late[at] >= 1), key=lambda at: -late[at])
         return found | {*waits[:ALSO]}
 
@@ -1021,10 +905,7 @@ class _Look:
         many: dict[str, float] = {}
         read: list[str] = []
         for checkout, git in checkouts:
-            meant = any(
-                one.is_relative_to(checkout) or Path(checkout).is_relative_to(one)
-                for one in inside
-            )
+            meant = any(one.is_relative_to(checkout) or Path(checkout).is_relative_to(one) for one in inside)
             said: Row = before.get("loose", {}).get(checkout, {})
             known = before and [checkout, git] in before["checkouts"]
             since = before.get("many", {}).get(checkout)
@@ -1048,15 +929,8 @@ class _Look:
         }
 
 
-def _loose(
-    checkout: Path, languages: str, store: Path, known: own_changes.Diffs, last: Row
-) -> Row:
-    return {
-        path: own_changes.dated(when, places, last.get(path, {}))
-        for path, (when, places) in own_changes.loose(
-            checkout, languages, store, known
-        ).items()
-    }
+def _loose(checkout: Path, languages: str, store: Path, known: own_changes.Diffs, last: Row) -> Row:
+    return {path: own_changes.dated(when, places, last.get(path, {})) for path, (when, places) in own_changes.loose(checkout, languages, store, known).items()}
 
 
 def _this_machine(db: Any, here: str, now: float) -> None:
@@ -1120,18 +994,14 @@ def _say_all(
     for git, repo in repos.items():
         last = before.get(names[git], (0, {}))[1]
         new[names[git]] = work.part(git, repo, last.get("people", {}))
-    new |= {
-        name: {}
-        for name in before.keys()
-        - {*names.values(), THREADS, READ, READ_BEFORE, HANDED, NUMBERS, TEXTS}
-    }
+    new |= {name: {} for name in before.keys() - {*names.values(), THREADS, READ, READ_BEFORE, HANDED, NUMBERS, TEXTS}}
     with suppress(HarnessError, OSError, ValueError):
         counted, last = days.own(work.config.state), before.get(NUMBERS, (0, {}))[1]
         if counted.get("until") and {**counted, "made": 0} != {**last, "made": 0}:
             new[NUMBERS] = counted
     decided = False
     with suppress(HarnessError, OSError, ValueError, LookupError, TypeError):
-        others = [one.said for one in neighbours_list.parts(db, TEXTS) if one.machine != here]  # fmt: skip
+        others = [one.said for one in neighbours_list.parts(db, TEXTS) if one.machine != here]
         last = before.get(TEXTS, (0, {}))[1]
         if said_ := improve.exchange(work.config.state, last, others, now):
             new[TEXTS] = said_
@@ -1143,11 +1013,7 @@ def _say_all(
     def about(t: threads.Thread) -> Row:
         at = t.folder or t.root
         there = (at, *work.folders.get(at, {}).get("links", ()))
-        in_ = [
-            git
-            for folder in there
-            for _, git in work.folders.get(folder, {}).get("checkouts", ())
-        ]
+        in_ = [git for folder in there for _, git in work.folders.get(folder, {}).get("checkouts", ())]
         same = "title project branch parent finished state last began".split()
         return {
             **{key: getattr(t, key) for key in same},
@@ -1163,9 +1029,7 @@ def _say_all(
         "threads": rows,
         "moved": {old: join(to) for old, (to, _) in work.seen.moved.items()},
         "heard": heard,
-        "lines": {
-            repo["id"]: repo["lines"] for repo in short.values() if repo["lines"]
-        },
+        "lines": {repo["id"]: repo["lines"] for repo in short.values() if repo["lines"]},
         "unread": [why for why, _ in unread],
         "whose": [id_ for _, id_ in unread],
         "trouble": "",
@@ -1176,12 +1040,7 @@ def _say_all(
     said["since"] = {name: had["since"].get(name, now) for name in missing}
     changed = say(db, here, {**new, THREADS: said}, now)
     calm = {
-        id_: {
-            k: v
-            for k, v in row.items()
-            if k not in ("state", "last", "began", "no_start", "asked")
-        }
-        | {"waits": row["state"] == threads.WAITS}
+        id_: {k: v for k, v in row.items() if k not in ("state", "last", "began", "no_start", "asked")} | {"waits": row["state"] == threads.WAITS}
         for id_, row in rows.items()
     }
     full = bool(said.get("full"))
@@ -1195,14 +1054,12 @@ def _say_all(
         room.get("t3_at", 0) // listener_cost.T3_PUBLISH_S,
         room.get("t3_main", 0) > listener_cost.T3_BUSY,
     )
-    mark = digest({**said, "threads": calm, "offer": readings, "called": {}, "full": full, "tickets": named, HANDED: quiet})  # fmt: skip
+    mark = digest({**said, "threads": calm, "offer": readings, "called": {}, "full": full, "tickets": named, HANDED: quiet})
     news = decided or bool(changed - {THREADS, HANDED, NUMBERS, TEXTS})
     previous = migration_view.kept(db, "mark", "last_agent")
     news = news or mark != previous.get("mark")
     last = previous.get("last_agent", 0.0)
-    last_agent = max(
-        (row["last"] for row in rows.values() if row["last"] <= now), default=0.0
-    )
+    last_agent = max((row["last"] for row in rows.values() if row["last"] <= now), default=0.0)
     if last_agent < last <= now:
         last_agent = last
     keep_all(
@@ -1224,7 +1081,7 @@ def reader() -> None:
     state, lock = config.state, files_beside(config.state) / "look.lock"
     if second(state):
         with suppress(*neighbours.broken()), neighbours.writing(state) as db:
-            cannot(db, "this machine", "its own state folder speaks for it. This one is another, and tells nobody anything")  # fmt: skip
+            cannot(db, "this machine", "its own state folder speaks for it. This one is another, and tells nobody anything")
         neighbours.leaves(state)
         return
     moves, more = move_rest.Rest(config), False
@@ -1248,7 +1105,7 @@ def _spent() -> float:
     return time.thread_time() + used.ru_utime + used.ru_stime
 
 
-def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_readers.Beside) -> bool:  # fmt: skip
+def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_readers.Beside) -> bool:
     state = config.state
     _whole(state)
     with neighbours.writing(state) as db:
@@ -1305,7 +1162,7 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_rea
                 readers.goes()
             over = (old or now - began > LIFE_S) and not asker.busy()
             idle = now - last > STAYS_S and now >= ready and not asker.busy()
-            if over or (idle and not moves.open() and not readers.open() and teller.due() == float("inf")):  # fmt: skip
+            if over or (idle and not moves.open() and not readers.open() and teller.due() == float("inf")):
                 if old:
                     neighbours.notes(state, str(Path.home()))
                 neighbours.leaves(state)

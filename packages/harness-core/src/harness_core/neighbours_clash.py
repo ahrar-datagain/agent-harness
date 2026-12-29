@@ -57,9 +57,7 @@ class Merger:
     def ask(self, *args: str, data: str = "", missing: bool = False) -> str:
         plain = ("-c", self.languages, "-c", f"core.bigFileThreshold={LARGE}")
         said, env = os.fsencode(data), _env() | _ALONE
-        return os.fsdecode(
-            git(self.at, *plain, *args, data=said, env=env, missing=missing)
-        )
+        return os.fsdecode(git(self.at, *plain, *args, data=said, env=env, missing=missing))
 
     def contents(self, wanted: Iterable[tuple[str, str]]) -> dict[tuple[str, str], str]:
         some = sorted(set(wanted))
@@ -80,19 +78,11 @@ class Merger:
         said = git(checkout, *asked, data=data, env=env).decode().split()
         return dict(zip(there, said, strict=True))
 
-    def merge(
-        self, asked: Sequence[Three], *more: str, had: bool = False
-    ) -> list[Merged]:
+    def merge(self, asked: Sequence[Three], *more: str, had: bool = False) -> list[Merged]:
         if not asked:
             return []
-        names = [
-            f"{n}{found[0] if (found := _ENDS.search(one.path)) else ''}"
-            for n, one in enumerate(asked)
-        ]
-        sides = (
-            "".join(map("100644 blob {}\t{}\n".format, side, names))
-            for side in list(zip(*asked, strict=True))[:3]
-        )
+        names = [f"{n}{found[0] if (found := _ENDS.search(one.path)) else ''}" for n, one in enumerate(asked)]
+        sides = ("".join(map("100644 blob {}\t{}\n".format, side, names)) for side in list(zip(*asked, strict=True))[:3])
         trees = self.ask("mktree", "--batch", data="\n".join(sides)).split()
         base, one, other = self._commits(trees)
         how = *more, "--write-tree", "--stdin", "-z", "--name-only", "--no-messages"
@@ -101,20 +91,13 @@ class Merger:
             data=f"{base} -- {one} {other}\n",
         ).split("\0")
         rows = self.ask("ls-tree", tree).splitlines()
-        content = {
-            name: row.split()[2] for row, _, name in (r.partition("\t") for r in rows)
-        }
+        content = {name: row.split()[2] for row, _, name in (r.partition("\t") for r in rows)}
         clashes = self._where(tree, one, other) if any(stuck) else {}
         less = set[str]()
         if had:
             much = self._much(trees[0], trees[2]) - self._much(trees[1], tree)
             less = {name for name, _ in much}
-        return [
-            Merged(
-                content[name], name not in stuck, clashes.get(name, []), name in less
-            )
-            for name in names
-        ]
+        return [Merged(content[name], name not in stuck, clashes.get(name, []), name in less) for name in names]
 
     def _much(self, one: str, other: str) -> set[tuple[str, str]]:
         rows = self.ask("diff-tree", "--numstat", one, other).splitlines()
@@ -130,9 +113,7 @@ class Merger:
             data="".join(f"{self.at / tree}\n" for tree in trees),
         ).split()
 
-    def _where(
-        self, tree: str, one: str, other: str
-    ) -> dict[str, list[tuple[str, str]]]:
+    def _where(self, tree: str, one: str, other: str) -> dict[str, list[tuple[str, str]]]:
         begins, ends = f"<<<<<<< {one}", f">>>>>>> {other}"
         asked = ("grep", "-z", "-n", "-p", "-I", "-e", f"^{begins}", "-e", f"^{ends}")
         found: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -206,16 +187,10 @@ class History:
             new = [parent for parent in self.parents[one] if parent not in seen]
             seen.update(new)
             todo += new
-        last = [
-            one
-            for one in ends
-            if not any(self.bit[one] & self.has[other] for other in ends - {one})
-        ]
+        last = [one for one in ends if not any(self.bit[one] & self.has[other] for other in ends - {one})]
         return last[0] if len(last) == 1 else ""
 
-    def _steps(
-        self, head: str, made: frozenset[str], there: frozenset[str]
-    ) -> tuple[list[tuple[str, str]], bool]:
+    def _steps(self, head: str, made: frozenset[str], there: frozenset[str]) -> tuple[list[tuple[str, str]], bool]:
         found, top = list[tuple[str, str]](), head
         while last := self.taken(top, made):
             found.append((top, last))
@@ -234,29 +209,21 @@ class Here(NamedTuple):
     own: Mapping[str, Mapping[str, Collection[str]]]
 
     def checkout(self, folder: str, id_: str) -> tuple[str, str]:
-        some = [
-            (one, git)
-            for one, git in self.folders.get(folder, {}).get("checkouts", ())
-            if self.ids.get(git) == id_
-        ]
+        some = [(one, git) for one, git in self.folders.get(folder, {}).get("checkouts", ()) if self.ids.get(git) == id_]
         return some[0] if len(some) == 1 else ("", "")
 
 
 type _File = tuple[str, str, str]
 
 
-def find(
-    asks: Iterable[Ask], here: Here, languages: str
-) -> dict[tuple[str, str, str], str]:
+def find(asks: Iterable[Ask], here: Here, languages: str) -> dict[tuple[str, str, str], str]:
     found: dict[tuple[str, str, str], str] = {}
     of: dict[str, dict[_File, list[Ask]]] = defaultdict(lambda: defaultdict(list))
     loose: dict[str, Collection[str]] = {}
     for ask in asks:
         found[ask.key] = ""
         folders = sorted(ask.folders)
-        (one, repo), (other, its) = (
-            here.checkout(at, ask.repository) for at in folders
-        )
+        (one, repo), (other, its) = (here.checkout(at, ask.repository) for at in folders)
         if one and one != other and repo == its and not _ODD.match(ask.path):
             of[repo][one, other, ask.path].append(ask)
             for folder, at in zip(folders, (one, other), strict=True):
@@ -281,11 +248,7 @@ def _merges(
     own: Mapping[str, Mapping[str, Collection[str]]],
 ) -> Iterable[tuple[_File, set[str] | None]]:
     main = repo.parent if repo.name == ".git" else repo
-    heads = {
-        os.path.realpath(tree["worktree"]): tree.get("HEAD", "").strip("0")
-        and tree["HEAD"]
-        for tree in parity.worktrees(main)
-    }
+    heads = {os.path.realpath(tree["worktree"]): tree.get("HEAD", "").strip("0") and tree["HEAD"] for tree in parity.worktrees(main)}
     wanted: dict[str, set[str]] = defaultdict(set)
     for one, other, path in files_:
         wanted[one].add(path)
@@ -300,11 +263,7 @@ def _merges(
     @lru_cache(None)
     def made(at: str, other: str) -> frozenset[str]:
         has = history.has[heads[other]]
-        return frozenset(
-            one
-            for one in own.get(at, {})
-            if (bit := history.bit.get(one)) and not bit & has
-        )
+        return frozenset(one for one in own.get(at, {}) if (bit := history.bit.get(one)) and not bit & has)
 
     steps = {
         (at, file): history.steps(heads[at], mine, there)
@@ -314,12 +273,7 @@ def _merges(
         for mine in [made(at, other)]
         for there in [frozenset(one for one in mine if file[2] in own[at][one])]
     }
-    known = merger.contents(
-        (commit, file[2])
-        for (_, file), (some, _) in steps.items()
-        for step in some
-        for commit in step
-    )
+    known = merger.contents((commit, file[2]) for (_, file), (some, _) in steps.items() for step in some for commit in step)
 
     def began(at: str, file: _File) -> tuple[str, bool]:
         some, whole = steps.get((at, file), ([], False))
@@ -327,18 +281,14 @@ def _merges(
             return "", False
         (_, last), *more = some
         for top, below in more:
-            if not (now := known.get((last, file[2]))) or now != known.get(
-                (top, file[2])
-            ):
+            if not (now := known.get((last, file[2]))) or now != known.get((top, file[2])):
                 return now or "", False
             last = below
         return known.get((last, file[2]), ""), whole
 
     def now(at: str, path: str) -> str:
         there = lies.get(at, {})
-        return (
-            (there[path] or known.get((heads[at], path), "")) if path in there else ""
-        )
+        return (there[path] or known.get((heads[at], path), "")) if path in there else ""
 
     both: dict[_File, tuple[Three, Three]] = {}
     doubt = set[_File]()
@@ -361,11 +311,7 @@ def _compared(
 ) -> Iterable[tuple[_File, set[str] | None]]:
     questions = {(file, 0): a for file, (a, b) in began.items() if a.base == b.base}
     carried = {
-        (file, n): (
-            Three(b.base, a.base, a.other, a.path)
-            if not n
-            else Three(a.base, b.base, a.one, a.path)
-        )
+        (file, n): (Three(b.base, a.base, a.other, a.path) if not n else Three(a.base, b.base, a.one, a.path))
         for file, (a, b) in began.items()
         if a.base != b.base
         for n in (0, 1)
@@ -403,16 +349,11 @@ def _compared(
 
 
 def _at(merged: Merged, path: str, places: Collection[str]) -> set[str]:
-    named = (
-        [own_changes.place_in(path, head) for head in (last, first)]
-        for first, last in merged.clashes
-    )
+    named = ([own_changes.place_in(path, head) for head in (last, first)] for first, last in merged.clashes)
     return {next((one for one in both if one in places), both[1]) for both in named}
 
 
-def _lies(
-    merger: Merger, at: Path, paths: Sequence[str], loose: Collection[str]
-) -> dict[str, str | None]:
+def _lies(merger: Merger, at: Path, paths: Sequence[str], loose: Collection[str]) -> dict[str, str | None]:
     asked = "check-attr", "--stdin", "-z", "merge", "filter"
     data = os.fsencode("".join(f"{path}\0" for path in paths))
     said = own_changes.ask(at, *asked, data=data).split("\0")
@@ -435,18 +376,10 @@ def settle(state: Path, asked: Asked, now: float | None = None) -> Asked:
         folders: dict[str, Row] = {name[7:]: kept[name] for name in names & kept.keys()}
         gits = {f"repo:{git}" for of in folders.values() for _, git in of["checkouts"]}
         repos = migration_view.kept(db, *gits).values() if db else ()
-    own = {
-        checkout: {oid: changed for _, oid, changed in made.values()}
-        for repo in repos
-        for checkout, made in repo["own"].items()
-    }
+    own = {checkout: {oid: changed for _, oid, changed in made.values()} for repo in repos for checkout, made in repo["own"].items()}
     known = Here(folders, kept.get("ids", {}), own)
     many = {one for folder in folders.values() for one in folder.get("many", ())}
-    asks = [
-        ask
-        for ask in sorted(asks, key=lambda ask: ask.last)
-        if many.isdisjoint(known.checkout(at, ask.repository)[0] for at in ask.folders)
-    ]
+    asks = [ask for ask in sorted(asks, key=lambda ask: ask.last) if many.isdisjoint(known.checkout(at, ask.repository)[0] for at in ask.folders)]
     pairs: dict[tuple[str, ...], list[Ask]] = defaultdict(list)
     for ask in asks:
         pairs[tuple(sorted(ask.folders))].append(ask)

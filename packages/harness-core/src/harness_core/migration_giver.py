@@ -38,9 +38,7 @@ _ANSWERS: Final[dict[str, Row]] = {
     "close": {"ok": True, "updated": 0, "owner_thread": ""},
     "list": {},
 }
-_OTHER: Final[Row] = dict.fromkeys(
-    "revision parent_revision owner_thread slug".split(), ""
-)
+_OTHER: Final[Row] = dict.fromkeys("revision parent_revision owner_thread slug".split(), "")
 _TEXTS: Final = "revision parent_revision owner_thread provider checkout slug base_ref status folder given_by asked"
 _SLOT: Final[Row] = dict.fromkeys(_TEXTS.split(), "") | dict(created_at=0, updated_at=0)
 
@@ -192,18 +190,14 @@ def _copy(said: Any) -> Row:
 
 
 @contextmanager
-def _wish(
-    config: paths.HarnessPaths, main: Path, who: str, what: str
-) -> Generator[str]:
+def _wish(config: paths.HarnessPaths, main: Path, who: str, what: str) -> Generator[str]:
     with locks.open_db(config, main, write=True) as db:
         ask = "SELECT id, pid FROM asked WHERE who = ? AND what = ?"
         rows = db.execute(ask, (who, what)).fetchall()
         left = [row["id"] for row in rows if not alive(row["pid"])]
         id_ = [*left, uuid.uuid4().hex][0]
         new = (id_, who, what, os.getpid())
-        db.execute(
-            "INSERT OR REPLACE INTO asked(id, who, what, pid) VALUES(?, ?, ?, ?)", new
-        )
+        db.execute("INSERT OR REPLACE INTO asked(id, who, what, pid) VALUES(?, ?, ?, ?)", new)
     over = "UPDATE asked SET pid = 0 WHERE id = ?"
     try:
         yield id_
@@ -213,9 +207,7 @@ def _wish(
             db.execute(over, (id_,))
 
 
-def next_number(
-    config: paths.HarnessPaths, main: Path, m: Row, actor: radar.Actor, wish: Row
-) -> Row:
+def next_number(config: paths.HarnessPaths, main: Path, m: Row, actor: radar.Actor, wish: Row) -> Row:
     folder, rules = m["folder"], m["rules"]
     try:
         what = json.dumps([folder, wish["slug"]])
@@ -231,17 +223,13 @@ def next_number(
         raise NoNumber(f"{no}. {way}") from None
 
 
-def give(
-    config: paths.HarnessPaths, main: Path, m: Row, actor: radar.Actor, **more: Any
-) -> Row:
+def give(config: paths.HarnessPaths, main: Path, m: Row, actor: radar.Actor, **more: Any) -> Row:
     few = ("number", "name", "owner", "places", "unit", "threads")
     rows = [{k: r[k] for k in few} for r in m["migrations"] if r["places"]]
     return _ask(config, main, "give", actor, open=rows, folder=m["folder"], **more)
 
 
-def mains(
-    config: paths.HarnessPaths, ws: Path, only: str, shown: bool = False
-) -> list[Path]:
+def mains(config: paths.HarnessPaths, ws: Path, only: str, shown: bool = False) -> list[Path]:
     ws = radar.canonical_workspace(ws)
     if shown:
         maps, _ = migration_map.each(config, ws, only)
@@ -252,9 +240,7 @@ def mains(
     return [repo for repo in repos if radar.repo_key(repo, ws) in some]
 
 
-def close(
-    config: paths.HarnessPaths, ws: Path, only: str, actor: radar.Actor, **more: Any
-) -> Row:
+def close(config: paths.HarnessPaths, ws: Path, only: str, actor: radar.Actor, **more: Any) -> Row:
     found: Row = {"ok": True, "updated": 0}
     try:
         for main in mains(config, ws, only):
@@ -287,9 +273,7 @@ def refresh_if_old(config: paths.HarnessPaths, main: Path) -> None:
             refresh(config, [main])
 
 
-def reserved(
-    config: paths.HarnessPaths, ws: Path
-) -> tuple[list[Row], dict[Path, parity.Broken]]:
+def reserved(config: paths.HarnessPaths, ws: Path) -> tuple[list[Row], dict[Path, parity.Broken]]:
     found = [s | {"machine": ""} for s in locks.list_migrations(config, ws)]
     ws = radar.canonical_workspace(ws)
     if not (name := giver(config)):
@@ -371,14 +355,10 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
         elif do == "give":
             rows = [r | {"owner": f"{view.at(r)} on {far}"} for r in asked["open"]]
             more = dict(by=asked["by"], rest=asked["rest"], at=(main, m))
-            row = locks.give_migrations(
-                config, ws, actor, asked["page"], files_there=rows, **more
-            )
+            row = locks.give_migrations(config, ws, actor, asked["page"], files_there=rows, **more)
         else:
             more: Row = {"status": asked["status"], "force": asked["force"] is True}
-            closed = locks.close_migration_slots(
-                config, ws, actor, _list(asked["numbers"]), repo_rel=key, **more
-            )
+            closed = locks.close_migration_slots(config, ws, actor, _list(asked["numbers"]), repo_rel=key, **more)
             row = {"owner_thread": "", **closed}
     slots = locks.list_migrations(config, ws, repo_rel=key, include_closed=True)
     copy = {

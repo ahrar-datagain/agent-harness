@@ -60,16 +60,9 @@ def _authorize(
         return sqlite3.SQLITE_DENY
     if action == sqlite3.SQLITE_READ and name in _COLUMNS and column in _COLUMNS[name]:
         return sqlite3.SQLITE_OK
-    if (
-        action == sqlite3.SQLITE_READ
-        and name == "json_each"
-        and column in ("value", "key", "type")
-    ):
+    if action == sqlite3.SQLITE_READ and name == "json_each" and column in ("value", "key", "type"):
         return sqlite3.SQLITE_OK
-    if action == sqlite3.SQLITE_SELECT or (
-        action == sqlite3.SQLITE_FUNCTION
-        and column in ("json_extract", "json_valid", "julianday")
-    ):
+    if action == sqlite3.SQLITE_SELECT or (action == sqlite3.SQLITE_FUNCTION and column in ("json_extract", "json_valid", "julianday")):
         return sqlite3.SQLITE_OK
     return sqlite3.SQLITE_DENY
 
@@ -115,14 +108,12 @@ def _source() -> tuple[Path, os.stat_result]:
 
 
 @contextmanager
-def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25, *, stable: bool = False) -> Generator[sqlite3.Connection]:  # fmt: skip
+def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25, *, stable: bool = False) -> Generator[sqlite3.Connection]:
     path, info = _source()
     with files.connection(
         path,
         wait,
-        lambda: sqlite3.connect(
-            path.as_uri() + "?mode=ro", uri=True, timeout=wait, cached_statements=0
-        ),
+        lambda: sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=wait, cached_statements=0),
     ) as db:
         if not os.path.samestat(info, _source()[1]):
             raise HarnessError("t3_run_source_missing")
@@ -154,12 +145,8 @@ def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25, *, stable: b
 
 
 @contextmanager
-def reader(
-    *, ledger: bool = False, stable: bool = False
-) -> Generator[sqlite3.Connection]:
-    columns, indexes = (
-        (_SYNC_COLUMNS, _SYNC_INDEXES) if ledger else (_COLUMNS, _INDEXES)
-    )
+def reader(*, ledger: bool = False, stable: bool = False) -> Generator[sqlite3.Connection]:
+    columns, indexes = (_SYNC_COLUMNS, _SYNC_INDEXES) if ledger else (_COLUMNS, _INDEXES)
     with _open(columns, indexes, stable=stable) as db:
         if ledger:
             _check_sync(db)
@@ -171,9 +158,9 @@ def tokens_of(turn: str) -> str:
     payload = f"{turn}.payload_json"
 
     def of(*keys: str) -> str:
-        return " + ".join(f"coalesce(json_extract({payload}, '$.{key}'), 0)" for key in keys)  # fmt: skip
+        return " + ".join(f"coalesce(json_extract({payload}, '$.{key}'), 0)" for key in keys)
 
-    whole = of(*(f"turnTokenUsage.{key}" for key in ("inputTokens", "outputTokens", "otherUsage.inputTokens", "otherUsage.outputTokens")))  # fmt: skip
+    whole = of(*(f"turnTokenUsage.{key}" for key in ("inputTokens", "outputTokens", "otherUsage.inputTokens", "otherUsage.outputTokens")))
     return (
         f"CASE WHEN NOT json_valid({payload}) THEN 0 WHEN json_extract({payload}, '$.turnTokenUsage.inputTokens') IS NULL "
         f"THEN {of('tokenUsage.inputTokens', 'tokenUsage.outputTokens')} ELSE {whole} END"
@@ -201,11 +188,7 @@ def table_reader(
         if (origin is None or origin in queries) and schema in (None, "main"):
             if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_RECURSIVE):
                 return sqlite3.SQLITE_OK
-            if (
-                action == sqlite3.SQLITE_READ
-                and name in allowed
-                and column in allowed[name]
-            ):
+            if action == sqlite3.SQLITE_READ and name in allowed and column in allowed[name]:
                 return sqlite3.SQLITE_OK
             if action == sqlite3.SQLITE_FUNCTION and column in functions:
                 return sqlite3.SQLITE_OK
@@ -222,7 +205,7 @@ def thread_of(driver: str, session: str) -> str:
 
 def threads_of(driver: str, sessions: Collection[str]) -> dict[str, str]:
     table = "orchestration_v2_projection_provider_threads"
-    columns: _Columns = {table: dict.fromkeys(("thread_id", "driver", "updated_at", "payload_json"), "TEXT")}  # fmt: skip
+    columns: _Columns = {table: dict.fromkeys(("thread_id", "driver", "updated_at", "payload_json"), "TEXT")}
     native = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId') END"
     ask = f"SELECT its.value, thread_id FROM json_each(?) its CROSS JOIN {table} WHERE driver=? AND {native}=its.value AND {native} IS NOT NULL ORDER BY updated_at"
     with table_reader(columns, {}, functions=("json_extract", "json_valid")) as db:
@@ -260,11 +243,7 @@ type Instant = datetime | int | float
 
 def _model(instance: object, declared: object, executed: object) -> ModelAt | None:
     model = declared if executed is None else executed
-    if (
-        not isinstance(instance, str)
-        or not isinstance(model, str)
-        or not valid_selector(instance, model)
-    ):
+    if not isinstance(instance, str) or not isinstance(model, str) or not valid_selector(instance, model):
         return None
     return ModelAt(instance, model, "declared" if executed is None else "executed")
 
@@ -320,9 +299,7 @@ def models_at(
                 seen: set[int] = set()
                 rows = db.execute(_AT, (data,))
                 for pos, instance, declared, executed in rows:
-                    result[page[pos]] = (
-                        None if pos in seen else _model(instance, declared, executed)
-                    )
+                    result[page[pos]] = None if pos in seen else _model(instance, declared, executed)
                     seen.add(pos)
     except TimeoutError:
         if until is not None:
@@ -399,14 +376,14 @@ def working_in(folders: Collection[str]) -> dict[str, list[str]]:
 def held() -> tuple[set[str], set[str]]:
     turn = f"""SELECT 1 FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
                 WHERE r.thread_id = t.thread_id AND r.status IN {_ACTIVE}"""
-    ended = f"""{_field("t", "$.archivedAt")} IS NOT NULL OR {_field("t", "$.deletedAt")} IS NOT NULL OR {_field("t", "$.settledOverride")} IS 'settled'"""  # fmt: skip
+    ended = f"""{_field("t", "$.archivedAt")} IS NOT NULL OR {_field("t", "$.deletedAt")} IS NOT NULL OR {_field("t", "$.settledOverride")} IS 'settled'"""
     with reader() as db:
         db.set_authorizer(_sync_authorize)
         rows = db.execute(
             f"""SELECT {_field("t", "$.worktreePath")} AS folder, {_field("t", "$.branch")} FROM {_THREADS} t
                  WHERE folder IS NOT NULL AND (NOT ({ended}) OR EXISTS ({turn}))"""
         ).fetchall()
-    return {os.path.realpath(row[0]) for row in rows}, {row[1] for row in rows if row[1]}  # fmt: skip
+    return {os.path.realpath(row[0]) for row in rows}, {row[1] for row in rows if row[1]}
 
 
 def _check_sync(db: sqlite3.Connection) -> None:
@@ -414,12 +391,8 @@ def _check_sync(db: sqlite3.Connection) -> None:
         fields = db.execute(f"PRAGMA main.table_info({table})")
         if [r[1] for r in fields if r[5]] != [key]:
             raise HarnessError("t3_run_schema")
-    row = db.execute(
-        "SELECT sql FROM sqlite_schema WHERE type='index' AND name=?", (_FAILED,)
-    ).fetchone()
-    if not row or not re.search(
-        r"\bWHERE\s+type\s*=\s*'error'\s+AND\s+status\s*=\s*'failed'\s*$", row[0], re.I
-    ):
+    row = db.execute("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?", (_FAILED,)).fetchone()
+    if not row or not re.search(r"\bWHERE\s+type\s*=\s*'error'\s+AND\s+status\s*=\s*'failed'\s*$", row[0], re.I):
         raise HarnessError("t3_run_schema")
 
 
@@ -459,16 +432,9 @@ def status() -> str:
         with reader(ledger=True):
             return "ok"
     except HarnessError as exc:
-        return (
-            "source_missing" if exc.code == "t3_run_source_missing" else "shape_refused"
-        )
+        return "source_missing" if exc.code == "t3_run_source_missing" else "shape_refused"
     except sqlite3.Error as exc:
-        return (
-            "locked"
-            if getattr(exc, "sqlite_errorcode", 0)
-            in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-            else "shape_refused"
-        )
+        return "locked" if getattr(exc, "sqlite_errorcode", 0) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) else "shape_refused"
     except OSError:
         return "source_missing"
 
@@ -515,9 +481,7 @@ _READING = 3
 
 
 def run_rules_version() -> str:
-    return hashlib.sha256(
-        json.dumps([_READING, sorted(set(CONTENT_FILTER_CODES))]).encode()
-    ).hexdigest()[:16]
+    return hashlib.sha256(json.dumps([_READING, sorted(set(CONTENT_FILTER_CODES))]).encode()).hexdigest()[:16]
 
 
 def _failures(db: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
@@ -684,12 +648,8 @@ def read_page(
     try:
         with reader(ledger=True) as db:
             _prepare(db, salt)
-            migration = db.execute(
-                "SELECT max(migration_id) FROM effect_sql_migrations"
-            ).fetchone()[0]
-            maximum = int(
-                db.execute(f"SELECT max(rowid) FROM {_RUNS}").fetchone()[0] or 0
-            )
+            migration = db.execute("SELECT max(migration_id) FROM effect_sql_migrations").fetchone()[0]
+            maximum = int(db.execute(f"SELECT max(rowid) FROM {_RUNS}").fetchone()[0] or 0)
             if type(migration) is not int or (high is not None and maximum < high):
                 raise HarnessError("t3_run_source_changed")
             if high is None:
@@ -745,9 +705,7 @@ def run_at_cursor(high: int) -> tuple[str, str] | None:
     try:
         with reader(ledger=True, stable=True) as db:
             db.set_authorizer(_sync_authorize)
-            return db.execute(
-                f"SELECT run_id,thread_id FROM {_RUNS} WHERE rowid=?", (high,)
-            ).fetchone()
+            return db.execute(f"SELECT run_id,thread_id FROM {_RUNS} WHERE rowid=?", (high,)).fetchone()
     except sqlite3.Error, OSError, HarnessError:
         return None
 
@@ -760,9 +718,7 @@ def _prepare(db: sqlite3.Connection, salt: bytes) -> None:
     db.set_authorizer(_sync_authorize)
 
 
-def _collect(
-    db: sqlite3.Connection, ids: set[str], *, proof: bool = False
-) -> tuple[list[tuple[Any, ...]], list[tuple[str | None, str | None, int | None]]]:
+def _collect(db: sqlite3.Connection, ids: set[str], *, proof: bool = False) -> tuple[list[tuple[Any, ...]], list[tuple[str | None, str | None, int | None]]]:
     failures = _failures(db, list(ids))
     if proof and not all(failures.values()):
         raise HarnessError("t3_run_failure_missing")
@@ -778,18 +734,14 @@ def _collect(
             rejected.append(
                 (
                     run if isinstance(run, str) and _ID.fullmatch(run) else None,
-                    thread
-                    if isinstance(thread, str) and _ID.fullmatch(thread)
-                    else None,
+                    thread if isinstance(thread, str) and _ID.fullmatch(thread) else None,
                     ordinal if type(ordinal) is int else None,
                 )
             )
     return rows, rejected
 
 
-def _all_runs(
-    db: sqlite3.Connection, size: int, until: float
-) -> Generator[list[tuple[Any, ...]]]:
+def _all_runs(db: sqlite3.Connection, size: int, until: float) -> Generator[list[tuple[Any, ...]]]:
     keys = db.execute(f"SELECT run_id FROM {_RUNS} ORDER BY run_id COLLATE BINARY")
     previous = ""
     for page in batched(keys, size):
@@ -810,18 +762,14 @@ def _all_runs(
 
 
 @contextmanager
-def history(
-    *, salt: bytes, high: int, migration: int, size: int, until: float
-) -> Generator[tuple[str, Generator[list[tuple[Any, ...]]]]]:
+def history(*, salt: bytes, high: int, migration: int, size: int, until: float) -> Generator[tuple[str, Generator[list[tuple[Any, ...]]]]]:
     host = source_id(salt)
     try:
         with reader(ledger=True, stable=True) as db, deadline(db, until):
             _prepare(db, salt)
             if host != source_id(salt):
                 raise HarnessError("t3_run_source_changed")
-            found = db.execute(
-                "SELECT max(migration_id) FROM effect_sql_migrations"
-            ).fetchone()[0]
+            found = db.execute("SELECT max(migration_id) FROM effect_sql_migrations").fetchone()[0]
             if found != migration:
                 raise HarnessError("t3_run_migration_changed")
             if db.execute(f"SELECT max(rowid) FROM {_RUNS}").fetchone()[0] != high:

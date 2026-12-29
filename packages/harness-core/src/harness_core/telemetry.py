@@ -44,9 +44,7 @@ def db_path(config: paths.HarnessPaths) -> Path:
 
 
 @contextmanager
-def open_db(
-    config: paths.HarnessPaths, *, write: bool = False, timeout: float = 2.0
-) -> Any:
+def open_db(config: paths.HarnessPaths, *, write: bool = False, timeout: float = 2.0) -> Any:
     path = db_path(config)
     if not write and not path.is_file():
         yield None

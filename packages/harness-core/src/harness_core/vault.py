@@ -65,9 +65,8 @@ COMMANDS_S: Final = 30 * 86_400
 TYPED: Final = 5000
 _HERE: Final = (
     "CREATE TABLE IF NOT EXISTS typed(thread TEXT NOT NULL, at TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(thread, at, name)) STRICT",
-    "CREATE TABLE IF NOT EXISTS commands("
-    "thread TEXT NOT NULL, name TEXT NOT NULL, ref TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(thread, name)) STRICT",
-)  # fmt: skip
+    "CREATE TABLE IF NOT EXISTS commands(thread TEXT NOT NULL, name TEXT NOT NULL, ref TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(thread, name)) STRICT",
+)
 
 
 def _file(conf: paths.HarnessPaths) -> Path:
@@ -92,9 +91,7 @@ def _here(conf: paths.HarnessPaths) -> Generator[sqlite3.Connection]:
         db.close()
 
 
-def _asked[T](
-    conf: paths.HarnessPaths, do: Callable[[Server, Who], T], me: Who | None = None, *, free: bool = False
-) -> T:  # fmt: skip
+def _asked[T](conf: paths.HarnessPaths, do: Callable[[Server, Who], T], me: Who | None = None, *, free: bool = False) -> T:
     me = me or who(conf)
     if not free:
         allow(conf, me)
@@ -121,7 +118,7 @@ class Entry:
         _say(self._conf, self.name, self.version, ok)
 
 
-def _say(conf: paths.HarnessPaths, name: str, id_: str, ok: bool, at: int = 0) -> bool:  # fmt: skip
+def _say(conf: paths.HarnessPaths, name: str, id_: str, ok: bool, at: int = 0) -> bool:
     return _asked(conf, lambda v, _: vault_list.worked(v, name, id_, ok, at), free=True)
 
 
@@ -130,7 +127,7 @@ def using(conf: paths.HarnessPaths, name: str, *, what: str) -> Generator[Entry]
     held = _asked(conf, lambda v, me: vault_list.use(v, me, name, what))
     about = held.about
     hidden = tuple(one for one, is_hidden in about["fields"].items() if is_hidden)
-    yield Entry(name, tuple(about["pages"]), about["trusts"], held.values, hidden, about["id"], conf)  # fmt: skip
+    yield Entry(name, tuple(about["pages"]), about["trusts"], held.values, hidden, about["id"], conf)
 
 
 def give(
@@ -170,17 +167,15 @@ def take(
     said: Row = {"label": label, "what": what, "chat": chat or bool(at), "page": page}
     said |= {"fields": dict(fields), "shown": [*shown], "named": not at}
     trusts = trusts and allowed
-    got = _asked(conf, lambda v, me: vault_list.take(v, me, said, trusts=trusts), me, free=True)  # fmt: skip
+    got = _asked(conf, lambda v, me: vault_list.take(v, me, said, trusts=trusts), me, free=True)
     if at:
         with _here(conf) as db:
-            db.execute("INSERT OR IGNORE INTO typed(thread, at, name) VALUES(?, ?, ?)", (me.thread, at, got["name"]))  # fmt: skip
-            db.execute("DELETE FROM typed WHERE rowid <= (SELECT max(rowid) FROM typed) - ?", (TYPED,))  # fmt: skip
+            db.execute("INSERT OR IGNORE INTO typed(thread, at, name) VALUES(?, ?, ?)", (me.thread, at, got["name"]))
+            db.execute("DELETE FROM typed WHERE rowid <= (SELECT max(rowid) FROM typed) - ?", (TYPED,))
     return got | {"may": allowed, "never": me.agent in rules.never, "trusts": trusts}
 
 
-def typed_names(
-    conf: paths.HarnessPaths, words: Collection[tuple[str, object]]
-) -> dict[tuple[str, str], list[str]]:
+def typed_names(conf: paths.HarnessPaths, words: Collection[tuple[str, object]]) -> dict[tuple[str, str], list[str]]:
     asked = [(thread, str(at)) for thread, at in words]
     if not asked or not _file(conf).exists():
         return {}
@@ -197,7 +192,7 @@ def _renamed(conf: paths.HarnessPaths, name: str, to: str) -> None:
     if _file(conf).exists():
         with _here(conf) as db:
             if to:
-                db.execute("UPDATE OR IGNORE typed SET name = ? WHERE name = ?", (to, name))  # fmt: skip
+                db.execute("UPDATE OR IGNORE typed SET name = ? WHERE name = ?", (to, name))
                 both = """INSERT INTO commands(thread, name, ref, at) SELECT thread, ?, ref, at FROM commands WHERE name = ?
                           ON CONFLICT DO UPDATE SET ref = excluded.ref, at = excluded.at WHERE excluded.at >= at"""
                 db.execute(both, (to, name))
@@ -253,7 +248,7 @@ def site(
 ) -> Site:
     me = who(conf)
     me = me._replace(agent=agent or me.agent)
-    said: Row = {"name": name, "add": add, "remove": remove, "trusts": trusts, "person": person}  # fmt: skip
+    said: Row = {"name": name, "add": add, "remove": remove, "trusts": trusts, "person": person}
     got = _asked(conf, lambda v, me: vault_list.site(v, me, said), me)
     if remove or trusts is False:
         _session(conf, name)
@@ -300,7 +295,7 @@ def take_out(conf: paths.HarnessPaths, name: str) -> None:
 
 def signed_in(conf: paths.HarnessPaths, name: str) -> list[str]:
     rows = uses(conf, name, most=TYPED)
-    begun = {row["machine"] for row in rows if row["for"].startswith(vault_list.SIGN_IN)}  # fmt: skip
+    begun = {row["machine"] for row in rows if row["for"].startswith(vault_list.SIGN_IN)}
     return sorted(begun - {vault_rules.here(conf)})
 
 
@@ -343,6 +338,6 @@ def run(
             last = "INSERT OR REPLACE INTO commands(thread, name, ref, at) VALUES(?, ?, ?, ?)"
             db.execute(last, (me.thread, name, entry.version, now))
         env = {one.variable: _field(entry, one) for one in places if not one.file}
-        files_ = {one.variable: _field(entry, one).encode() for one in places if one.file}  # fmt: skip
+        files_ = {one.variable: _field(entry, one).encode() for one in places if one.file}
         hide = [entry.fields[one] for one in entry.hidden]
-        return creds.run_with(conf, command, env=env, files_=files_, hide=hide, limit=limit)  # fmt: skip
+        return creds.run_with(conf, command, env=env, files_=files_, hide=hide, limit=limit)

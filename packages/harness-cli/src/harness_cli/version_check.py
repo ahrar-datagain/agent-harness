@@ -33,9 +33,33 @@ class Check:
     def run(self, name: str, size: Sequence[str], command: Sequence[str]) -> Row:
         file = self.at / f"{name}.json"
         file.unlink(missing_ok=True)
-        call = [sys.executable, "-m", "harness_cli", "run", "--on", "auto", "--commit", self.commit, "--for", "release", "--wait", "20m", "--limit", "10m", "--disk", "1", "--label", f"{self.commit[:8]} {name}", *size, "--report", str(file), "--", *command]  # fmt: skip
+        call = [
+            sys.executable,
+            "-m",
+            "harness_cli",
+            "run",
+            "--on",
+            "auto",
+            "--commit",
+            self.commit,
+            "--for",
+            "release",
+            "--wait",
+            "20m",
+            "--limit",
+            "10m",
+            "--disk",
+            "1",
+            "--label",
+            f"{self.commit[:8]} {name}",
+            *size,
+            "--report",
+            str(file),
+            "--",
+            *command,
+        ]
         with (self.at / f"{name}.log").open("wb") as log:
-            subprocess.run(call, cwd=self.root, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=3000)  # fmt: skip
+            subprocess.run(call, cwd=self.root, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=3000)
         try:
             found = results.read_report(file)
         except HarnessError:
@@ -43,11 +67,11 @@ class Check:
         return found if found.get("commit") == self.commit else {}
 
     def verdict(self) -> Verdict:
-        its = self.run("rules", ["--cores", "2", "--memory", "5"], ["sh", "-c", _ALL % "\n".join(RULES)])  # fmt: skip
+        its = self.run("rules", ["--cores", "2", "--memory", "5"], ["sh", "-c", _ALL % "\n".join(RULES)])
         if its.get("outcome") != "finished":
             return Verdict(NONE, (f"the rules: {its.get('reason') or 'no report'}",))
         if not its["exit_code"]:
             return Verdict(GREEN, ())
         said = (self.at / "rules.log").read_text(errors="replace").splitlines()
-        red = [f"{x.removeprefix('FAIL ')} says no" for x in said if x.startswith("FAIL ")]  # fmt: skip
+        red = [f"{x.removeprefix('FAIL ')} says no" for x in said if x.startswith("FAIL ")]
         return Verdict(RED, tuple(red or ["a rule says no"]))

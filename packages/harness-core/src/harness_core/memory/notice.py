@@ -10,7 +10,7 @@ from harness_core import history_state, paths, radar, workspace_policy
 from harness_core.errors import HarnessError, render
 from harness_core.memory import folders, notes, stores
 
-HINT: Final = "Known here: {count} dated notes (`harness memory find` with five to ten related words){said}. Ask before you ask your user."  # fmt: skip
+HINT: Final = "Known here: {count} dated notes (`harness memory find` with five to ten related words){said}. Ask before you ask your user."
 SAID: Final = " and all that was said (`harness history find`)"
 _LONG_S: Final = 86_400
 WARN_SHARE: Final = 0.8
@@ -19,10 +19,7 @@ WARN_SHARE: Final = 0.8
 def hint(config: paths.HarnessPaths, workspace: Path, warns: bool = True) -> str:
     try:
         mine = given(config, workspace, stores.caller())
-        counts = [
-            (store.origin, len(_listing(store, notes.credential_word).notes))
-            for store in mine
-        ]
+        counts = [(store.origin, len(_listing(store, notes.credential_word).notes)) for store in mine]
     except HarnessError as exc:
         if warns and exc.code.startswith("workspace_policy"):
             return "Notes warning · " + render(exc)
@@ -38,9 +35,7 @@ def hint(config: paths.HarnessPaths, workspace: Path, warns: bool = True) -> str
     return HINT.format(count=f"{count:,}", said=said)
 
 
-def given(
-    config: paths.HarnessPaths, workspace: Path, provider: str
-) -> list[stores.Store]:
+def given(config: paths.HarnessPaths, workspace: Path, provider: str) -> list[stores.Store]:
     found = [
         *stores.project_stores(config, workspace),
         stores.machine_store(config),
@@ -49,9 +44,7 @@ def given(
     return [s for s in found if s.present and stores.may_read(s, provider)]
 
 
-def _listing(
-    store: stores.Store, closed: Callable[[str], bool] = notes.credential_named
-) -> folders.Listing:
+def _listing(store: stores.Store, closed: Callable[[str], bool] = notes.credential_named) -> folders.Listing:
     with folders.opened(store) as top:
         return folders.listing(top, closed)
 
@@ -63,9 +56,7 @@ class IndexFile:
 
     @property
     def share(self) -> float:
-        return max(
-            self.bytes / notes.INDEX_BUDGET_BYTES, self.lines / notes.INDEX_BUDGET_LINES
-        )
+        return max(self.bytes / notes.INDEX_BUDGET_BYTES, self.lines / notes.INDEX_BUDGET_LINES)
 
 
 def index_file(store: stores.Store) -> IndexFile | None:
@@ -87,27 +78,17 @@ class Health:
 
 @radar.one_look()
 def health(config: paths.HarnessPaths, workspace: Path, provider: str) -> Health | None:
-    unclear = [
-        store
-        for store in stores.project_stores(config, workspace)
-        if store.unclear and os.path.lexists(store.folder)
-    ]
+    unclear = [store for store in stores.project_stores(config, workspace) if store.unclear and os.path.lexists(store.folder)]
     mine = given(config, workspace, provider)
     count = 0
     problems: list[tuple[str, str]] = [
         (
             f"Nobody gets the notes in {store.folder}: {store.why}.",
-            f"Look at {workspace_policy.shown(store.doubt)}."
-            if store.doubt
-            else "Run harness memory status.",
+            f"Look at {workspace_policy.shown(store.doubt)}." if store.doubt else "Run harness memory status.",
         )
         for store in unclear
     ]
-    if (
-        (origin := stores.copy_store(config).origin)
-        and origin.why
-        and time.time() - origin.at > _LONG_S
-    ):
+    if (origin := stores.copy_store(config).origin) and origin.why and time.time() - origin.at > _LONG_S:
         problems.append((f"{origin.behind}.", "Run harness memory status."))
     for store in mine:
         seen = _listing(store)

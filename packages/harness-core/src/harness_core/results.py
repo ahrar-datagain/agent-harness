@@ -53,9 +53,7 @@ def judge(rows: Sequence[Sequence[str]]) -> dict[str, Any]:
         wrong.append(("broke off", ""))
     results = sorted([*row] for row in rows if row[0] in ENDS)
     versions: dict[str, set[str]] = {}
-    for program, _, version in (
-        name.partition(" ") for said, name in rows if said == "with"
-    ):
+    for program, _, version in (name.partition(" ") for said, name in rows if said == "with"):
         versions.setdefault(program, set()).add(version)
     runtimes = {program: sorted(those) for program, those in versions.items()}
     if not _told(runtimes):
@@ -100,14 +98,7 @@ def _seconds(rows: Sequence[Sequence[str]]) -> dict[str, float]:
 def _told(runtimes: dict[str, list[str]]) -> bool:
     known = tools.VERSION.fullmatch
     pythons, every = runtimes.get("python", []), [*runtimes.values()]
-    return (
-        bool(pythons)
-        and all(map(known, pythons))
-        and all(
-            those and all(known(one) or one in ("none", "unknown") for one in those)
-            for those in every
-        )
-    )
+    return bool(pythons) and all(map(known, pythons)) and all(those and all(known(one) or one in ("none", "unknown") for one in those) for those in every)
 
 
 def ready(rows: Any, done: Outcome) -> bool:
@@ -163,9 +154,7 @@ def _fits(row: dict[str, Any]) -> bool:
             return False
     if row["outcome"] == "refused":
         return type(row["reason"]) is str
-    end = Outcome.read(
-        {key: row.get(key) if key in USAGE else row[key] for key in OUTCOME}
-    )
+    end = Outcome.read({key: row.get(key) if key in USAGE else row[key] for key in OUTCOME})
     if row["proof"] not in ("tests", "exit_code"):
         return False
     if row["proof"] == "tests" or "commit" in row or "machine" in row:
@@ -173,9 +162,9 @@ def _fits(row: dict[str, Any]) -> bool:
         if not sent or type(row["machine"]) is not str or not row["machine"]:
             return False
     had, changed = row.get("tools", {}), row.get("changed", [])
-    if not exactly([*had, *had.values()], [""]) or not ready(row.get("prepare", []), end):  # fmt: skip
+    if not exactly([*had, *had.values()], [""]) or not ready(row.get("prepare", []), end):
         return False
-    if not all(tools.fits(*one) for one in had.items()) or not exactly(changed, [["", ""]]):  # fmt: skip
+    if not all(tools.fits(*one) for one in had.items()) or not exactly(changed, [["", ""]]):
         return False
     if row["proof"] == "exit_code" or end.outcome != "finished":
         return True
@@ -198,9 +187,7 @@ def _fits(row: dict[str, Any]) -> bool:
         and len({*names} & {*others}) == len(others)
         and len(seen["not_passed"]) == seen["failed"]
         and len(seen["skipped_names"]) == seen["skipped"]
-        and all(
-            seen[key] == sorted(seen[key]) for key in ("not_passed", "skipped_names")
-        )
+        and all(seen[key] == sorted(seen[key]) for key in ("not_passed", "skipped_names"))
         and seen["results"] == _digest(sorted(ends))
         and all(side == "only in the folder" for side, _ in row["changed"])
         and end.looked

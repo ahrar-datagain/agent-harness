@@ -23,10 +23,7 @@ _URL: Final = re.compile(r"([a-z][a-z0-9+.-]*)://([^/]*)(/.*)?", re.IGNORECASE)
 _SCP: Final = re.compile(r"(?:[^@/:\s]+@)?(\[[^\]]+\]|[^/:\s]+):(.+)")
 _USUAL: Final = {"http": "80", "https": "443", "git": "9418"}
 _FIRST: Final = ("rev-list", "--first-parent", "--max-parents=0", "HEAD")
-_ASK: Final = (
-    "git ls-remote --get-url origin; git rev-parse --path-format=absolute --git-common-dir;"
-    f' echo "$(git {" ".join(_FIRST)} | tail -n 1)."'
-)
+_ASK: Final = f'git ls-remote --get-url origin; git rev-parse --path-format=absolute --git-common-dir; echo "$(git {" ".join(_FIRST)} | tail -n 1)."'
 
 
 class Leads(NamedTuple):
@@ -41,9 +38,9 @@ def git(repo: Path, *args: str) -> str:
 
 def _run(call: Sequence[str], seconds: float, text: str | None = None) -> str:
     env = {key: value for key, value in os.environ.items() if key[:4] != "GIT_"}
-    more: dict[str, Any] = {"stdin": subprocess.DEVNULL} if text is None else {"input": text}  # fmt: skip
+    more: dict[str, Any] = {"stdin": subprocess.DEVNULL} if text is None else {"input": text}
     try:
-        done = subprocess.run(call, capture_output=True, text=True, env=env, timeout=seconds, **more)  # fmt: skip
+        done = subprocess.run(call, capture_output=True, text=True, env=env, timeout=seconds, **more)
     except OSError, subprocess.SubprocessError, ValueError:
         return ""
     return done.stdout.strip() if done.returncode == 0 else ""
@@ -59,7 +56,7 @@ def of(conf: paths.HarnessPaths, repo: Path) -> tuple[str, str]:
     for _ in range(HOPS):
         found = _leads(conf, url, repo) if url else _elsewhere(conf, repo)
         if found is None:
-            folder = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")  # fmt: skip
+            folder = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
             return name, _root(vault_rules.here(conf), folder, first(repo))
         if found.host:
             return name, f"{found.host}/{found.path}"
@@ -103,7 +100,7 @@ def _leads(conf: paths.HarnessPaths, url: str, repo: Path) -> Leads:
         host = host.rpartition("@")[2]
         if at := re.search(r":(\d*)\Z", host):
             host, port = host[: at.start()], at[1]
-        path = unquote(re.sub("%2f", "%252F", path, flags=re.IGNORECASE), errors="surrogateescape")  # fmt: skip
+        path = unquote(re.sub("%2f", "%252F", path, flags=re.IGNORECASE), errors="surrogateescape")
         if scheme == "file":
             return Leads("", path)
         path = path[1:] if path.startswith("/~") else path
@@ -133,7 +130,7 @@ def _behind(host: str, port: str) -> str:
     else:
         port = all_.get("port", port)
     parts = [real] + [port] * (port not in ("", "22"))
-    ways = [re.sub(r"[^\s,@/]+@", "", all_.get(one, "none")) for one in ("proxyjump", "proxycommand")]  # fmt: skip
+    ways = [re.sub(r"[^\s,@/]+@", "", all_.get(one, "none")) for one in ("proxyjump", "proxycommand")]
     if {*ways} != {"none"}:
         way = hashlib.sha256("\n".join(ways).encode()).hexdigest()
         parts.append(f"way-{way[:12]}")
@@ -148,7 +145,7 @@ def _ours(conf: paths.HarnessPaths, host: str) -> str:
 
 
 def _there(conf: paths.HarnessPaths, at: Leads) -> str:
-    file, key, now = conf.state / "vault" / "origins.json", f"{at.machine}:{at.path}", time.time()  # fmt: skip
+    file, key, now = conf.state / "vault" / "origins.json", f"{at.machine}:{at.path}", time.time()
     kept: dict[str, list[Any]] = {}
     with suppress(HarnessError):
         kept = cast(dict[str, list[Any]], files.read_state(file))
@@ -169,7 +166,7 @@ def _asked(conf: paths.HarnessPaths, at: Leads) -> str:
     there = machines.reach(row)
     home = "~/" if at.path.startswith("~/") else ""
     command = f"cd {home}{shlex.quote(at.path.removeprefix('~/'))} && {{ {_ASK}; }}"
-    out = _run([*there.reach, there.shell or command], ASK_S, f"{command}\nexit\n" if there.shell else None)  # fmt: skip
+    out = _run([*there.reach, there.shell or command], ASK_S, f"{command}\nexit\n" if there.shell else None)
     lines = out.splitlines()[-3:]
     if len(lines) < 3 or not lines[1].startswith("/") or lines[2][-1:] != ".":
         return ""

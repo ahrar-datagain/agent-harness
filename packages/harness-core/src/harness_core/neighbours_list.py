@@ -77,9 +77,7 @@ _DAY: Final = re.compile(r"\d{4}-\d\d-\d\d", re.ASCII)
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 
 _ENDS: Final = re.compile(r"[0-9a-f]{7,40}(\.\.[0-9a-f]{7,40})?")
-_PULL: Final = re.compile(
-    r"https://github\.com/[\w.-]{1,100}/[\w.-]{1,100}/pull/\d{1,9}", re.ASCII
-)
+_PULL: Final = re.compile(r"https://github\.com/[\w.-]{1,100}/[\w.-]{1,100}/pull/\d{1,9}", re.ASCII)
 
 
 class Part(NamedTuple):
@@ -115,7 +113,7 @@ def keep_all(db: Any, now: float, said: Mapping[str, object]) -> None:
 
 def woke(db: Any, heard: Mapping[str, float], now: float) -> None:
     known = dict(db.execute("SELECT id, heard FROM machines"))
-    new = {id_: at for id_, at in heard.items() if at - known.get(id_, 0.0) > neighbours.SILENT_S}  # fmt: skip
+    new = {id_: at for id_, at in heard.items() if at - known.get(id_, 0.0) > neighbours.SILENT_S}
     if new:
         last = migration_view.kept(db, "awake").get("awake", {})
         keep(db, now, awake={id_: at for id_, at in last.items() if id_ in known} | new)
@@ -149,11 +147,7 @@ def _id_or_none(said: object) -> str:
 
 
 def _time(said: object) -> float:
-    if (
-        isinstance(said, bool)
-        or not isinstance(said, int | float)
-        or not -LATEST < said < LATEST
-    ):
+    if isinstance(said, bool) or not isinstance(said, int | float) or not -LATEST < said < LATEST:
         raise ValueError("no time")
     return said
 
@@ -164,9 +158,7 @@ def _number(said: object) -> int:
     return said
 
 
-def _table[T](
-    said: object, key: Callable[[str], str], one: Callable[[Any], T]
-) -> dict[str, T]:
+def _table[T](said: object, key: Callable[[str], str], one: Callable[[Any], T]) -> dict[str, T]:
     if not isinstance(said, dict):
         raise ValueError("no table")
     return {key(name): one(value) for name, value in cast(Row, said).items()}
@@ -201,10 +193,7 @@ def _made(said: Any) -> list[Any]:
 
 def _person(said: Row) -> Row:
     return {
-        "ranges": [
-            [_id_or_none(key), _texts(400)(path), _time(at), _number(a), _number(b)]
-            for key, path, at, a, b in said.get("ranges", ())
-        ],
+        "ranges": [[_id_or_none(key), _texts(400)(path), _time(at), _number(a), _number(b)] for key, path, at, a, b in said.get("ranges", ())],
         "keys": _table(said["keys"], _id, _made),
         "loose": _table(said["loose"], _texts(400), _places),
     }
@@ -274,13 +263,9 @@ def _offer(said: Any) -> Row:
             **{k: _time(said[k]) for k in ("t3_main", "t3_at") if k in said},
             **({"t3_wal": _number(said["t3_wal"])} if "t3_wal" in said else {}),
             **{key: bool(said.get(key)) for key in ("takes", "last")},
-            "used": _table(
-                said.get("used", {}), _id, partial(_table, key=_id, one=limit)
-            ),
+            "used": _table(said.get("used", {}), _id, partial(_table, key=_id, one=limit)),
             "read": _table(said.get("read", {}), _id, _time),
-            "capacity": _table(
-                said.get("capacity", {}), _id, partial(_table, key=_id, one=measured)
-            ),
+            "capacity": _table(said.get("capacity", {}), _id, partial(_table, key=_id, one=measured)),
             "reader_slots": _number(said.get("reader_slots", 0)),
             "fresh": _fresh_targets(said.get("fresh", {})),
             **machine_share.clean(said),
@@ -389,7 +374,7 @@ def _desk(said: Any) -> Row:
     from harness_core.desk import LETTERS
 
     def literal(value: object) -> str:
-        return value if isinstance(value, str) and len(value) <= LETTERS and value.isprintable() else ""  # fmt: skip
+        return value if isinstance(value, str) and len(value) <= LETTERS and value.isprintable() else ""
 
     def route(row: Row) -> Row:
         from harness_core.desk import FOLLOW, ONCE
@@ -411,11 +396,7 @@ def _desk(said: Any) -> Row:
             **{key: _texts(400)(row[key]) for key in ("text", "file")},
             **{"branch": _ref(row["branch"]), "tip": _id_or_none(row["tip"])},
             **{"ready": int(bool(row["ready"])), "at": _time(row["at"])},
-            **(
-                {"said": _time(row["said"])}
-                if 0 < (row.get("said") or 0) < row["at"]
-                else {}
-            ),
+            **({"said": _time(row["said"])} if 0 < (row.get("said") or 0) < row["at"] else {}),
         }
 
     def ask(row: Row) -> Row:
@@ -508,7 +489,7 @@ def _readings(said: Any) -> Row:
 
         its = {key: _texts(160)(row[key]) for key in ("unit", "joined")}
         target = target_from(row["target"])
-        return {**its, "lead": _id(row["lead"]), "target": target, "at": _time(row["at"])}  # fmt: skip
+        return {**its, "lead": _id(row["lead"]), "target": target, "at": _time(row["at"])}
 
     def stop(row: Row) -> Row:
         its = {"who": _id_or_none(row["who"]), "unit": _texts(160)(row["unit"])}
@@ -573,7 +554,7 @@ def said_of(row: Any) -> list[Any]:
     place, line, nth, unit, yes, ids, at, who, model = row
     about = _texts(400)(place), _number(line), _number(nth), _texts(60)(unit)
     whose = _addresses(who) if who.strip() else ""
-    return [*about, int(bool(yes)), text(_list(json.loads(ids), _commits)), _time(at), whose, _texts(120)(model)]  # fmt: skip
+    return [*about, int(bool(yes)), text(_list(json.loads(ids), _commits)), _time(at), whose, _texts(120)(model)]
 
 
 def _pair(both: Any) -> list[str]:
@@ -599,9 +580,7 @@ def _board(said: Any) -> Row:
     form = board.Forms(_id, _time, _texts(160), _those)
     with suppress(*ODD):
         return board.plain(said, form)
-    return (
-        {"unread": "it says its part in a form that isn't known here"} if said else {}
-    )
+    return {"unread": "it says its part in a form that isn't known here"} if said else {}
 
 
 def _linked(said: Any) -> Row:
@@ -628,14 +607,14 @@ def which_versions(said: Any) -> Row:
 
     def one(row: Row) -> Row:
         times = {key: _time(row[key]) for key in ("since", "seen", "back")}
-        return {"has": _id(row["has"]), "why": _texts(120)(row["why"]), "id": _id_or_none(row.get("id", "")), **times}  # fmt: skip
+        return {"has": _id(row["has"]), "why": _texts(120)(row["why"]), "id": _id_or_none(row.get("id", "")), **times}
 
     def out(row: Any) -> list[Any]:
         version, at, gone = row
         return [_id(version), _time(at), bool(gone)]
 
     with suppress(*ODD):
-        return {"of": _table(said["of"], _texts(60), one), "out": _list(said["out"], out)}  # fmt: skip
+        return {"of": _table(said["of"], _texts(60), one), "out": _list(said["out"], out)}
     return {}
 
 
@@ -658,16 +637,16 @@ def _numbers(said: Row) -> Row:
 
     def project(row: Row) -> Row:
         rows = _table(row["days"], day, lambda one: [*map(_number, one)])
-        return {"name": _texts(80)(row["name"]), "repos": _ids(row["repos"]), "days": rows}  # fmt: skip
+        return {"name": _texts(80)(row["name"]), "repos": _ids(row["repos"]), "days": rows}
 
     def repository(row: Row) -> Row:
         return {"name": _texts(80)(row["name"]), "days": _table(row["days"], day, went)}
 
     def examples(rows: Any) -> dict[str, Any]:
-        return _table(rows, _id, lambda some: _list(some, lambda one: [*map(_id_or_none, one)]))  # fmt: skip
+        return _table(rows, _id, lambda some: _list(some, lambda one: [*map(_id_or_none, one)]))
 
     def began(rows: Any) -> dict[str, Any]:
-        return _table(rows, day, lambda some: _list(some, lambda one: [*map(_number, one)]))  # fmt: skip
+        return _table(rows, day, lambda some: _list(some, lambda one: [*map(_number, one)]))
 
     def acted(row: Any) -> list[Any]:
         at, what = row
@@ -681,9 +660,7 @@ def _numbers(said: Row) -> Row:
         "noted": day(said.get("noted", said["until"])),
         "projects": _table(said["projects"], _id, project),
         "repos": _table(said["repos"], _id, repository),
-        "examples": _table(
-            said["examples"], _id, lambda one: _table(one, day, examples)
-        ),  # fmt: skip
+        "examples": _table(said["examples"], _id, lambda one: _table(one, day, examples)),
         "spent": _table(said["spent"], day, _number),
         "acted": _table(said["acted"], _id, acted),
         "began": _table(said.get("began", {}), _id, began),
@@ -711,12 +688,12 @@ def _tried(said: Row) -> Row:
 
     def found(row: Any) -> list[Any]:
         says, why, at, with_, without, words = row
-        return [name(says), _texts(80)(why), _time(at), numbers(2)(with_), numbers(2)(without), _number(words)]  # fmt: skip
+        return [name(says), _texts(80)(why), _time(at), numbers(2)(with_), numbers(2)(without), _number(words)]
 
     def decided(row: Row) -> Row:
         if not row:
             return {}
-        return {"at": _time(row["at"]), "trial": trial(row["trial"]), "found": _table(row["found"], name, found)}  # fmt: skip
+        return {"at": _time(row["at"]), "trial": trial(row["trial"]), "found": _table(row["found"], name, found)}
 
     if not said:
         return {}
@@ -824,18 +801,14 @@ def greeting(said: Row) -> Row:
             "id": _id_or_none(said["id"]),
             "name": _texts(60)(said["name"]),
             "machines": _table(said["machines"], _id, machine),
-            "gaps": _table(
-                said.get("gaps", {}), _id, partial(_table, key=_id, one=_number)
-            ),
+            "gaps": _table(said.get("gaps", {}), _id, partial(_table, key=_id, one=_number)),
         }
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
 
 
 def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
-    refused: dict[str, dict[str, str]] = migration_view.kept(db, "refused").get(
-        "refused", {}
-    )
+    refused: dict[str, dict[str, str]] = migration_view.kept(db, "refused").get("refused", {})
     before = text(refused)
     new: list[tuple[str, str, int, float, bytes]] = []
     for row in cast(list[Any], rows) if isinstance(rows, list) else []:
@@ -862,9 +835,7 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
             if len(bad) < MOST:
                 bad[threads.one_line(name, 80)] = why
     has = {(machine, name): (number, door) for machine, name, number, door in doors(db)}
-    better = [
-        row for row in new if (row[2], door_of(row[4])) > has.get(row[:2], (-1, 0))
-    ]
+    better = [row for row in new if (row[2], door_of(row[4])) > has.get(row[:2], (-1, 0))]
     db.executemany(
         """INSERT INTO parts(machine, name, number, at, said) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
            DO UPDATE SET number = ?3, at = ?4, said = ?5 WHERE number <= ?3""",
@@ -897,21 +868,17 @@ def door_of(said: bytes) -> int:
 
 def renews(db: Any, machine: str) -> None:
     ask = "SELECT name, said FROM parts WHERE machine = ?"
-    old = [row for row in db.execute(ask, (machine,)).fetchall() if door_of(row[1]) < DOOR]  # fmt: skip
-    rows = [(packed(said, said["made"]), machine, name) for name, raw in old for said, why in [_known(name, raw)] if not why]  # fmt: skip
+    old = [row for row in db.execute(ask, (machine,)).fetchall() if door_of(row[1]) < DOOR]
+    rows = [(packed(said, said["made"]), machine, name) for name, raw in old for said, why in [_known(name, raw)] if not why]
     db.executemany("UPDATE parts SET said = ? WHERE machine = ? AND name = ?", rows)
 
 
 def doors(db: Any) -> list[tuple[str, str, int, int]]:
     rows = db.execute("SELECT machine, name, number, said FROM parts").fetchall()
-    return [
-        (machine, name, number, door_of(said)) for machine, name, number, said in rows
-    ]
+    return [(machine, name, number, door_of(said)) for machine, name, number, said in rows]
 
 
-def say(
-    db: Any, machine: str, said: Mapping[str, Row], now: float, first: int = 0
-) -> set[str]:
+def say(db: Any, machine: str, said: Mapping[str, Row], now: float, first: int = 0) -> set[str]:
     before = own(db, machine)
     rows: list[tuple[str, str, int, float, bytes]] = []
     for name, one in said.items():
@@ -940,48 +907,31 @@ def keep_roles(db: Any, now: float, received: Sequence[str] = ()) -> None:
             OR (k.said ->> 'at') IS NOT p.at
             OR p.machine IN (SELECT value FROM json_each(?)))"""
     changes: Row = {}
-    for machine, number, at, raw in db.execute(
-        missing, (json.dumps(received),)
-    ).fetchall():
+    for machine, number, at, raw in db.execute(missing, (json.dumps(received),)).fetchall():
         one, why = _known(THREADS, raw)
         if why:
             continue
-        roles = {
-            key: one[key]
-            for key in ("made", "threads", "moved", "moving", "trouble", "unread")
-        }
+        roles = {key: one[key] for key in ("made", "threads", "moved", "moving", "trouble", "unread")}
         roles["number"], roles["at"] = number, at
         roles["heard"] = {}
         roles["waits"] = {"held": one["waits"].get("held", ())}
         own = one["desk"]
         targets = {
             *one["moved"].values(),
-            *(
-                to
-                for old, to, _ in own.get("heirs", ())
-                if not old.startswith(desk.LED)
-            ),
+            *(to for old, to, _ in own.get("heirs", ()) if not old.startswith(desk.LED)),
         }
         changes["leaders:" + machine] = {
             "number": number,
             "at": at,
             "to": sorted(targets),
         }
-        candidates = {
-            name
-            for name, row in one["threads"].items()
-            if row["title"].casefold().startswith("captain")
-        }
+        candidates = {name for name, row in one["threads"].items() if row["title"].casefold().startswith("captain")}
         roles["candidates"] = sorted(candidates)
         candidates.update(one["moved"])
         lines = [line for line in own.get("lines", ()) if line["thread"] in candidates]
         keys = {desk.key(line["thread"], line["unit"]) for line in lines}
         roles["desk"] = {
-            "led": {
-                name: by
-                for name, by in own.get("led", {}).items()
-                if name in candidates
-            },
+            "led": {name: by for name, by in own.get("led", {}).items() if name in candidates},
             "heirs": own.get("heirs", ()),
             "left": own.get("left", {}),
             "lines": lines,
@@ -1027,42 +977,26 @@ class World:
     machines: dict[str, tuple[str, float, float]]
     people: dict[Address, Row] = field(default_factory=dict[Address, Row])
     moved: dict[Address, Address] = field(default_factory=dict[Address, Address])
-    heard: dict[tuple[Address, Address], float] = field(
-        default_factory=dict[tuple[Address, Address], float]
-    )
+    heard: dict[tuple[Address, Address], float] = field(default_factory=dict[tuple[Address, Address], float])
     names: dict[str, str] = field(default_factory=dict[str, str])
-    changes: dict[tuple[str, str], dict[Address, dict[str, float]]] = field(
-        default_factory=dict[tuple[str, str], dict[Address, dict[str, float]]]
-    )
-    ranges: dict[tuple[str, str], list[tuple[Address, float, int, int]]] = field(
-        default_factory=dict[tuple[str, str], list[tuple[Address, float, int, int]]]
-    )
+    changes: dict[tuple[str, str], dict[Address, dict[str, float]]] = field(default_factory=dict[tuple[str, str], dict[Address, dict[str, float]]])
+    ranges: dict[tuple[str, str], list[tuple[Address, float, int, int]]] = field(default_factory=dict[tuple[str, str], list[tuple[Address, float, int, int]]])
     offers: dict[str, Row] = field(default_factory=dict[str, Row])
     pulls: dict[str, Row] = field(default_factory=dict[str, Row])
-    linked: dict[str, list[list[str]]] = field(
-        default_factory=dict[str, list[list[str]]]
-    )
+    linked: dict[str, list[list[str]]] = field(default_factory=dict[str, list[list[str]]])
     over: dict[str, float] = field(default_factory=dict[str, float])
-    left: dict[str, tuple[float, float]] = field(
-        default_factory=dict[str, tuple[float, float]]
-    )
+    left: dict[str, tuple[float, float]] = field(default_factory=dict[str, tuple[float, float]])
     holds: dict[str, int] = field(default_factory=dict[str, int])
     covered: dict[str, float] = field(default_factory=dict[str, float])
     lacks: dict[str, str] = field(default_factory=dict[str, str])
     more: int = 0
-    waits: dict[Address, tuple[int, float, bool, bool]] = field(
-        default_factory=dict[Address, tuple[int, float, bool, bool]]
-    )
+    waits: dict[Address, tuple[int, float, bool, bool]] = field(default_factory=dict[Address, tuple[int, float, bool, bool]])
     full: dict[str, str] = field(default_factory=dict[str, str])
     unread: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
-    whose: dict[tuple[str, str], set[str]] = field(
-        default_factory=dict[tuple[str, str], set[str]]
-    )
+    whose: dict[tuple[str, str], set[str]] = field(default_factory=dict[tuple[str, str], set[str]])
     odd: list[list[Any]] = field(default_factory=list[list[Any]])
 
-    def add(
-        self, id_: str, path: str, who: Address, places: Mapping[str, float]
-    ) -> None:
+    def add(self, id_: str, path: str, who: Address, places: Mapping[str, float]) -> None:
         for place, when in places.items():
             at = self.changes.setdefault((id_, path), {}).setdefault(who, {})
             at[place] = max(at.get(place, 0.0), when)
@@ -1124,10 +1058,7 @@ def placement(db: Any) -> World:
     for part in reports:
         if part.machine in known.machines:
             known.offers[part.machine] = _by_our_clock(part.said["offer"], part.shift)
-            known.people.update(
-                ((part.machine, who), _by_now(row, part.shift, now))
-                for who, row in part.said["threads"].items()
-            )
+            known.people.update(((part.machine, who), _by_now(row, part.shift, now)) for who, row in part.said["threads"].items())
     return known
 
 
@@ -1167,16 +1098,12 @@ def world(db: Any, here: str) -> tuple[World, Found]:
         all_, found = used(fits)
         all_.odd = odd["of"]
     for machine, of in bad.items():
-        why = (
-            f"{len(of)} parts of what it says cannot be read here ({[*of.values()][0]})"
-        )
+        why = f"{len(of)} parts of what it says cannot be read here ({[*of.values()][0]})"
         all_.unread.setdefault(machine, []).append(why)
     return all_, found
 
 
-def _world(
-    machines: Mapping[str, tuple[str, float, float]], rows: Iterable[Part]
-) -> World:
+def _world(machines: Mapping[str, tuple[str, float, float]], rows: Iterable[Part]) -> World:
     all_, now = World({**machines}), time.time()
     repos: list[tuple[str, float, Row]] = []
     for machine, name, _, shift, said in rows:
@@ -1235,9 +1162,7 @@ def _world(
     return all_
 
 
-def _same(
-    by: Mapping[Address, Mapping[str, float]], here: str
-) -> Iterable[tuple[str, list[Address]]]:
+def _same(by: Mapping[Address, Mapping[str, float]], here: str) -> Iterable[tuple[str, list[Address]]]:
     named = {who: [place for place in places if place] for who, places in by.items()}
     if whole := [who for who, places in named.items() if not places]:
         yield "", [*by]
@@ -1341,19 +1266,11 @@ def _real(all_: World, found: Found, here: str) -> dict[tuple[str, str, str], bo
                 whole = 1 if place else len(by.get(who, ()))
                 number = neighbours.numbered(one.said)
                 shared[me, peer][n] += LARGEST if number else whole
-    much = {
-        (me, peer)
-        for (me, peer), (mine, theirs) in shared.items()
-        if mine >= SMALL * size[here, me] or theirs >= SMALL * size[address(peer)]
-    }
+    much = {(me, peer) for (me, peer), (mine, theirs) in shared.items() if mine >= SMALL * size[here, me] or theirs >= SMALL * size[address(peer)]}
     return {
         (me, peer, thing): (me, peer) in much
         for (me, peer, thing), one in found.items()
-        if (me, peer) in much
-        or peer
-        and one.said["place"]
-        and one.people <= FEW
-        and not all_.people[here, me]["finished"]
+        if (me, peer) in much or peer and one.said["place"] and one.people <= FEW and not all_.people[here, me]["finished"]
     }
 
 
@@ -1446,11 +1363,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     earlier: dict[str, list[str]] = defaultdict(list)
     for was_ in all_.moved:
         earlier[join(threads.follow(all_.moved, was_))].append(join(was_))
-    every = {
-        (me, at, thing)
-        for me, to, thing in found.keys() | under.keys()
-        for at in (to, *earlier.get(to, ()))
-    }
+    every = {(me, at, thing) for me, to, thing in found.keys() | under.keys() for at in (to, *earlier.get(to, ()))}
     knows(db.execute(back, (text([*(every - known)]),)).fetchall())
     old = {key: _one_of(lines) for key, lines in under.items()}
     db.executemany("DELETE FROM told WHERE me = ? AND peer = ? AND thing = ?", [*left])
@@ -1475,9 +1388,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
             if key in old:
                 rows.append((*key, *was[:4], was.said(said)))
             continue
-        base = max(
-            since.get(here, now), since.get(address(peer)[0], 0.0) if peer else 0.0
-        )
+        base = max(since.get(here, now), since.get(address(peer)[0], 0.0) if peer else 0.0)
         latest = max(mine, theirs)
         again = latest > max(base, last + SAME_S)
         lines, asked = lines_.get(key, ("", []))
@@ -1567,12 +1478,7 @@ def _of_lines(
         if not peer or address(peer)[0] != here:
             continue
         was = old.get(key, _Told(now))
-        if (
-            was.settled == 1
-            and was.at
-            or key not in real
-            and all_.people[here, me]["finished"]
-        ):
+        if was.settled == 1 and was.at or key not in real and all_.people[here, me]["finished"]:
             continue
         asked: list[float] = json.loads(was.asked or "[]")
         answer = was.lines
@@ -1633,11 +1539,7 @@ def listing(state: Path, ws: Path | None, now: float) -> Row:
     for who, row in all_.people.items():
         if ws and not ids & {*row["repos"]}:
             continue
-        mine = {
-            all_.names[id_]: files_
-            for id_, files_ in changes[who].items()
-            if not ws or id_ in ids
-        }
+        mine = {all_.names[id_]: files_ for id_, files_ in changes[who].items() if not ws or id_ in ids}
         rows.append(
             {
                 **{"environment": who[0], "thread": who[1], **_about(all_, who)},
@@ -1664,8 +1566,7 @@ def _migrations(changes: Mapping[str, Mapping[str, Any]]) -> set[str]:
         path.rpartition("/")[2]
         for files_ in changes.values()
         for path in files_
-        if path.endswith(".py")
-        and path.rpartition("/")[0].endswith(migration_view.FOLDERS)
+        if path.endswith(".py") and path.rpartition("/")[0].endswith(migration_view.FOLDERS)
     }
     if not found:
         return found
@@ -1677,10 +1578,7 @@ def _migrations(changes: Mapping[str, Mapping[str, Any]]) -> set[str]:
 def holding(found: Row, ws: Path, path: str) -> list[Row]:
     folder, name = os.path.split(os.path.normpath(ws.resolve() / path))
     at = os.path.join(os.path.realpath(folder), name)
-    inside = [
-        (checkout.name, threads.one_line(os.path.relpath(at, checkout), 400))
-        for checkout, _ in own_changes.around(ws)
-    ]
+    inside = [(checkout.name, threads.one_line(os.path.relpath(at, checkout), 400)) for checkout, _ in own_changes.around(ws)]
     inside = [(name, inner) for name, inner in inside if not inner.startswith("..")]
     name, inner = min(inside, key=lambda one: len(one[1]), default=("", ""))
     return [
@@ -1702,14 +1600,8 @@ def lines_of(found: Row, now: float) -> list[str]:
             said = [
                 neighbours.state_of(row, now),
                 f"{len(files_)} files" if files_ else "",
-                f"migrations {', '.join(row['migrations'])}"
-                if row["migrations"]
-                else "",
-                neighbours.send(row["environment"], row["thread"], row["state"])
-                if not row["finished"]
-                else "",
+                f"migrations {', '.join(row['migrations'])}" if row["migrations"] else "",
+                neighbours.send(row["environment"], row["thread"], row["state"]) if not row["finished"] else "",
             ]
-            out.append(
-                f"  * {neighbours.called(row)} · " + " · ".join(filter(None, said))
-            )
+            out.append(f"  * {neighbours.called(row)} · " + " · ".join(filter(None, said)))
     return out

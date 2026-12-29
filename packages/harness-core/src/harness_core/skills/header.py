@@ -23,9 +23,7 @@ class TextIssue(NamedTuple):
 def closing_marker(lines: list[str]) -> int | None:
     if lines[0].removeprefix("\ufeff").rstrip(" ") != "---":
         return None
-    return next(
-        (i for i in range(1, len(lines)) if lines[i].rstrip(" ") == "---"), None
-    )
+    return next((i for i in range(1, len(lines)) if lines[i].rstrip(" ") == "---"), None)
 
 
 def _fields(root: Node | None, issues: list[TextIssue]) -> dict[str, Node]:
@@ -53,13 +51,9 @@ def _fields(root: Node | None, issues: list[TextIssue]) -> dict[str, Node]:
             field: str = key.value
             if field in names:
                 if field in ("name", "description"):
-                    issues.append(
-                        TextIssue("skill_frontmatter", line, field, "repeated")
-                    )
+                    issues.append(TextIssue("skill_frontmatter", line, field, "repeated"))
                 else:
-                    issues.append(
-                        TextIssue("skill_frontmatter", line, reason="duplicate")
-                    )
+                    issues.append(TextIssue("skill_frontmatter", line, reason="duplicate"))
                 continue
             names.add(field)
             if key.tag == "tag:yaml.org,2002:merge":
@@ -83,11 +77,7 @@ def _fields(root: Node | None, issues: list[TextIssue]) -> dict[str, Node]:
 
 def _syntax(body: str, index: int) -> TextIssue:
     lines = body.splitlines()
-    if (
-        0 < index < len(lines)
-        and lines[index].startswith(" ")
-        and " #" in lines[index - 1]
-    ):
+    if 0 < index < len(lines) and lines[index].startswith(" ") and " #" in lines[index - 1]:
         return TextIssue("skill_frontmatter", index + 1, "description", "scalar")
     if index < len(lines) and lines[index].lstrip().startswith("description:"):
         return TextIssue("skill_frontmatter", index + 2, "description", "scalar")
@@ -136,11 +126,7 @@ def frontmatter(text: str, name: str) -> tuple[str, DescriptionSource, list[Text
             issues.append(TextIssue("skill_frontmatter", end + 1, field, "missing"))
             continue
         start = node.start_mark.line + 1
-        if (
-            not isinstance(node, yaml.ScalarNode)
-            or not node.value.strip()
-            or any(0xD800 <= ord(c) <= 0xDFFF for c in node.value)
-        ):
+        if not isinstance(node, yaml.ScalarNode) or not node.value.strip() or any(0xD800 <= ord(c) <= 0xDFFF for c in node.value):
             issues.append(TextIssue("skill_frontmatter", start + 1, field, "scalar"))
             continue
         if field == "name":

@@ -58,7 +58,7 @@ def resources_match(source: Path, installed: Path) -> bool:
 
 
 def late(exc: Exception) -> bool:
-    return isinstance(exc, subprocess.TimeoutExpired) or isinstance(exc, HarnessError) and exc.detail.get("reason") == "timeout"  # fmt: skip
+    return isinstance(exc, subprocess.TimeoutExpired) or isinstance(exc, HarnessError) and exc.detail.get("reason") == "timeout"
 
 
 def carry_skills(tree: Path, work: Path, candidate: str, pin: str) -> dict[str, Any]:
@@ -66,18 +66,14 @@ def carry_skills(tree: Path, work: Path, candidate: str, pin: str) -> dict[str, 
     return bundle.emit(tree, store, revision=candidate, pin=pin).to_dict()
 
 
-def scan_outputs(
-    rules: leak.Ruleset, tree: Path, wheels: tuple[Path, ...]
-) -> tuple[leak.Hit, ...]:
+def scan_outputs(rules: leak.Ruleset, tree: Path, wheels: tuple[Path, ...]) -> tuple[leak.Hit, ...]:
     hits = list(leak.scan_tree(rules, tree).hits)
     for wheel in wheels:
         hits.extend(leak.scan_archive(rules, wheel, path=wheel.name).hits)
     return tuple(hits)
 
 
-def execute(
-    command: Sequence[str], cwd: Path, env: dict[str, str], timeout: float = STEP_S
-) -> bytes:
+def execute(command: Sequence[str], cwd: Path, env: dict[str, str], timeout: float = STEP_S) -> bytes:
     with subprocess.Popen(
         command,
         cwd=cwd,
@@ -90,9 +86,7 @@ def execute(
         try:
             stdout, stderr = process.communicate(timeout=timeout)
             if process.returncode:
-                raise subprocess.CalledProcessError(
-                    process.returncode, Path(command[0]).name, stderr=stderr
-                )
+                raise subprocess.CalledProcessError(process.returncode, Path(command[0]).name, stderr=stderr)
             return stdout
         finally:
             try:
@@ -103,9 +97,7 @@ def execute(
             process.wait()
 
 
-def build(
-    tree: Path, work: Path, *, offline: bool = True
-) -> tuple[tuple[Path, ...], Path]:
+def build(tree: Path, work: Path, *, offline: bool = True) -> tuple[tuple[Path, ...], Path]:
     wheel_dir, environment = work / "wheels", work / "environment"
     env = {
         k: os.environ[k]
@@ -175,20 +167,14 @@ def build(
 def observe(tree: Path, lib: Path, work: Path) -> dict[str, Any]:
     home = work / "home"
     home.mkdir()
-    with TemporaryDirectory(
-        dir="/dev/shm" if os.access("/dev/shm", os.W_OK | os.X_OK) else None
-    ) as temp:
+    with TemporaryDirectory(dir="/dev/shm" if os.access("/dev/shm", os.W_OK | os.X_OK) else None) as temp:
         env = {
             "PATH": os.defpath,
             "HOME": str(home),
             "TMPDIR": temp,
             "PYTHONNOUSERSITE": "1",
         }
-        packages = sorted(
-            p.name
-            for p in (tree / "packages").glob("*/src/*")
-            if (p / "__init__.py").is_file()
-        )
+        packages = sorted(p.name for p in (tree / "packages").glob("*/src/*") if (p / "__init__.py").is_file())
         # Keeps the user's packages, editable installs and .pth files out: https://docs.python.org/3/using/cmdline.html#cmdoption-S
         raw = execute(
             [sys.executable, "-ISB", "-c", WORKER, str(lib), *packages],
@@ -222,18 +208,13 @@ def digest(raw: bytes) -> str:
 def changes(base: str, candidate: str, identities: tuple[NewIdentity, ...]) -> Changes:
     rows = [(person.role, person.commit, person.fingerprint) for person in identities]
     details = [
-        f"New {person.role} name and email. Inspect the first occurrence with "
-        f"git show -s --format=raw --encoding=none --no-use-mailmap {person.commit}"
+        f"New {person.role} name and email. Inspect the first occurrence with git show -s --format=raw --encoding=none --no-use-mailmap {person.commit}"
         for person in identities
     ]
-    return Changes(
-        digest(json.dumps([base, candidate, rows]).encode()) if rows else None, details
-    )
+    return Changes(digest(json.dumps([base, candidate, rows]).encode()) if rows else None, details)
 
 
-def new_identities(
-    repo: Repository, candidate: str, outgoing: Sequence[str]
-) -> tuple[NewIdentity, ...]:
+def new_identities(repo: Repository, candidate: str, outgoing: Sequence[str]) -> tuple[NewIdentity, ...]:
     raw = repo.run(
         "rev-list",
         "--header",
@@ -268,16 +249,10 @@ def new_identities(
             raise ValueError
     if pending:
         raise ValueError
-    return tuple(
-        NewIdentity(commit, role, digest(pair))
-        for pair, (commit, role) in first.items()
-        if pair not in public
-    )
+    return tuple(NewIdentity(commit, role, digest(pair)) for pair, (commit, role) in first.items() if pair not in public)
 
 
-def history(
-    repo: Repository, base: str, candidate: str, rules: leak.Ruleset
-) -> tuple[list[str], tuple[NewIdentity, ...]]:
+def history(repo: Repository, base: str, candidate: str, rules: leak.Ruleset) -> tuple[list[str], tuple[NewIdentity, ...]]:
     selection = repo.commit_range(f"{base}..{candidate}")
     identities = new_identities(repo, candidate, selection.commits)
     review = Review(repo, rules, State(strict=True), {}, None)
@@ -293,11 +268,7 @@ def history(
         paths_only=selection.gitlinks,
         evidence=proof,
     )
-    fields = {
-        proof.token("path", f"commit:{role}-{field}")
-        for role in ("author", "committer")
-        for field in ("name", "email")
-    }
+    fields = {proof.token("path", f"commit:{role}-{field}") for role in ("author", "committer") for field in ("name", "email")}
     locations: dict[str, set[str]] = {}
     for item in review.filter(proof.matches):
         location = item.hit.render()
@@ -305,25 +276,15 @@ def history(
             if item.hit.is_denylist:
                 continue
             if item.hit.pattern_id == "person.email":
-                location = (
-                    "Set your Git email to a GitHub noreply address and rewrite the unpublished commits. "
-                    + location
-                )
+                location = "Set your Git email to a GitHub noreply address and rewrite the unpublished commits. " + location
         blob = leak.BlobRef(item.hit.path, item.source)
         commit = by_blob.get(blob, item.source)
         locations.setdefault(location, set()).add(commit[:12])
-    return [
-        f"{location} in {', '.join(sorted(commits))}"
-        for location, commits in locations.items()
-    ], identities
+    return [f"{location} in {', '.join(sorted(commits))}" for location, commits in locations.items()], identities
 
 
 def resolve(repo: Repository, ref: str) -> str:
-    return oid(
-        repo.run("rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
-        .decode()
-        .strip()
-    )
+    return oid(repo.run("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip())
 
 
 def checker_version(repo: Repository, base: str, candidate: str) -> str | None:
@@ -336,15 +297,8 @@ def checker_version(repo: Repository, base: str, candidate: str) -> str | None:
     local = {p: q for p, q in paths.items() if q.is_file()}
     local.update({CORE / "leak" / p.name: p for p in paths[CORE / "leak"].glob("*.py")})
     for commit in dict.fromkeys((resolve(repo, "HEAD"), base, candidate)):
-        objects = repo.run("ls-tree", "-r", "-z", commit, "--", *map(str, paths)).split(
-            b"\0"
-        )
-        expected = {
-            Path(os.fsdecode(path)): meta.split()[-1].decode()
-            for row in objects
-            if row
-            for meta, path in [row.split(b"\t", 1)]
-        }
+        objects = repo.run("ls-tree", "-r", "-z", commit, "--", *map(str, paths)).split(b"\0")
+        expected = {Path(os.fsdecode(path)): meta.split()[-1].decode() for row in objects if row for meta, path in [row.split(b"\t", 1)]}
 
         def matches(key: Path, path: Path) -> bool:
             raw = path.read_bytes()
@@ -377,9 +331,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         mark = time.monotonic()
 
     repo = Repository.current()
-    report["retry"] = (
-        "Fetch origin main or supply --base with a full local commit. Check --candidate."
-    )
+    report["retry"] = "Fetch origin main or supply --base with a full local commit. Check --candidate."
     base = resolve(repo, args.base or "refs/remotes/origin/main")
     if args.base and base != args.base:
         raise ValueError
@@ -394,30 +346,20 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         base_source="explicit" if args.base else "origin/main",
     )
     fetch = repo.gitdir / "FETCH_HEAD"
-    report["fetch_age_seconds"] = (
-        int(max(0, time.time() - fetch.stat().st_mtime)) if fetch.is_file() else None
-    )
+    report["fetch_age_seconds"] = int(max(0, time.time() - fetch.stat().st_mtime)) if fetch.is_file() else None
     if not args.base:
-        notes.append(
-            "This uses the last local fetch. Run git fetch origin main to refresh it before checking."
-        )
+        notes.append("This uses the last local fetch. Run git fetch origin main to refresh it before checking.")
     if behind:
         label = "Published main" if not args.base else "The selected base"
         noun = "commit" if behind == 1 else "commits"
-        holds.append(
-            f"{label} has {behind} {noun} the candidate lacks. Merge or rebase first, then run the check again."
-        )
+        holds.append(f"{label} has {behind} {noun} the candidate lacks. Merge or rebase first, then run the check again.")
         return
     if base == candidate:
-        report["message"] = (
-            "Nothing to release. The candidate and base are the same commit."
-        )
+        report["message"] = "Nothing to release. The candidate and base are the same commit."
         return
     stage("range")
     if not checker:
-        holds.append(
-            "Checking code does not match the base, candidate or current checkout. Run from a clean approved export."
-        )
+        holds.append("Checking code does not match the base, candidate or current checkout. Run from a clean approved export.")
     if checker == candidate:
         notes.append(
             f"Candidate checked itself. For an independent check, run the checker from the approved base with harness release check --base {base} --candidate {candidate}."
@@ -442,14 +384,10 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     accepted = bool(delta.digest and args.accept == delta.digest)
     report.update(changes=delta.details, digest=delta.digest, accepted=accepted)
     if delta.digest and not accepted:
-        holds.append(
-            f"Review the listed changes, then rerun harness release check --base {base} --candidate {candidate} --accept {delta.digest}"
-        )
+        holds.append(f"Review the listed changes, then rerun harness release check --base {base} --candidate {candidate} --accept {delta.digest}")
     elif args.accept and not accepted:
         holds.append("There are no changes to accept. Remove --accept and rerun.")
-    report["retry"] = (
-        "Validate the candidate with harness skills validate and check the package version."
-    )
+    report["retry"] = "Validate the candidate with harness skills validate and check the package version."
     if args.source:
         findings.extend(hit.render() for hit in scan_outputs(policy, tree, ()))
         if findings and not holds:
@@ -458,24 +396,16 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         return
     release = None
     try:
-        version = tomllib.loads((tree / "pyproject.toml").read_text())["project"][
-            "version"
-        ]
-        release = skills.validate(
-            tree, harness_version=version, ruleset=policy
-        ).release_id
+        version = tomllib.loads((tree / "pyproject.toml").read_text())["project"]["version"]
+        release = skills.validate(tree, harness_version=version, ruleset=policy).release_id
     except HarnessError as exc:
-        holds.append(
-            f"Run harness skills validate in the export and correct {exc.code}."
-        )
+        holds.append(f"Run harness skills validate in the export and correct {exc.code}.")
     if release is not None:
         report["retry"] = "Check that the release can carry the exported skills."
         try:
             report["skills_bundle"] = carry_skills(tree, work, candidate, release)
         except HarnessError as exc:
-            holds.append(
-                f"The export's skills could not be published as a bundle. Correct {exc.code} and rerun."
-            )
+            holds.append(f"The export's skills could not be published as a bundle. Correct {exc.code} and rerun.")
     stage("skills")
 
     @contextmanager
@@ -485,23 +415,15 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         except subprocess.CalledProcessError as exc:
             raw = exc.stderr or b""
             code = f"release_{phase}_failed"
-            if phase == "build" and (
-                b"wasn't found in the cache" in raw or b"not found in the cache" in raw
-            ):
+            if phase == "build" and (b"wasn't found in the cache" in raw or b"not found in the cache" in raw):
                 code = "release_cache_missing"
-                report["retry"] = (
-                    "Run uv sync --frozen with network access in a trusted checkout "
-                    "of this version, then rerun the release check."
-                )
+                report["retry"] = "Run uv sync --frozen with network access in a trusted checkout of this version, then rerun the release check."
             lines = raw.decode("utf-8", "replace").strip().splitlines()
             if lines:
                 line = next((s for s in lines if s.startswith("error: ")), lines[-1])
                 report["diagnostic"] = (
                     line
-                    if line.isprintable()
-                    and "/" not in line
-                    and "\\" not in line
-                    and leak.scan_text(policy, line).ok
+                    if line.isprintable() and "/" not in line and "\\" not in line and leak.scan_text(policy, line).ok
                     else "Diagnostic withheld by the privacy check."
                 )
             raise HarnessError(code) from None
@@ -511,9 +433,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         wheels, lib = build(tree, work)
     report["wheels"] = [wheel.name for wheel in wheels]
     stage("build_install")
-    report["retry"] = (
-        "Check the exported files and built wheel archives with harness leak scan --tree."
-    )
+    report["retry"] = "Check the exported files and built wheel archives with harness leak scan --tree."
     output = scan_outputs(policy, tree, wheels)
     if output:
         findings.extend(hit.render() for hit in output)
@@ -522,9 +442,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         holds.append("Include the skills budgets in the core wheel, then rebuild.")
     stage("outputs")
 
-    report["retry"] = (
-        "Check the installed modules and dependencies in the candidate export."
-    )
+    report["retry"] = "Check the installed modules and dependencies in the candidate export."
     with diagnostics("worker"):
         observe(tree, lib, work)
     stage("installed")
@@ -536,11 +454,11 @@ def unused(now: float) -> str:
 
     said: list[dict[str, float]] = []
     with suppress(*neighbours.broken()), neighbours.opened(paths.resolve().state) as db:
-        said = [part.said.get("called", {}) for part in neighbours_list.parts(db) if part.name == neighbours_list.THREADS] if db else []  # fmt: skip
+        said = [part.said.get("called", {}) for part in neighbours_list.parts(db) if part.name == neighbours_list.THREADS] if db else []
     if not (counts := [one for one in said if one]):
         return "not known here"
-    used = {_COMMANDS.get(name) for one in counts for name, when in one.items() if when > now - 14 * 86_400}  # fmt: skip
-    return f"{', '.join(sorted(name for name, to in _COMMANDS.items() if to not in used)) or 'none'} ({len(counts)} machines count, all since {time.strftime('%d %b', time.localtime(max(one.get('since', now) for one in counts)))}, and {len(said) - len(counts)} don't yet)"  # fmt: skip
+    used = {_COMMANDS.get(name) for one in counts for name, when in one.items() if when > now - 14 * 86_400}
+    return f"{', '.join(sorted(name for name, to in _COMMANDS.items() if to not in used)) or 'none'} ({len(counts)} machines count, all since {time.strftime('%d %b', time.localtime(max(one.get('since', now) for one in counts)))}, and {len(said) - len(counts)} don't yet)"
 
 
 class Parser(argparse.ArgumentParser):
@@ -551,9 +469,7 @@ class Parser(argparse.ArgumentParser):
 def run(argv: Sequence[str]) -> int:
     parser = Parser(prog="harness release", allow_abbrev=False)
     parser.add_argument("action", choices=["check"])
-    parser.add_argument(
-        "--base", help="approved full commit (default last fetched origin/main)"
-    )
+    parser.add_argument("--base", help="approved full commit (default last fetched origin/main)")
     parser.add_argument("--candidate", default="HEAD")
     parser.add_argument("--accept", metavar="DIGEST")
     parser.add_argument(
@@ -584,15 +500,13 @@ def run(argv: Sequence[str]) -> int:
         report["error"] = exc.code if isinstance(exc, HarnessError) else "unavailable"
         if late(exc):
             report["error"] = "late"
-            report["retry"] = "A step came to no end in time, which says nothing about the commit. Try again."  # fmt: skip
+            report["retry"] = "A step came to no end in time, which says nothing about the commit. Try again."
         report["verdict"] = "unchecked"
         status = 1
     else:
         report.pop("retry")
         status = 3 if report["holds"] else 0
-        report["verdict"] = (
-            "hold" if status else "empty" if "message" in report else "pass"
-        )
+        report["verdict"] = "hold" if status else "empty" if "message" in report else "pass"
     report["seconds"]["total"] = round(time.monotonic() - start, 3)
     if args.json:
         print(json.dumps(report))
@@ -617,9 +531,7 @@ def run(argv: Sequence[str]) -> int:
         for line in findings[:preview]:
             print("Finding", line)
         if len(findings) > preview:
-            print(
-                f"Showing {preview} of {len(findings)} findings. Rerun with --json to see all."
-            )
+            print(f"Showing {preview} of {len(findings)} findings. Rerun with --json to see all.")
         if report.get("accepted"):
             print("Caller accepted", report["digest"])
         if "skills_bundle" in report:
@@ -628,7 +540,5 @@ def run(argv: Sequence[str]) -> int:
             print("Diagnostic", report["diagnostic"])
         print("Called by nobody:", unused(time.time()))
         print("Seconds", json.dumps(report["seconds"]))
-        print(
-            report["verdict"].upper(), report.get("error", ""), report.get("retry", "")
-        )
+        print(report["verdict"].upper(), report.get("error", ""), report.get("retry", ""))
     return status

@@ -56,10 +56,7 @@ class Lost(NamedTuple):
             return "docs/git-packs.md has the way back."
         keep = (f"+{oid}:refs/keep/{oid[:12]}" for oid in commits)
         fetch = ("git", "-C", str(self.repo), "fetch", "--refetch", "ADDRESS", *keep)
-        return (
-            f"Get it from any repository that still has it: `{shlex.join(fetch)}`."
-            " If none has it, see docs/git-packs.md."
-        )
+        return f"Get it from any repository that still has it: `{shlex.join(fetch)}`. If none has it, see docs/git-packs.md."
 
 
 def lost(repo: Path) -> Lost | None:
@@ -70,9 +67,7 @@ def lost(repo: Path) -> Lost | None:
     refs = git(repo, "for-each-ref", "--omit-empty", f"--format={each}")
     named = [(x[0], x[1]) for x in map(str.split, os.fsdecode(refs).splitlines())]
     folders = os.fsdecode(git(repo, "worktree", "list", "--porcelain", "-z"))
-    for folder, oid in re.findall(
-        r"worktree ([^\0]+)\0HEAD (\w+)\0detached\0", folders
-    ):
+    for folder, oid in re.findall(r"worktree ([^\0]+)\0HEAD (\w+)\0detached\0", folders):
         named.append((oid, f"HEAD of {folder}"))
     own = git(repo, "rev-parse", "--quiet", "--verify", "HEAD", missing=True)
     if own and (oid := own.decode().strip()) not in dict(named):
@@ -80,11 +75,7 @@ def lost(repo: Path) -> Lost | None:
     named = [(oid, name) for oid, name in named if oid.strip("0")]
     asked = "".join(f"{oid}\n" for oid, _ in named).encode()
     answers = git(repo, "cat-file", "--batch-check=%(objectname)", data=asked)
-    gone = tuple(
-        one
-        for one, said in zip(named, answers.splitlines(), strict=True)
-        if said.endswith(b" missing")
-    )
+    gone = tuple(one for one, said in zip(named, answers.splitlines(), strict=True) if said.endswith(b" missing"))
     return Lost(repo, gone) if gone else None
 
 

@@ -27,13 +27,9 @@ HINTS: Final = {
 }
 
 _NUMBER: Final = re.compile(r"[0-9a-f]{7,64}")
-_PROGRAMS_MADE: Final = re.compile(
-    r"(?:^|/)(?:node_modules|vendor|dist|build)/|\.(?:min|generated|d)\.\w+$"
-)
+_PROGRAMS_MADE: Final = re.compile(r"(?:^|/)(?:node_modules|vendor|dist|build)/|\.(?:min|generated|d)\.\w+$")
 
-_FROM: Final = re.compile(
-    r"^[ \t]*from +(\.*)([\w.]*) +import +(\([^)]*\)|[^\n]+)", re.M
-)
+_FROM: Final = re.compile(r"^[ \t]*from +(\.*)([\w.]*) +import +(\([^)]*\)|[^\n]+)", re.M)
 _IMPORT: Final = re.compile(r"^[ \t]*import +([\w., ]+)", re.M)
 _SCRIPT: Final = re.compile(
     r"^[ \t]*(?:import|export)\s+([^;'\"`]{1,4000}?)\s*\bfrom\s*['\"]([^'\"\n]+)['\"]",
@@ -132,11 +128,7 @@ def _known(repo: Path, names: Iterable[str]) -> dict[str, str]:
     data = "".join(f"{one}^{{commit}}\n" for one in asked).encode(errors="replace")
     raw = calm_git.look(repo, "cat-file", "--batch-check", data=data)
     said = [row.split(" ") for row in raw.decode(errors="replace").split("\n")[:-1]]
-    return {
-        one: row[0]
-        for one, row in zip(asked, said, strict=True)
-        if len(row) == 3 and row[1] == "commit"
-    }
+    return {one: row[0] for one, row in zip(asked, said, strict=True) if len(row) == 3 and row[1] == "commit"}
 
 
 def _whole(known: Mapping[str, str], one: str) -> str:
@@ -206,17 +198,9 @@ def _begun(history: _History, one: Part, all_parts: Sequence[Part]) -> _Begun | 
     stands = history.below(one.own) if one.own else set[str]()
     others = {of[c].same for c in history.line - here if len(of[c].parents) < 2}
     for other in all_parts:
-        if (
-            other.own in stands
-            and other.own != one.own
-            and other.own not in history.line
-        ):
+        if other.own in stands and other.own != one.own and other.own not in history.line:
             others |= {of[c].same for c in history.below(other.own)}
-    own = {
-        c
-        for c in history.work(stands)
-        if c in here or c not in history.line and of[c].same not in others
-    }
+    own = {c for c in history.work(stands) if c in here or c not in history.line and of[c].same not in others}
     later: set[str] = set()
     for c in history.ordered(stands):
         if any(parent in own or parent in later for parent in of[c].parents):
@@ -238,10 +222,7 @@ def _held(history: _History, begun: _Begun, one: str) -> bool:
 
 
 def _on_top(history: _History, begun: _Begun, other: Part) -> bool:
-    if (
-        other.own in begun.commits
-        and history.often[history.commits[other.own].same] < 2
-    ):
+    if other.own in begun.commits and history.often[history.commits[other.own].same] < 2:
         return True
     return all(_held(history, begun, one) for one in other.commits)
 
@@ -384,9 +365,7 @@ def _says(one: _Says, name: str, whole: set[str], names: Mapping[str, str]) -> b
     return through or names.get(first, "") in one.words
 
 
-def _uses(
-    by: Part, own: _Work, other: _Work, texts: Mapping[str, _Text]
-) -> Iterator[Use]:
+def _uses(by: Part, own: _Work, other: _Work, texts: Mapping[str, _Text]) -> Iterator[Use]:
     for path in sorted(own.places.keys() & texts.keys()):
         text, changed = texts[path], own.places[path]
         for of in sorted(other.places):
@@ -398,12 +377,7 @@ def _uses(
             if of == path or tests:
                 heads = {one.partition(".")[0] for one in some}
                 names = {one: one for one in heads}
-            if (
-                of != path
-                and not tests
-                and (whole or names)
-                and len(_module(of)) == of.count("/") + 1
-            ):
+            if of != path and not tests and (whole or names) and len(_module(of)) == of.count("/") + 1:
                 yield Use(by.name, path, of, [], [], True)
             here = [
                 (one.place, {name for name in some if _says(one, name, whole, names)})
@@ -412,11 +386,7 @@ def _uses(
             ]
             shown: set[str] = set()
             for beside in (False, True):
-                hits = {
-                    place: what - shown
-                    for place, what in here
-                    if what - shown and beside != (place in changed)
-                }
+                hits = {place: what - shown for place, what in here if what - shown and beside != (place in changed)}
                 if hits:
                     said = {name for what in hits.values() for name in what}
                     shown |= said
@@ -425,9 +395,7 @@ def _uses(
 
 def _shared(path: str, a: _Work, b: _Work, texts: Mapping[str, _Text]) -> Shared:
     one, other = a.places.get(path, set()), b.places.get(path, set())
-    there = (
-        [place.name for place, _ in texts[path].file.places] if path in texts else []
-    )
+    there = [place.name for place, _ in texts[path].file.places] if path in texts else []
     return Shared(
         path,
         [name for name in there if name in one - other],
@@ -490,11 +458,7 @@ def _listed(
     changed = {path for one in work.values() for path in one.places}
     texts: dict[str, _Text] = {}
     count = Counter[str]()
-    wanted = [
-        row
-        for row in reach.programs(repo, end, counts)
-        if reach.is_code(row[0]) or row[0] in changed
-    ]
+    wanted = [row for row in reach.programs(repo, end, counts) if reach.is_code(row[0]) or row[0] in changed]
     for path, text in reach.texts(repo, wanted):
         file = reach.read(path, text)
         if reach.is_code(path):
@@ -511,24 +475,18 @@ def _listed(
     return pairs
 
 
-def _parts(
-    history: _History, rows: Sequence[_Row], known: Mapping[str, str], fresh: set[str]
-) -> list[Part]:
+def _parts(history: _History, rows: Sequence[_Row], known: Mapping[str, str], fresh: set[str]) -> list[Part]:
     of: dict[str, str] = {}
     pieces: dict[tuple[str, str], list[str]] = defaultdict(list)
     for row in rows:
         here = [_whole(known, one) for one in row.commits]
         for one in here:
             if one not in history.line:
-                raise HarnessError(
-                    "seams_commit_not_in_version", detail={"commit": one[:10]}
-                )
+                raise HarnessError("seams_commit_not_in_version", detail={"commit": one[:10]})
             if of.get(one, row.name) != row.name:
                 raise HarnessError("seams_commit_twice", detail={"commit": one[:10]})
         here = history.ordered(here)
-        made_here = all(
-            history.commits[one].put == history.commits[one].made for one in here
-        ) and history.below(here[-1]).issuperset(here)
+        made_here = all(history.commits[one].put == history.commits[one].made for one in here) and history.below(here[-1]).issuperset(here)
         own = known.get(row.own, "") if row.own else here[-1] if made_here else ""
         pieces[row.name, own] += [one for one in here if one not in of]
         of |= dict.fromkeys(here, row.name)
@@ -539,17 +497,10 @@ def _parts(
         if some
     ]
     named = Counter(one.name for one in parts)
-    return [
-        one._replace(name=f"{one.name} ({one.commits[-1][:10]})")
-        if named[one.name] > 1
-        else one
-        for one in parts
-    ]
+    return [one._replace(name=f"{one.name} ({one.commits[-1][:10]})") if named[one.name] > 1 else one for one in parts]
 
 
-def _meeting(
-    history: _History, parts: Sequence[Part], loose: Sequence[str], fresh: set[str]
-) -> tuple[list[tuple[Part, Part]], list[str]]:
+def _meeting(history: _History, parts: Sequence[Part], loose: Sequence[str], fresh: set[str]) -> tuple[list[tuple[Part, Part]], list[str]]:
     begun = {one: _begun(history, one, parts) for one in parts}
     new = [one for one in parts if one.new]
     unknown = [one.name for one in new if not begun[one]]
@@ -563,21 +514,13 @@ def _meeting(
         known = begun[one]
         return known is not None and _on_top(history, known, other)
 
-    met = [
-        (a, b)
-        for a, b in [*combinations(new, 2), *((a, b) for a in new for b in old)]
-        if not knew(a, b) and not knew(b, a)
-    ]
+    met = [(a, b) for a, b in [*combinations(new, 2), *((a, b) for a in new for b in old)] if not knew(a, b) and not knew(b, a)]
     named = {c for one in parts for c in one.commits}
     rest = history.work(history.line - fresh - named)
     for one in new:
         known, of = begun[one], history.commits
         made = min(of[c].made for c in one.commits)
-        unseen = [
-            c
-            for c in rest
-            if (not _held(history, known, c) if known else of[c].put > made)
-        ]
+        unseen = [c for c in rest if (not _held(history, known, c) if known else of[c].put > made)]
         if unseen:
             met.append((one, Part(OLDER, tuple(unseen), "", False)))
     return met, unknown
@@ -594,17 +537,13 @@ def _why(
     said: list[str] = []
     if loose:
         some = _some([one[:10] for one in loose])
-        said.append(
-            f"Nobody can say what these commits meet, because they belong to no piece: {some}."
-        )
+        said.append(f"Nobody can say what these commits meet, because they belong to no piece: {some}.")
     if met:
         some = _some([f"{screen.name(a.name)} / {screen.name(b.name)}" for a, b in met])
         said.append(f"{'These' if len(met) > 1 else 'Two pieces'} meet: {some}.")
     if unknown:
         was = "were" if len(unknown) > 1 else "was"
-        said.append(
-            f"Nobody knows with what {_names(unknown)} {was} begun, so that can meet more than any list says."
-        )
+        said.append(f"Nobody knows with what {_names(unknown)} {was} begun, so that can meet more than any list says.")
     if some := [one[:10] for one in solved]:
         said.append(f"In a merge somebody wrote what neither side had: {_some(some)}.")
     if said:
@@ -618,16 +557,11 @@ def _why(
         else f"Each of the new pieces was written on top of those before it: {names}."
     )
     if some := [screen.name(one.name) for one in new if one.name in placed]:
-        said.append(
-            f"The list says that {_some(some)} came in as made. If not, name the commit that the reader of the piece had: "
-            "NAME = OWN > COMMIT."
-        )
+        said.append(f"The list says that {_some(some)} came in as made. If not, name the commit that the reader of the piece had: NAME = OWN > COMMIT.")
     return " ".join(said)
 
 
-def look(
-    repo: Path, start: str, end: str, lists: Sequence[str], *, quick: bool = False
-) -> Seams:
+def look(repo: Path, start: str, end: str, lists: Sequence[str], *, quick: bool = False) -> Seams:
     rows, versions = _rows(lists)
     said = [one for row in rows for one in (row.own, *row.commits)]
     known = _known(repo, [start, end, *versions, *said])
@@ -639,9 +573,7 @@ def look(
     history = _History(repo, end, tips)
     for one in versions:
         if _whole(known, one) not in history.line:
-            raise HarnessError(
-                "seams_commit_not_in_version", detail={"commit": one[:10]}
-            )
+            raise HarnessError("seams_commit_not_in_version", detail={"commit": one[:10]})
     fresh = history.line - history.below(start)
     if not fresh:
         raise HarnessError("seams_nothing_new")
@@ -759,8 +691,7 @@ _QUESTIONS: Final = (
     "What if it is cut off between the two, or done twice?",
     "Has one of them brought a rule that the code of the other has to follow as well, such as a limit or a question before each step? "
     "Whoever wrote the other one didn't know of it, and no list shows what is missing.",
-    "Does a test of one use the set-up of the other, or count what the other adds to? Then it can pass alone and fail with it, or prove "
-    "nothing any more.",
+    "Does a test of one use the set-up of the other, or count what the other adds to? Then it can pass alone and fail with it, or prove nothing any more.",
 )
 
 
@@ -776,27 +707,18 @@ def text(found: Seams) -> str:
         "CLAUDE.md, or at the top of the file.",
     ]
     if found.apart:
-        said.append(
-            f"{start} was read last and is not in this version. So all counts as new that it doesn't have."
-        )
+        said.append(f"{start} was read last and is not in this version. So all counts as new that it doesn't have.")
     said += ["", "## The pieces", "", *(_piece(one) for one in found.parts if one.new)]
     if found.loose:
-        said.append(
-            f"- **Commits that belong to no piece**: {_commits(found.loose)}. Find out what they are for. Each can meet all the others."
-        )
+        said.append(f"- **Commits that belong to no piece**: {_commits(found.loose)}. Find out what they are for. Each can meet all the others.")
     if older := [one for one in found.parts if not one.new]:
         said += [
             f"\nThese are in {start} already, but nothing shows that all of the new pieces were begun with them:",
             *map(_piece, older),
         ]
     if unnamed := [one for one in found.pairs if one.b.name == OLDER]:
-        said.append(
-            f"\nAnd these stand in no list. Below they are called *{OLDER}*. The range above doesn't have them, because they came before:"
-        )
-        said += [
-            f"- for **{screen.name(one.a.name)}**: {_some([c[:10] for c in one.b.commits], 200)}"
-            for one in unnamed
-        ]
+        said.append(f"\nAnd these stand in no list. Below they are called *{OLDER}*. The range above doesn't have them, because they came before:")
+        said += [f"- for **{screen.name(one.a.name)}**: {_some([c[:10] for c in one.b.commits], 200)}" for one in unnamed]
     if found.unknown:
         said.append(
             f"\nNobody knows with what {_names(found.unknown)} {'were' if len(found.unknown) > 1 else 'was'} begun: the first commit "
@@ -804,9 +726,7 @@ def text(found: Seams) -> str:
             "all others here. Look as well at what else had landed shortly before they were written, no list has that."
         )
     if found.solved:
-        said.append(
-            "\nIn these merges somebody wrote what neither side had. Look at them first:"
-        )
+        said.append("\nIn these merges somebody wrote what neither side had. Look at them first:")
         said += [f"- {c[:10]}: {_names(paths)}" for c, paths in found.solved.items()]
     shown = [one for one in found.pairs if one.files or one.uses or one.names]
     near = [one for one in found.pairs if one.near and one not in shown]
@@ -845,8 +765,7 @@ def text(found: Seams) -> str:
         f"- Work in an export in a new folder of your own (`git archive {end} | tar -x -C FOLDER`) and delete it at the end.",
         "- Set HOME to an empty folder for each trial, leave T3CODE_HOME unset and set HARNESS_COLOPHON_BIN=/nonexistent/x. No trial "
         "touches a real store, a real ticket or another thread.",
-        "- Every command gets a time limit, at most two run at once, and you stop what you have started. Send nothing to an outside "
-        "service.",
+        "- Every command gets a time limit, at most two run at once, and you stop what you have started. Send nothing to an outside service.",
         "- What you can't try yourself: write **not tried** into the finding, why, and which trial would show it. Name the piece whose "
         "writer has to do it. If there is no trial after 20 minutes, the finding goes to the lead with these words.",
         "",

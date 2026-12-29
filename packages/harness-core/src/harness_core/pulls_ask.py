@@ -28,9 +28,7 @@ GOES_ON_S: Final = 7 * DAY_S
 OFTEN_S: Final = 60
 PAGES: Final = 4
 LARGEST: Final = 32 << 20
-_ITS_OWN: Final = frozenset(
-    "GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_CONFIG_DIR GH_HOST GH_REPO".split()
-)
+_ITS_OWN: Final = frozenset("GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_CONFIG_DIR GH_HOST GH_REPO".split())
 _CALM: Final = {
     "GH_PROMPT_DISABLED": "1",
     "GIT_TERMINAL_PROMPT": "0",
@@ -80,31 +78,44 @@ def _surroundings() -> dict[str, str]:
 
 def _says(at: Path, *words: str) -> str | None:
     with suppress(OSError, subprocess.SubprocessError):
-        done = subprocess.run(words, cwd=at, env=_surroundings(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=ALL_S)  # fmt: skip
+        done = subprocess.run(words, cwd=at, env=_surroundings(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=ALL_S)
         return None if done.returncode else done.stdout
     return None
 
 
 def fetched(at: Path, branch: str) -> bool:
-    return _says(at, "git", "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}") is not None  # fmt: skip
+    return _says(at, "git", "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}") is not None
 
 
 def into(at: Path, branch: str) -> dict[str, Row] | None:
-    said = _says(at, "gh", "pr", "list", "--state", "all", "--author", "@me", "--base", branch, "--json", "number,state,headRefOid,mergeable,mergeCommit,statusCheckRollup")  # fmt: skip
-    return None if said is None else {one["headRefOid"]: one for one in reversed(json.loads(said))}  # fmt: skip
+    said = _says(
+        at,
+        "gh",
+        "pr",
+        "list",
+        "--state",
+        "all",
+        "--author",
+        "@me",
+        "--base",
+        branch,
+        "--json",
+        "number,state,headRefOid,mergeable,mergeCommit,statusCheckRollup",
+    )
+    return None if said is None else {one["headRefOid"]: one for one in reversed(json.loads(said))}
 
 
 def checks(at: Path, pull: Row) -> tuple[list[str], bool]:
-    said = {one.get("name") or one["context"]: one.get("conclusion") or one.get("state") or "" for one in pull["statusCheckRollup"]}  # fmt: skip
+    said = {one.get("name") or one["context"]: one.get("conclusion") or one.get("state") or "" for one in pull["statusCheckRollup"]}
     red = [name for name, its in said.items() if its not in (*_GREEN, *_AT_WORK)]
     if red or not said or not _GREEN.issuperset(said.values()):
         return red, False
     ask = '[.check_suites[] | select(.app.slug == "github-actions") | .status == "completed"] | all'
-    return [], (_says(at, "gh", "api", f"repos/{{owner}}/{{repo}}/commits/{pull['headRefOid']}/check-suites", "--jq", ask) or "").strip() == "true"  # fmt: skip
+    return [], (_says(at, "gh", "api", f"repos/{{owner}}/{{repo}}/commits/{pull['headRefOid']}/check-suites", "--jq", ask) or "").strip() == "true"
 
 
 def squash(at: Path, pull: Row) -> bool:
-    return _says(at, "gh", "pr", "merge", str(pull["number"]), "--squash", "--match-head-commit", pull["headRefOid"]) is not None  # fmt: skip
+    return _says(at, "gh", "pr", "merge", str(pull["number"]), "--squash", "--match-head-commit", pull["headRefOid"]) is not None
 
 
 def _gh(at: Path, query: str, *more: str) -> Row:
@@ -146,16 +157,9 @@ def _gh(at: Path, query: str, *more: str) -> Row:
 
 def _who(at: Path, its: Collection[str]) -> tuple[str, set[str]]:
     parts = (name.split("/") for name in sorted(its))
-    asked = " ".join(
-        f'r{n}: repository(owner: "{owner}", name: "{name}") {{ nameWithOwner }}'
-        for n, (owner, name) in enumerate(parts)
-    )
+    asked = " ".join(f'r{n}: repository(owner: "{owner}", name: "{name}") {{ nameWithOwner }}' for n, (owner, name) in enumerate(parts))
     said = _gh(at, f"query {{ viewer {{ login }} {asked} }}")
-    now = {
-        str(one["nameWithOwner"]).lower()
-        for key, one in said.items()
-        if key != "viewer" and one
-    }
+    now = {str(one["nameWithOwner"]).lower() for key, one in said.items() if key != "viewer" and one}
     return str(said["viewer"]["login"]), now
 
 
@@ -194,20 +198,12 @@ def _ours(node: Row, login: str) -> float:
     def made(commit: Row) -> bool:
         by: list[Row] = [commit["author"] or {}, commit["committer"] or {}]
         users: list[Row] = [one["user"] for one in by if one.get("user")]
-        return not users or login.lower() in [
-            str(one["login"]).lower() for one in users
-        ]
+        return not users or login.lower() in [str(one["login"]).lower() for one in users]
 
     commits: list[Row] = [one["commit"] for one in _nodes(node, "commits")]
     all_ = {
         "commits": [(_when(one["committedDate"]), made(one)) for one in commits],
-        **{
-            kind: [
-                (_when(one["createdAt"]), bool(one["viewerDidAuthor"]))
-                for one in _nodes(node, kind)
-            ]
-            for kind in ("comments", "reviews")
-        },
+        **{kind: [(_when(one["createdAt"]), bool(one["viewerDidAuthor"])) for one in _nodes(node, kind)] for kind in ("comments", "reviews")},
     }
     times = [_when(node["createdAt"])]
     for kind, said in all_.items():
@@ -249,11 +245,7 @@ def judge(node: Row, login: str, rule: Row, now: float) -> tuple[Row | None, boo
         why.append("red")
     limit = rule["trouble_hours"] * 3600
     if not why:
-        others = (
-            node["reviewDecision"] == "REVIEW_REQUIRED"
-            or reviews.get("totalCount")
-            or node["repository"]["viewerPermission"] not in _WRITES
-        )
+        others = node["reviewDecision"] == "REVIEW_REQUIRED" or reviews.get("totalCount") or node["repository"]["viewerPermission"] not in _WRITES
         if node["isDraft"]:
             why = ["draft"]
         elif node["reviewDecision"] == "CHANGES_REQUESTED":
@@ -282,9 +274,7 @@ def _rule(at: Path) -> Row:
     return pulls.validate({})
 
 
-def ask(
-    gits: Mapping[str, str], last: Row, now: float, off: Collection[str] = ()
-) -> tuple[Row, bool]:
+def ask(gits: Mapping[str, str], last: Row, now: float, off: Collection[str] = ()) -> tuple[Row, bool]:
     ends = time.monotonic() + ALL_S
     known: dict[str, tuple[str, Path]] = {}
     places: list[tuple[str, Path, set[str]]] = []
@@ -377,19 +367,9 @@ def ask(
 def _goes_on(said: Row, last: Row, now: float, silent: bool) -> Row:
     lacks: dict[str, str] = said["lacks"]
     new = {row["url"] for row in said["of"]}
-    found = [
-        row
-        for row in last.get("of", ())
-        if (row["id"] in lacks or silent and not row["id"])
-        and row["url"] not in new
-        and now - row["asked"] < GOES_ON_S
-    ]
+    found = [row for row in last.get("of", ()) if (row["id"] in lacks or silent and not row["id"]) and row["url"] not in new and now - row["asked"] < GOES_ON_S]
     covered = {id_: at for id_, at in last.get("covered", {}).items() if id_ in lacks}
-    holds = {
-        id_: n
-        for id_, n in last.get("holds", {}).items()
-        if id_ in covered and now - covered[id_] < GOES_ON_S
-    }
+    holds = {id_: n for id_, n in last.get("holds", {}).items() if id_ in covered and now - covered[id_] < GOES_ON_S}
     return {
         **{**said, "of": [*said["of"], *found]},
         **{"holds": holds | said["holds"], "covered": covered | said["covered"]},

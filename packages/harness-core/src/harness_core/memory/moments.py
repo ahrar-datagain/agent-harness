@@ -52,9 +52,7 @@ _TO_READ: Final = re.compile(
 )
 _OTHERS: Final = ("implementation", "design", "test", "research")
 _BRIEF: Final = re.compile(r"\s*\[reading [0-9a-f]{8}\]")
-_FIRST: Final = re.compile(
-    r"Moment: (\w+)\.(?: Not for: ([^.]+)\.)?(?: Unless: ([^.]+)\.)?"
-)
+_FIRST: Final = re.compile(r"Moment: (\w+)\.(?: Not for: ([^.]+)\.)?(?: Unless: ([^.]+)\.)?")
 _HAND_IN: Final = (
     "End your hand-in with five lines. Use 'nothing' where it fits.\n"
     "Asked: Quote the request. If nobody asked, say why.\n"
@@ -99,9 +97,7 @@ class Lesson(NamedTuple):
 
 
 def _words(listed: str | None) -> tuple[str, ...]:
-    return tuple(
-        word for one in (listed or "").split(",") if (word := one.strip().lower())
-    )
+    return tuple(word for one in (listed or "").split(",") if (word := one.strip().lower()))
 
 
 def _named(store: stores.Store, moment: str) -> bool:
@@ -116,7 +112,7 @@ def _named(store: stores.Store, moment: str) -> bool:
 _kept: Final[dict[tuple[Path, str], tuple[object, list[tuple[int, Lesson]]]]] = {}
 
 
-def _of(config: paths.HarnessPaths, store: stores.Store, moment: str) -> list[tuple[int, Lesson]]:  # fmt: skip
+def _of(config: paths.HarnessPaths, store: stores.Store, moment: str) -> list[tuple[int, Lesson]]:
     with folders.opened(store) as top:
         listed = folders.listing(top)
     private: object = store.origin and store.origin.vouched
@@ -133,7 +129,7 @@ def _of(config: paths.HarnessPaths, store: stores.Store, moment: str) -> list[tu
         text = rest.partition("**Why:**")[0].strip()
         if seen.current and about and about[1] == moment and text:
             its = str(store.path), seen.note.name
-            found.append((seen.at, Lesson(its, _words(about[2]), _words(about[3]), text)))  # fmt: skip
+            found.append((seen.at, Lesson(its, _words(about[2]), _words(about[3]), text)))
     _kept[key] = now, found
     return found
 
@@ -145,8 +141,8 @@ def warm(config: paths.HarnessPaths) -> None:
                 _of(config, store, moment)
 
 
-def lessons(config: paths.HarnessPaths, found: Collection[stores.Store], provider: str, moment: str) -> list[Lesson]:  # fmt: skip
-    its = [one for store in found if store.present and stores.may_read(store, provider) for one in _of(config, store, moment)]  # fmt: skip
+def lessons(config: paths.HarnessPaths, found: Collection[stores.Store], provider: str, moment: str) -> list[Lesson]:
+    its = [one for store in found if store.present and stores.may_read(store, provider) for one in _of(config, store, moment)]
     return [lesson for _, lesson in sorted(its, key=lambda one: -one[0])]
 
 
@@ -167,7 +163,7 @@ def _look(config: paths.HarnessPaths, me: str, body: str) -> Came | None:
     with migration_view.opened(_store(config), WAIT_S) as db:
         got = _got(db, me) if db else frozenset[Key]()
     link = _LINK.match(body)
-    if got and not link and not _TO_READ.search(body) and not _NEXT.search(body[:1500]):  # fmt: skip
+    if got and not link and not _TO_READ.search(body) and not _NEXT.search(body[:1500]):
         return None
     came = arrived(me, body)
     return came and came._replace(first=not got and came.first, got=got)
@@ -175,14 +171,14 @@ def _look(config: paths.HarnessPaths, me: str, body: str) -> Came | None:
 
 def arrived(me: str, body: str) -> Came | None:
     link = _LINK.match(body)
-    message = unquote(str(json.loads(link[1])["itemId"]).removeprefix(_ITEM)) if link else ""  # fmt: skip
+    message = unquote(str(json.loads(link[1])["itemId"]).removeprefix(_ITEM)) if link else ""
     if not (came := threads.came(me, message)):
         return None
     body = came.text or body
     role = _ROLE.match(body)
     same = message == came.first if message else _begin(body) == _begin(came.first_text)
     its = role or _ROLE.match(came.first_text)
-    return Came(came.title, its[1] if its else "", body[role.end() :] if role else body, same, frozenset())  # fmt: skip
+    return Came(came.title, its[1] if its else "", body[role.end() :] if role else body, same, frozenset())
 
 
 def _begin(text: str) -> str:
@@ -190,7 +186,7 @@ def _begin(text: str) -> str:
 
 
 def only_reads(came: Came) -> bool:
-    return came.role == "review" or came.role not in _OTHERS and goes_on.reads(came.title)  # fmt: skip
+    return came.role == "review" or came.role not in _OTHERS and goes_on.reads(came.title)
 
 
 def _moment(came: Came) -> str:
@@ -203,7 +199,7 @@ def _moment(came: Came) -> str:
 
 
 def writes(came: Came) -> bool:
-    return came.role != "research" and not _READ_ONLY.match(came.title) and not _READ_ONLY.match(came.text)  # fmt: skip
+    return came.role != "research" and not _READ_ONLY.match(came.title) and not _READ_ONLY.match(came.text)
 
 
 def sent(payload: Row) -> str:
@@ -219,11 +215,11 @@ def asked(payload: Row) -> str:
 
 def folder(payload: Row) -> str:
     spaces: object = payload.get("workspacePaths")
-    first = next(iter(cast(list[object], spaces)), "") if isinstance(spaces, list) else ""  # fmt: skip
+    first = next(iter(cast(list[object], spaces)), "") if isinstance(spaces, list) else ""
     return str(payload.get("cwd") or first or "")
 
 
-def come(config: paths.HarnessPaths, provider: str, payload: Row, me: str, later: list[Callable[[], str]]) -> str:  # fmt: skip
+def come(config: paths.HarnessPaths, provider: str, payload: Row, me: str, later: list[Callable[[], str]]) -> str:
     if not (body := sent(payload)):
         return ""
     with suppress(*neighbours.broken(), LookupError):
@@ -232,7 +228,7 @@ def come(config: paths.HarnessPaths, provider: str, payload: Row, me: str, later
         moment, now = _moment(came), time.time()
         known: list[Lesson] = []
         if moment:
-            later.append(lambda: _own(config, provider, payload, me, came, moment, now))  # fmt: skip
+            later.append(lambda: _own(config, provider, payload, me, came, moment, now))
             for_all = [stores.machine_store(config), stores.copy_store(config)]
             known = lessons(config, for_all, provider, moment)
         if moment == ORDER and writes(came):
@@ -248,7 +244,7 @@ def _has(came: Came, lesson: Lesson) -> bool:
     return lesson.text in text or any(word in text.lower() for word in lesson.unless)
 
 
-def _say(config: paths.HarnessPaths, me: str, came: Came, moment: str, known: Collection[Lesson], now: float) -> list[str]:  # fmt: skip
+def _say(config: paths.HarnessPaths, me: str, came: Came, moment: str, known: Collection[Lesson], now: float) -> list[str]:
     title = f"{came.title} {came.role}".lower()
     rows, out = dict[Key, bool](), dict[Key, str]()
     for lesson in known:
@@ -264,10 +260,10 @@ def _say(config: paths.HarnessPaths, me: str, came: Came, moment: str, known: Co
     return [*map(_each_time, said)] if moment == READING else said
 
 
-def _own(config: paths.HarnessPaths, provider: str, payload: Row, me: str, came: Came, moment: str, now: float) -> str:  # fmt: skip
+def _own(config: paths.HarnessPaths, provider: str, payload: Row, me: str, came: Came, moment: str, now: float) -> str:
     with suppress(*neighbours.broken()):
         its = stores.project_stores(config, Path(folder(payload) or "."))
-        said = _say(config, me, came, moment, lessons(config, its, provider, moment), now)  # fmt: skip
+        said = _say(config, me, came, moment, lessons(config, its, provider, moment), now)
         return said_once.in_event("\n\n".join(said))
     return ""
 
@@ -276,11 +272,11 @@ def _store(config: paths.HarnessPaths) -> Path:
     return config.memory_dir / "moments.sqlite3"
 
 
-def _note(config: paths.HarnessPaths, me: str, moment: str, rows: Mapping[Key, bool], now: float) -> Collection[Key]:  # fmt: skip
+def _note(config: paths.HarnessPaths, me: str, moment: str, rows: Mapping[Key, bool], now: float) -> Collection[Key]:
     with suppress(*neighbours.broken()):
-        with migration_view.writing(config.state, _store(config), WAIT_S, also=_DDL) as db:  # fmt: skip
+        with migration_view.writing(config.state, _store(config), WAIT_S, also=_DDL) as db:
             got = _got(db, me)
-            new = {key: lacks for key, lacks in rows.items() if moment != ORDER or key not in got}  # fmt: skip
+            new = {key: lacks for key, lacks in rows.items() if moment != ORDER or key not in got}
             said = new or ({} if got else {("", ""): False})
             db.execute("DELETE FROM lessons_got WHERE at < ?", (now - KEPT_S,))
             db.executemany(
@@ -302,6 +298,13 @@ class Told(NamedTuple):
 def told(config: paths.HarnessPaths, given: Collection[stores.Store]) -> list[Told]:
     mine = json.dumps([HANDED[0], *(str(store.path) for store in given)])
     with suppress(*neighbours.broken()), migration_view.opened(_store(config)) as db:
-        rows = db.execute("SELECT name, sum(lacked), count(*) - sum(lacked), max(at), store FROM lessons_got WHERE name <> '' AND store IN (SELECT value FROM json_each(?)) GROUP BY store, name ORDER BY store, name", (mine,)) if db else ()  # fmt: skip
+        rows = (
+            db.execute(
+                "SELECT name, sum(lacked), count(*) - sum(lacked), max(at), store FROM lessons_got WHERE name <> '' AND store IN (SELECT value FROM json_each(?)) GROUP BY store, name ORDER BY store, name",
+                (mine,),
+            )
+            if db
+            else ()
+        )
         return [Told(*row) for row in rows]
     return []

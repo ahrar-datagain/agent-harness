@@ -19,7 +19,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _T: dict.fromkeys(("thread_id", "project_id", "updated_at"), "TEXT"),
     _R: dict.fromkeys(("run_id", "thread_id", "requested_at", "completed_at"), "TEXT"),
     _I: dict.fromkeys(("thread_id", "run_id", "type", "updated_at", "payload_json"), "TEXT") | {"ordinal": "INTEGER"},
-}  # fmt: skip
+}
 _INDEXES: Final = {
     _T + "_project_updated_idx": ("project_id", "updated_at"),
     _R + "_thread_ordinal_idx": ("thread_id", "ordinal"),
@@ -47,9 +47,7 @@ _CHANGES: Final = f"""
     AND instr(i.payload_json, ?2)"""
 
 
-def changes(
-    times: Collection[float], prefix: str, until: float
-) -> Iterator[tuple[str, str, str]]:
+def changes(times: Collection[float], prefix: str, until: float) -> Iterator[tuple[str, str, str]]:
     if not times:
         return
     starts = sorted(utc(at - 2) for at in times)
@@ -78,12 +76,12 @@ def _step(db: sqlite3.Connection, run: str, low: int, high: int, at: str) -> int
     while low < high:
         half = (low + high) // 2
         # harness: allow-loop-io some ten steps instead of all
-        row = db.execute(f"SELECT updated_at {_STEPS} AND ordinal >= ?2 ORDER BY ordinal LIMIT 1", (run, half)).fetchone()  # fmt: skip
+        row = db.execute(f"SELECT updated_at {_STEPS} AND ordinal >= ?2 ORDER BY ordinal LIMIT 1", (run, half)).fetchone()
         low, high = (half + 1, high) if row and row[0] < at else (low, half)
     return low
 
 
-def _ran(db: sqlite3.Connection, runs: Sequence[tuple[str, str, str]], subject: str, since: str, end: str) -> str:  # fmt: skip
+def _ran(db: sqlite3.Connection, runs: Sequence[tuple[str, str, str]], subject: str, since: str, end: str) -> str:
     if not subject:
         return ""
     made, said = (
@@ -92,26 +90,26 @@ def _ran(db: sqlite3.Connection, runs: Sequence[tuple[str, str, str]], subject: 
     )
     for run in (id_ for id_, begun, over in runs if begun <= end and over >= since):
         # harness: allow-loop-io a few by the index for each run of that moment, with one time limit for all of them
-        first, last = db.execute(f"SELECT min(ordinal), max(ordinal) {_STEPS}", (run,)).fetchone()  # fmt: skip
+        first, last = db.execute(f"SELECT min(ordinal), max(ordinal) {_STEPS}", (run,)).fetchone()
         if first is not None:
             low = _step(db, run, first, last, since)
             high = _step(db, run, low, last, end)
             # harness: allow-loop-io the same few, and each only between two steps
-            made += db.execute(_MADE, (run, low - _ROUND, high + _ROUND, since, end, said)).fetchall()  # fmt: skip
+            made += db.execute(_MADE, (run, low - _ROUND, high + _ROUND, since, end, said)).fetchall()
     return min(made)[1] if made else ""
 
 
 def threads_of(repo: Path, commits: Collection[str], seconds: float) -> dict[str, str]:
     if not commits:
         return {}
-    raw = own_changes.ask(repo, "log", "--no-walk=unsorted", "--format=%H%x00%at%x00%s", *commits)  # fmt: skip
-    rows = [(sha, int(at), subject) for sha, at, subject in (row.split("\0", 2) for row in raw.splitlines())]  # fmt: skip
+    raw = own_changes.ask(repo, "log", "--no-walk=unsorted", "--format=%H%x00%at%x00%s", *commits)
+    rows = [(sha, int(at), subject) for sha, at, subject in (row.split("\0", 2) for row in raw.splitlines())]
     found, until = dict[str, str](), time.monotonic() + seconds
     try:
-        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("instr", "coalesce", "min", "max")) as db, t3_runs.deadline(db, until):  # fmt: skip
-            runs = db.execute(_RUNS, (utc(min(at for _, at, _ in rows) - 5),)).fetchall()  # fmt: skip
+        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("instr", "coalesce", "min", "max")) as db, t3_runs.deadline(db, until):
+            runs = db.execute(_RUNS, (utc(min(at for _, at, _ in rows) - 5),)).fetchall()
             for sha, at, subject in rows:
-                found[sha] = _ran(db, runs, subject, utc(at - 5), utc(at + 10)) or _ran(db, runs, subject, utc(at + 10), utc(at + 180))  # fmt: skip
+                found[sha] = _ran(db, runs, subject, utc(at - 5), utc(at + 10)) or _ran(db, runs, subject, utc(at + 10), utc(at + 180))
     except TimeoutError:
         pass
     return found

@@ -48,10 +48,7 @@ class Origin:
         from harness_core import neighbours
 
         known = f"for {neighbours.since(time.time() - self.at)}" if self.at else "ever"
-        return (
-            f"{self.name} keeps the notes of all machines, and has given none {known}: {self.why}. What it has said since is"
-            " not in this answer"
-        )
+        return f"{self.name} keeps the notes of all machines, and has given none {known}: {self.why}. What it has said since is not in this answer"
 
 
 @dataclass(frozen=True)
@@ -144,9 +141,7 @@ def _rules(checkout: Path, *, own: bool) -> MemoryPolicy:
         return policies.load(checkout)
     except HarnessError as exc:
         named = {**exc.detail, "repository": checkout.name}
-        raise HarnessError(
-            exc.code, detail=named if own else {"repository": "another_project"}
-        ) from None
+        raise HarnessError(exc.code, detail=named if own else {"repository": "another_project"}) from None
 
 
 def _place(
@@ -176,9 +171,7 @@ def _place(
     doubt = doubt or closed or (checkout and workspace_policy.doubt(checkout))
     kind = "unknown"
     for main, at in named:
-        if not doubt and (
-            found := workspace_policy.whose_doubt(at) or workspace_policy.doubt(main)
-        ):
+        if not doubt and (found := workspace_policy.whose_doubt(at) or workspace_policy.doubt(main)):
             given_away = main == checkout or found in (at, *at.parents)
             doubt, kind = (found, "unknown") if given_away else (at, "another")
     if unclear:
@@ -290,9 +283,7 @@ def holding(
     if names is None or len(names) < 3 or names[1] != "memory":
         return None
     own = project_stores(config, workspace, env=env)
-    return next(
-        (store for store in own if store.folder == root / names[0] / "memory"), None
-    ) or _place(root, names[0], _Owners(), None)
+    return next((store for store in own if store.folder == root / names[0] / "memory"), None) or _place(root, names[0], _Owners(), None)
 
 
 def kept_by_harness(config: paths.HarnessPaths, file: Path) -> bool:
@@ -312,9 +303,7 @@ def beside(store: Store) -> list[Path]:
     return found
 
 
-def machine_store(
-    config: paths.HarnessPaths, policy: MemoryPolicy | None = None
-) -> Store:
+def machine_store(config: paths.HarnessPaths, policy: MemoryPolicy | None = None) -> Store:
     folder = config.memory_dir / "machine" / "notes"
     with files.open_dir_below(folder, base=config.state) as opened:
         return Store(

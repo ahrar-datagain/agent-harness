@@ -35,7 +35,7 @@ from harness_core.who_read import Word
 WORDS, OPENED = "the owner's words", "opened"
 YES, NO, NOBODY, UNKNOWN = "yes", "no", "nobody", "unknown"
 NONE, MUTE = "Colophon has no such ticket", "Colophon doesn't say it right now"
-_WISH: Final = re.compile(r"owner['’]s words, (\d{1,2} [A-Z][a-z]{2}),? (\d\d:\d\d): *[\"“]([^\"”]+)")  # fmt: skip
+_WISH: Final = re.compile(r"owner['’]s words, (\d{1,2} [A-Z][a-z]{2}),? (\d\d:\d\d): *[\"“]([^\"”]+)")
 _KEYS: Final = 200
 _NEAR: Final = 5
 _BACK_S: Final = 14 * 86_400
@@ -48,7 +48,7 @@ def _named(commit: Any) -> set[str]:
     if len(commit.parents) > 1:
         return set()
     lines = (line.strip() for line in commit.text.splitlines())
-    return {*ISSUE_KEY_RE.findall(commit.title)} or {one for one in lines if ISSUE_KEY_RE.fullmatch(one)}  # fmt: skip
+    return {*ISSUE_KEY_RE.findall(commit.title)} or {one for one in lines if ISSUE_KEY_RE.fullmatch(one)}
 
 
 def first_live(versions: Sequence[_Version], commits: _Commits) -> dict[str, _Version]:
@@ -62,7 +62,7 @@ def first_live(versions: Sequence[_Version], commits: _Commits) -> dict[str, _Ve
     return found
 
 
-def _under(tip: str, off: Mapping[str, Sequence[str]], commits: _Commits) -> tuple[set[str], set[str]]:  # fmt: skip
+def _under(tip: str, off: Mapping[str, Sequence[str]], commits: _Commits) -> tuple[set[str], set[str]]:
     todo, own, on = [tip], set[str](), set[str]()
     while todo:
         one = todo.pop()
@@ -83,18 +83,27 @@ class _Verdict(NamedTuple):
     same: bool = True
 
 
-def _said(state: Path, repo: Path, base: str, brought: Mapping[str, _Version], wanted: Collection[str], heard: Sequence[Word], ours: Mapping[str, Reading], answered: Collection[tuple[str, str]]) -> tuple[dict[str, _Verdict], set[str]]:  # fmt: skip
+def _said(
+    state: Path,
+    repo: Path,
+    base: str,
+    brought: Mapping[str, _Version],
+    wanted: Collection[str],
+    heard: Sequence[Word],
+    ours: Mapping[str, Reading],
+    answered: Collection[tuple[str, str]],
+) -> tuple[dict[str, _Verdict], set[str]]:
     found: dict[str, _Verdict] = {}
     unsure = set[str]()
     until = {one: at for one, (_, at) in brought.items()}
-    answers = who_read.answers(state, repo, [*brought], [base], heard, None, answered=answered, until=until)  # fmt: skip
+    answers = who_read.answers(state, repo, [*brought], [base], heard, None, answered=answered, until=until)
     for commit in wanted:
         answer = answers[commit]
         if word := answer.since:
-            read = {one.place: ours[id_] for one in (word, *answer.words) if (id_ := one.place.removeprefix("reading ")) in ours}  # fmt: skip
+            read = {one.place: ours[id_] for one in (word, *answer.words) if (id_ := one.place.removeprefix("reading ")) in ours}
             mine = read.get(word.place)
             refused = max((one.at for one in answer.words if not one.yes), default=0.0)
-            hands = [mine.handed] if mine else [one.handed for one in read.values() if refused < one.handed <= word.at]  # fmt: skip
+            hands = [mine.handed] if mine else [one.handed for one in read.values() if refused < one.handed <= word.at]
             found[commit] = _Verdict(True, word.at, max(hands, default=0.0), mine)
         elif nos := [one for one in answer.words if not one.yes]:
             found[commit] = _Verdict(False, nos[0].at, 0.0)
@@ -103,31 +112,41 @@ def _said(state: Path, repo: Path, base: str, brought: Mapping[str, _Version], w
     return found, unsure
 
 
-def _alike(repo: Path, newest: str, commits: _Commits, brought: Mapping[str, _Version], wanted: Collection[str], ours: Collection[Reading]) -> tuple[dict[str, _Verdict], set[str]]:  # fmt: skip
+def _alike(
+    repo: Path, newest: str, commits: _Commits, brought: Mapping[str, _Version], wanted: Collection[str], ours: Collection[Reading]
+) -> tuple[dict[str, _Verdict], set[str]]:
     ends = [brought[one][1] for one in wanted]
-    its = [one for one in ours if ends and min(ends) - _BACK_S < one.ended <= max(ends)]  # fmt: skip
+    its = [one for one in ours if ends and min(ends) - _BACK_S < one.ended <= max(ends)]
     names = sorted({one.tip for one in its})
     full = dict(zip(names, who_has.commits_of(repo, names), strict=True))
     line = [one for one in (older_git.version(repo).tip, newest) if one]
     off = parity.outside(repo, {one for one in full.values() if one}, line)
     under = {name: _under(one, off, commits) for name, one in full.items()}
     files = older_git.files_of(repo, {one for own, _ in under.values() for one in own})
-    theirs = {name: {file for one in own for file in files.get(one, ())} for name, (own, _) in under.items()}  # fmt: skip
+    theirs = {name: {file for one in own for file in files.get(one, ())} for name, (own, _) in under.items()}
     near: dict[str, list[tuple[float, float, Reading]]] = {}
     for commit in wanted:
         mine, at = {*commits[commit].files}, brought[commit][1]
-        some = [(len(mine & theirs[one.tip]) / len(mine | theirs[one.tip]), one.ended, one) for one in its if at - _BACK_S < one.ended <= at and mine & theirs[one.tip] and commit not in under[one.tip][1]]  # fmt: skip
+        some = [
+            (len(mine & theirs[one.tip]) / len(mine | theirs[one.tip]), one.ended, one)
+            for one in its
+            if at - _BACK_S < one.ended <= at and mine & theirs[one.tip] and commit not in under[one.tip][1]
+        ]
         near[commit] = nlargest(_NEAR, some, key=lambda one: one[:2])
-    has = older_git.stands_there(repo, {(commit, full[one.tip]) for commit, some in near.items() for *_, one in some})  # fmt: skip
+    has = older_git.stands_there(repo, {(commit, full[one.tip]) for commit, some in near.items() for *_, one in some})
     found: dict[str, _Verdict] = {}
     unsure = set[str]()
     for commit, some in near.items():
-        close = [one for *_, one in some if work_graph._stands(has, [commit], full[one.tip])]  # pyright: ignore[reportPrivateUsage]  # fmt: skip
+        close = [one for *_, one in some if work_graph._stands(has, [commit], full[one.tip])]  # pyright: ignore[reportPrivateUsage]
         if close:
-            one = max((x for x in close if (x.writer, x.unit) == (close[0].writer, close[0].unit)), key=lambda x: x.ended)  # fmt: skip
+            one = max((x for x in close if (x.writer, x.unit) == (close[0].writer, close[0].unit)), key=lambda x: x.ended)
             stand, many = has[commit, full[one.tip]]
-            found[commit] = _Verdict(one.state == readings.GO, one.ended, one.handed, one, stand == many)  # fmt: skip
-        elif any(2 * stand >= many if many else theirs[x.tip].issuperset(commits[commit].files) for *_, x in some for stand, many in [has.get((commit, full[x.tip]), (0, 0))]):  # fmt: skip
+            found[commit] = _Verdict(one.state == readings.GO, one.ended, one.handed, one, stand == many)
+        elif any(
+            2 * stand >= many if many else theirs[x.tip].issuperset(commits[commit].files)
+            for *_, x in some
+            for stand, many in [has.get((commit, full[x.tip]), (0, 0))]
+        ):
             unsure.add(commit)
     return found, unsure
 
@@ -137,7 +156,16 @@ def _hours(seconds: float | None) -> float | None:
 
 
 def _waited(at: float, said: Sequence[_Verdict], changed: float, sure: bool) -> Row:
-    row: Row = {"reader": NOBODY if sure else UNKNOWN, "read": sum(one.yes for one in said), "handed": None, "began": None, "yes": None, "ready": None, "reader_h": None, "release_h": None}  # fmt: skip
+    row: Row = {
+        "reader": NOBODY if sure else UNKNOWN,
+        "read": sum(one.yes for one in said),
+        "handed": None,
+        "began": None,
+        "yes": None,
+        "ready": None,
+        "reader_h": None,
+        "release_h": None,
+    }
     if not said:
         return row
     if not all(one.yes for one in said):
@@ -159,7 +187,7 @@ def _waited(at: float, said: Sequence[_Verdict], changed: float, sure: bool) -> 
 
 def _nearest(day: str, clock: str, opened: datetime) -> float:
     zone = words.zone() or datetime.now().astimezone().tzinfo
-    years = [datetime.strptime(f"{day} {opened.year + n} {clock}", "%d %b %Y %H:%M").replace(tzinfo=zone) for n in (-1, 0, 1)]  # fmt: skip
+    years = [datetime.strptime(f"{day} {opened.year + n} {clock}", "%d %b %Y %H:%M").replace(tzinfo=zone) for n in (-1, 0, 1)]
     return min(years, key=lambda one: abs(one - opened)).timestamp()
 
 
@@ -183,39 +211,40 @@ def _tickets(keys: Collection[str]) -> tuple[dict[str, Row], set[str]]:
         return None
 
     def listed(what: str) -> dict[str, Row]:
-        its: list[Row] = colophon_tickets.call(["issue", "list", what, "--all", "--json"]) or []  # fmt: skip
+        its: list[Row] = colophon_tickets.call(["issue", "list", what, "--all", "--json"]) or []
         return {row["key"]: row for row in its}
 
     for some in batched(sorted(keys), _KEYS):
         those = f"key IN ({', '.join(some)})"
         with ThreadPoolExecutor(8) as pool:
-            has, worded = pool.map(partial(asks, listed), (those, f"{those} AND description ~ \"owner's words\""))  # fmt: skip
-            whole = dict(zip(worded or (), pool.map(partial(asks, colophon_tickets.view_issue), worded or ())))  # fmt: skip
+            has, worded = pool.map(partial(asks, listed), (those, f'{those} AND description ~ "owner\'s words"'))
+            whole = dict(zip(worded or (), pool.map(partial(asks, colophon_tickets.view_issue), worded or ())))
         rows |= (has or {}) | {key: row for key, row in whole.items() if row}
-        mute |= {*some} if has is None or worded is None else {key for key, row in whole.items() if not row}  # fmt: skip
+        mute |= {*some} if has is None or worded is None else {key for key, row in whole.items() if not row}
     return rows, mute
 
 
 def _began(world: desk.World, one: Reading) -> float:
     machine = one.reader[0]
-    shift = world.readings[machine][0] if machine != world.here and machine in world.readings else 0  # fmt: skip
+    shift = world.readings[machine][0] if machine != world.here and machine in world.readings else 0
     return one.began + shift if one.began else 0.0
 
 
 def _heard(world: desk.World, its: Collection[str]) -> float:
     if world.unread or world.trouble:
         return 0.0
-    return min((at for name, at in world.listed.items() if name in its), default=world.at)  # fmt: skip
+    return min((at for name, at in world.listed.items() if name in its), default=world.at)
 
 
-type _Found = tuple[
-    list[Word], bool, Mapping[str, Reading], Collection[tuple[str, str]]
-]
+type _Found = tuple[list[Word], bool, Mapping[str, Reading], Collection[tuple[str, str]]]
 
 
-def _parts(state: Path, world: desk.World, repo: str, root: Path, wants: Callable[[str], bool], heard: _Found) -> tuple[float, dict[str, list[Row]]]:  # fmt: skip
+def _parts(state: Path, world: desk.World, repo: str, root: Path, wants: Callable[[str], bool], heard: _Found) -> tuple[float, dict[str, list[Row]]]:
     said, whole, ours, answered = heard
-    there = sorted((one for one in live.runs(paths.resolve(state_dir=str(state)), root) if one.seen_at and one.state in (live.LIVE, live.NOT_OUT)), key=lambda one: one.seen_at)  # fmt: skip
+    there = sorted(
+        (one for one in live.runs(paths.resolve(state_dir=str(state)), root) if one.seen_at and one.state in (live.LIVE, live.NOT_OUT)),
+        key=lambda one: one.seen_at,
+    )
     if not there:
         return 0.0, {}
     commits = live.between(root, there[0].old, there[-1].new)
@@ -228,16 +257,18 @@ def _parts(state: Path, world: desk.World, repo: str, root: Path, wants: Callabl
     if by:
         wanted = {one for its in by.values() for one in its}
         here = {id_: one for id_, one in ours.items() if one.repo == repo}
-        verdicts, unsure = _said(state, root, there[0].old, brought, wanted, said, here, answered)  # fmt: skip
-        more, short = _alike(root, there[-1].new, commits, brought, wanted - verdicts.keys() - unsure, here.values())  # fmt: skip
+        verdicts, unsure = _said(state, root, there[0].old, brought, wanted, said, here, answered)
+        more, short = _alike(root, there[-1].new, commits, brought, wanted - verdicts.keys() - unsure, here.values())
         verdicts, unsure = {**verdicts, **more}, unsure | short
         made = parity.history(root, {there[-1].new}, [there[0].old])[1]
-        upto = _heard(world, {one.writer[0] for one in here.values()} | {one.who[0] for one in said})  # fmt: skip
+        upto = _heard(world, {one.writer[0] for one in here.values()} | {one.who[0] for one in said})
         for ((version, at), key), its in by.items():
-            sure = whole and world.at - readings.SOON_S < at <= upto and unsure.isdisjoint(its)  # fmt: skip
-            changed = max((made.get(one, 0) for one in its if one not in verdicts or not verdicts[one].same), default=0)  # fmt: skip
-            waited = _waited(at, [verdicts[one] for one in its if one in verdicts], changed, sure)  # fmt: skip
-            parts.setdefault(key, []).append({"repo": root.name, "version": version, "live": at, "title": commits[its[-1]].title, "commits": len(its), **waited})  # fmt: skip
+            sure = whole and world.at - readings.SOON_S < at <= upto and unsure.isdisjoint(its)
+            changed = max((made.get(one, 0) for one in its if one not in verdicts or not verdicts[one].same), default=0)
+            waited = _waited(at, [verdicts[one] for one in its if one in verdicts], changed, sure)
+            parts.setdefault(key, []).append(
+                {"repo": root.name, "version": version, "live": at, "title": commits[its[-1]].title, "commits": len(its), **waited}
+            )
     return there[0].seen_at, parts
 
 
@@ -255,20 +286,16 @@ def of(
     said, missing = who_read.known(state, world.at)
     whole = all(": not heard since " in one for one in missing)
     reads = readings.known(state, world, world.at)
-    ours = {one.id: one._replace(began=_began(world, one)) for one in reads.readings if one.state in (readings.GO, readings.FIX)}  # fmt: skip
+    ours = {one.id: one._replace(began=_began(world, one)) for one in reads.readings if one.state in (readings.GO, readings.FIX)}
     heard = said, whole, ours, reads.answered()
-    roots = (
-        older.repositories(state)
-        if repository is None
-        else {own_changes.identity(repository): repository}
-    )
+    roots = older.repositories(state) if repository is None else {own_changes.identity(repository): repository}
     for repo, root in sorted(roots.items()):
         if not (state / "live" / repo[:16] / "runs.json").exists():
             continue
         try:
-            since, its = _parts(state, world, repo, root, lambda key: key in keys or not keys and key.rpartition("-")[0] in projects, heard)  # fmt: skip
+            since, its = _parts(state, world, repo, root, lambda key: key in keys or not keys and key.rpartition("-")[0] in projects, heard)
         except (HarnessError, OSError, ValueError) as exc:
-            gaps.append(f"{root.name} ({exc.code if isinstance(exc, HarnessError) else type(exc).__name__})")  # fmt: skip
+            gaps.append(f"{root.name} ({exc.code if isinstance(exc, HarnessError) else type(exc).__name__})")
             continue
         if since:
             known[root.name] = since
@@ -279,11 +306,19 @@ def of(
     found: dict[str, Row] = {}
     for key in sorted(asked):
         row = rows.get(key)
-        wish = _wished(row) if row and key not in mute else {"at": None, "from": "", "words": ""}  # fmt: skip
+        wish = _wished(row) if row and key not in mute else {"at": None, "from": "", "words": ""}
         its = sorted(parts[key], key=lambda one: one["live"])
         for one in its:
             one["after_h"] = _hours(one["live"] - wish["at"] if wish["at"] else None)
-        found[key] = {"ticket": key, "name": row["summary"] if row else "", "wish": wish, "parts": its, "known": known, "gaps": gaps, "unsure": MUTE if key in mute else "" if row else NONE}  # fmt: skip
+        found[key] = {
+            "ticket": key,
+            "name": row["summary"] if row else "",
+            "wish": wish,
+            "parts": its,
+            "known": known,
+            "gaps": gaps,
+            "unsure": MUTE if key in mute else "" if row else NONE,
+        }
     return found
 
 
@@ -296,27 +331,25 @@ def lines(row: Row) -> list[str]:
             if one["reader_h"] is not None:
                 reader = f"{one['reader_h']} h for a reader"
             elif one["handed"]:
-                reader = f"the yes came {_hours(one['yes'] - one['handed'])} h after the hand-in, and when that reader began isn't recorded"  # fmt: skip
-            some = f" (a reader's yes for {one['read']} of its {one['commits']} commits)" if one["read"] < one["commits"] else ""  # fmt: skip
-            return f"it only waited {one['release_h']} h for the release, {reader}{some}"  # fmt: skip
+                reader = f"the yes came {_hours(one['yes'] - one['handed'])} h after the hand-in, and when that reader began isn't recorded"
+            some = f" (a reader's yes for {one['read']} of its {one['commits']} commits)" if one["read"] < one["commits"] else ""
+            return f"it only waited {one['release_h']} h for the release, {reader}{some}"
         return {
             NO: "a reader found something in it, and hadn't taken that back when it went live",
             NOBODY: "nobody read it before it went live",
             UNKNOWN: "whether a reader said yes isn't known",
         }[one["reader"]]
 
-    asked = f"{clock(wish['at'])}  asked for" if wish["at"] else f"When it was asked for isn't known: {row['unsure']}"  # fmt: skip
-    said = f": “{threads.one_line(wish['words'], 160)}”" if wish["words"] else ", counted from when the ticket was opened" if wish["at"] else ""  # fmt: skip
+    asked = f"{clock(wish['at'])}  asked for" if wish["at"] else f"When it was asked for isn't known: {row['unsure']}"
+    said = f": “{threads.one_line(wish['words'], 160)}”" if wish["words"] else ", counted from when the ticket was opened" if wish["at"] else ""
     out = [f"From the wish to live, {row['ticket']}:", f"  {asked}{said}"]
     for one in parts:
         after = f" after {one['after_h']} h" if one["after_h"] is not None else ""
-        out += [f"  {clock(one['live'])}  live{after}: {threads.one_line(one['title'], 100)} ({one['version'][:9]})", f"      {waited(one)}"]  # fmt: skip
+        out += [f"  {clock(one['live'])}  live{after}: {threads.one_line(one['title'], 100)} ({one['version'][:9]})", f"      {waited(one)}"]
     if row["gaps"]:
-        out.append(
-            f"  What went live can't be read right now for {', '.join(row['gaps'])}."
-        )
+        out.append(f"  What went live can't be read right now for {', '.join(row['gaps'])}.")
     since = ", ".join(f"{name} since {clock(at)}" for name, at in row["known"].items())
     if not since:
-        return [*out, *["  Nothing goes live from this machine, so it can't say what did."] * (not row["gaps"])]  # fmt: skip
+        return [*out, *["  Nothing goes live from this machine, so it can't say what did."] * (not row["gaps"])]
     none = "" if parts else "No part is recorded as live. "
-    return [*out, f"  {none}Found are versions with a commit whose title names the ticket. Recorded here: {since}."]  # fmt: skip
+    return [*out, f"  {none}Found are versions with a commit whose title names the ticket. Recorded here: {since}."]

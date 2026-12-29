@@ -88,11 +88,11 @@ class Result:
 
     @property
     def good(self) -> bool:
-        return not self.why and all(one.state not in BAD and one.state != NOT_GONE for one in self.ways)  # fmt: skip
+        return not self.why and all(one.state not in BAD and one.state != NOT_GONE for one in self.ways)
 
 
 def _wrong(key: str, reason: str) -> HarnessError:
-    return workspace_policy.invalid(".harness.toml", f"ways.{key}" if key else "ways", reason)  # fmt: skip
+    return workspace_policy.invalid(".harness.toml", f"ways.{key}" if key else "ways", reason)
 
 
 def plan(table: Mapping[str, Any]) -> Plan:
@@ -110,15 +110,15 @@ def plan(table: Mapping[str, Any]) -> Plan:
             if not _NAME.fullmatch(key):
                 raise _wrong(key, "expected_short_name")
             ways[key] = value
-    if not all(isinstance(name, str) and name in ways for name in cast(list[object], pictures)):  # fmt: skip
+    if not all(isinstance(name, str) and name in ways for name in cast(list[object], pictures)):
         raise _wrong("pictures", "expected_names_of_ways_with_invented_data")
     if len(ways) > MOST:
         raise _wrong("", "more_than_twenty")
-    cores, memory, limit = its.get("cores", 2), its.get("memory", 4), its.get("limit", "10m")  # fmt: skip
+    cores, memory, limit = its.get("cores", 2), its.get("memory", 4), its.get("limit", "10m")
     needs = its.get("needs", [])
-    if not isinstance(needs, list) or not all(isinstance(one, str) and room.WORD.fullmatch(one) for one in cast(list[object], needs)):  # fmt: skip
-        raise _wrong(f"{ROOM}.needs", "expected_words_of_small_letters_digits_and_dashes")  # fmt: skip
-    if set(its) - {"cores", "memory", "limit", "needs", "wait"} or type(cores) is not int or cores < 1 or not isinstance(memory, (int, float)) or memory <= 0:  # fmt: skip
+    if not isinstance(needs, list) or not all(isinstance(one, str) and room.WORD.fullmatch(one) for one in cast(list[object], needs)):
+        raise _wrong(f"{ROOM}.needs", "expected_words_of_small_letters_digits_and_dashes")
+    if set(its) - {"cores", "memory", "limit", "needs", "wait"} or type(cores) is not int or cores < 1 or not isinstance(memory, (int, float)) or memory <= 0:
         raise _wrong(ROOM, "expected_cores_memory_limit")
 
     def seconds(name: str, said: object) -> int:
@@ -126,7 +126,17 @@ def plan(table: Mapping[str, Any]) -> Plan:
             raise _wrong(f"{ROOM}.{name}", "expected_time")
         return int(at[1]) * {"s": 1, "m": 60, "h": 3600}[at[2]]
 
-    return Plan(ways, table.get(START, ""), table.get(BUILD, ""), cores, float(memory), seconds("limit", limit), cast(list[str], needs), seconds("wait", its["wait"]) if "wait" in its else math.inf, pictures)  # fmt: skip
+    return Plan(
+        ways,
+        table.get(START, ""),
+        table.get(BUILD, ""),
+        cores,
+        float(memory),
+        seconds("limit", limit),
+        cast(list[str], needs),
+        seconds("wait", its["wait"]) if "wait" in its else math.inf,
+        pictures,
+    )
 
 
 def named(root: Path) -> Plan:
@@ -140,7 +150,7 @@ def commit_of(root: Path, name: str) -> str:
     if name.startswith("-"):
         return ""
     with suppress(HarnessError):
-        said = calm_git.look(root, "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}")  # fmt: skip
+        said = calm_git.look(root, "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}")
         return said.decode().strip()
     return ""
 
@@ -165,7 +175,7 @@ class Wish(NamedTuple):
     def where(self, copy: str) -> str | None:
         if _plain(copy) in _plain(self.words):
             return ""
-        return next((c[:9] for c, said in self.commits if _plain(copy) in _plain(said)), None)  # fmt: skip
+        return next((c[:9] for c, said in self.commits if _plain(copy) in _plain(said)), None)
 
 
 def _plain(text: str) -> str:
@@ -174,8 +184,8 @@ def _plain(text: str) -> str:
 
 def _asked(root: Path, old: str, new: str, words: str) -> Wish:
     def log(since: str, to: str) -> list[tuple[str, str]]:
-        raw = calm_git.look(root, "log", "--no-merges", f"--max-count={_COMMITS + 1}", "--format=%H%n%B%x00", f"{since}..{to}")  # fmt: skip
-        rows = [one.strip().partition("\n") for one in raw.decode(errors="replace").split("\0")]  # fmt: skip
+        raw = calm_git.look(root, "log", "--no-merges", f"--max-count={_COMMITS + 1}", "--format=%H%n%B%x00", f"{since}..{to}")
+        rows = [one.strip().partition("\n") for one in raw.decode(errors="replace").split("\0")]
         return [(commit, _message(said)) for commit, _, said in rows if commit]
 
     commits = log(old, new)
@@ -204,7 +214,7 @@ def _tickets(root: Path, text: str) -> str:
 def export(root: Path, commit: str, to: Path) -> None:
     packed = to.with_suffix(".tar")
     env = calm_git.environment(root)
-    repository.git(root, "archive", "--format=tar", f"--output={packed}", commit, env=env)  # fmt: skip
+    repository.git(root, "archive", "--format=tar", f"--output={packed}", commit, env=env)
     ways_go.unpack(packed, to)
 
 
@@ -220,7 +230,7 @@ def remove(folder: Path) -> None:
 
 class _Folder:
     def __init__(self, config: paths.HarnessPaths) -> None:
-        self.all = files.ensure_private_dir(config.state / "ways" / "now", base=config.state)  # fmt: skip
+        self.all = files.ensure_private_dir(config.state / "ways" / "now", base=config.state)
         for old in self.all.iterdir():
             with suppress(HarnessError, OSError):
                 if old.is_dir():
@@ -288,14 +298,14 @@ def run(
         if looks.stop.is_set():
             result.ways, result.why = [], "Somebody ended it."
         elif not only:
-            result.ways += [Way(name, SAME, "", notes=[NO_MORE]) for name in before if name not in after]  # fmt: skip
+            result.ways += [Way(name, SAME, "", notes=[NO_MORE]) for name in before if name not in after]
     result.seconds = round(time.monotonic() - began, 1)
     _note(config, root, result)
     return result
 
 
 class _Looks:
-    def __init__(self, config: paths.HarnessPaths, root: Path, wish: str, result: Result, stop: Stop, purpose: Purpose, tell: Callable[[str], None]) -> None:  # fmt: skip
+    def __init__(self, config: paths.HarnessPaths, root: Path, wish: str, result: Result, stop: Stop, purpose: Purpose, tell: Callable[[str], None]) -> None:
         self.config, self.root, self.wish, self.result = config, root, wish, result
         self.stop, self.tell = stop, tell
         self.purpose: Purpose = purpose
@@ -313,8 +323,8 @@ class _Looks:
                 break
             if turn and self.result.pictures:
                 done = self.result.pictures.get("counts", {})
-                task = replace(task, plans={side: p._replace(pictures=sorted(set(p.pictures) - done.keys())) for side, p in task.plans.items()})  # fmt: skip
-            on, ways = self._one(_part(task, open_), keep / str(turn) if keep and turn else keep, been, here)  # fmt: skip
+                task = replace(task, plans={side: p._replace(pictures=sorted(set(p.pictures) - done.keys())) for side, p in task.plans.items()})
+            on, ways = self._one(_part(task, open_), keep / str(turn) if keep and turn else keep, been, here)
             if self.stop.is_set():
                 return
             if not ways:
@@ -338,18 +348,18 @@ class _Looks:
             self.told = text
             self.tell(f"the main ways {text}")
 
-    def _one(self, task: Task, keep: Path | None, been: Sequence[str], here: bool) -> tuple[str, list[Way]]:  # fmt: skip
+    def _one(self, task: Task, keep: Path | None, been: Sequence[str], here: bool) -> tuple[str, list[Way]]:
 
         def brought(on: str, ways: list[Way]) -> tuple[str, list[Way]]:
-            if task.plans["new"].pictures and ways and not self.stop.is_set() and (folder / "back").is_dir():  # fmt: skip
-                ways_pictures.keep(folder / "back", record_path(self.config, self.root), self.result.pictures)  # fmt: skip
+            if task.plans["new"].pictures and ways and not self.stop.is_set() and (folder / "back").is_dir():
+                ways_pictures.keep(folder / "back", record_path(self.config, self.root), self.result.pictures)
             return on, ways
 
         own, began = task.plans["new"].wait_s, time.monotonic()
         with _Folder(self.config) as folder:
             if not here:
                 wait = min(AGAIN_S if been else PATIENCE_S, own)
-                away = ways_away.go(self.root, task, folder, been=been, wait=wait, keep=keep, purpose=self.purpose, stop=self.stop, tell=self._say)  # fmt: skip
+                away = ways_away.go(self.root, task, folder, been=been, wait=wait, keep=keep, purpose=self.purpose, stop=self.stop, tell=self._say)
                 self.result.here = self.result.here or away.why
                 if away.on or self.stop.is_set() or machines.HERE in been:
                     return brought(away.on, away.ways)
@@ -360,10 +370,16 @@ class _Looks:
                 config=self.config,
                 purpose=self.purpose,
                 wait=AGAIN_S if been else 3600,
-                waits=lambda why: self._say(f"wait for room here ({why})" if why else f"are gone here, started without room after {neighbours.since(own) if own >= 60 else f'{own:.0f} s'}" if place.late else "are gone here"),
+                waits=lambda why: self._say(
+                    f"wait for room here ({why})"
+                    if why
+                    else f"are gone here, started without room after {neighbours.since(own) if own >= 60 else f'{own:.0f} s'}"
+                    if place.late
+                    else "are gone here"
+                ),
                 patience=own,
                 idle=began,
-            )  # fmt: skip
+            )
             for name, commit in zip(task.plans, task.commits, strict=True):
                 export(self.root, commit, folder / name)
             gone = ways_go.go(folder, task, place)
@@ -376,19 +392,19 @@ class _Looks:
         def at(way: Way, one: Difference) -> tuple[str, Difference]:
             return way.name, one._replace(times=1)
 
-        if new := [(way, one) for way in ways for one in way.differences if at(way, one) not in self.judged]:  # fmt: skip
-            self.wants = self.wants or _asked(self.root, self.result.old, self.result.new, self.wish)  # fmt: skip
+        if new := [(way, one) for way in ways for one in way.differences if at(way, one) not in self.judged]:
+            self.wants = self.wants or _asked(self.root, self.result.old, self.result.new, self.wish)
             verdicts, tokens = _judge(new, self.wants)
             self.result.tokens += tokens
-            self.judged |= {at(*one): said for one, said in zip(new, verdicts, strict=True)}  # fmt: skip
+            self.judged |= {at(*one): said for one, said in zip(new, verdicts, strict=True)}
         for way in ways:
             if not way.differences:
                 continue
             if self.wants and self.wants.cut:
-                way.notes.append(f"only the words of the newest {_COMMITS} commits were read")  # fmt: skip
+                way.notes.append(f"only the words of the newest {_COMMITS} commits were read")
             way.verdicts = [self.judged[at(way, one)] for one in way.differences]
             _sum_up(way)
-        self.judged = {one: said for one, said in self.judged.items() if said[0] != NOBODY}  # fmt: skip
+        self.judged = {one: said for one, said in self.judged.items() if said[0] != NOBODY}
 
 
 def _part(task: Task, names: Sequence[str]) -> Task:
@@ -398,19 +414,19 @@ def _part(task: Task, names: Sequence[str]) -> Task:
 
 
 def _settled(looks: Sequence[tuple[str, Way]]) -> Way | None:
-    if fine := next((way for _, way in looks if not way.stuck and way.state != UNASKED), None):  # fmt: skip
+    if fine := next((way for _, way in looks if not way.stuck and way.state != UNASKED), None):
         for on, way in looks:
             if way is not fine and way.state not in (SAME, ASKED):
-                said = f"{way.state} on {on or HERE}, and not on another machine: {way.said}"  # fmt: skip
-                if way.state == FAILS or any(one.file != TIME for one in _unwanted(way, NOT_MEANT, OPEN)):  # fmt: skip
-                    fine.alone = fine.alone if way.state != FAILS and fine.alone else said  # fmt: skip
+                said = f"{way.state} on {on or HERE}, and not on another machine: {way.said}"
+                if way.state == FAILS or any(one.file != TIME for one in _unwanted(way, NOT_MEANT, OPEN)):
+                    fine.alone = fine.alone if way.state != FAILS and fine.alone else said
                 fine.notes += [said] if said not in fine.notes else []
         return fine
     for state in (FAILS, UNASKED, WORKS):
         same = [way for _, way in looks if way.state == state]
         if state == UNASKED:
             for i, way in enumerate(same):
-                kinds = {one.kind for other in same[i + 1 :] for one in _unwanted(other)}  # fmt: skip
+                kinds = {one.kind for other in same[i + 1 :] for one in _unwanted(other)}
                 if both := {one.kind for one in _unwanted(way)} & kinds:
                     return _only(way, both)
         elif len(same) > 1:
@@ -422,16 +438,16 @@ def _unwanted(way: Way, *kinds: str) -> list[Difference]:
     if way.state != UNASKED:
         return []
     kinds = kinds or (NOT_MEANT, OPEN, NOBODY)
-    return [one for one, (is_, _) in zip(way.differences, way.verdicts, strict=True) if is_ in kinds]  # fmt: skip
+    return [one for one, (is_, _) in zip(way.differences, way.verdicts, strict=True) if is_ in kinds]
 
 
 def _only(way: Way, both: set[tuple[str, str, str, str]]) -> Way:
     alone = [one for one in _unwanted(way) if one.kind not in both]
     if not alone:
         return way
-    kept = [(one, said) for one, said in zip(way.differences, way.verdicts, strict=True) if one not in alone]  # fmt: skip
-    notes = [f"on one machine and not on another one: {one.line()}" for one in alone[:2]]  # fmt: skip
-    out = replace(way, differences=[one for one, _ in kept], verdicts=[said for _, said in kept], notes=[*way.notes, *notes])  # fmt: skip
+    kept = [(one, said) for one, said in zip(way.differences, way.verdicts, strict=True) if one not in alone]
+    notes = [f"on one machine and not on another one: {one.line()}" for one in alone[:2]]
+    out = replace(way, differences=[one for one, _ in kept], verdicts=[said for _, said in kept], notes=[*way.notes, *notes])
     _sum_up(out)
     return out
 
@@ -445,10 +461,10 @@ def version(root: Path, commit: str) -> Plan:
     table: dict[str, Any] = {}
     with suppress(ValueError):
         if calm_git.look(root, "ls-tree", "--name-only", commit, "--", ".harness.toml"):
-            table = tomllib.loads(calm_git.look(root, "show", f"{commit}:.harness.toml").decode())  # fmt: skip
+            table = tomllib.loads(calm_git.look(root, "show", f"{commit}:.harness.toml").decode())
     if "ways" not in table:
         around, file = workspace_policy.section_with_source(root, "ways")
-        if file and not ((file.parent / ".git").exists() and calm_git.look(file.parent, "ls-files", "--", file.name)):  # fmt: skip
+        if file and not ((file.parent / ".git").exists() and calm_git.look(file.parent, "ls-files", "--", file.name)):
             return plan(around)
     return plan(table.get("ways", {}))
 
@@ -477,23 +493,23 @@ Answer with JSON only, one entry for each number: {"answers":[{"n":1,"is":"meant
 empty","why":"one sentence of at most 25 words that a person without the code understands"}]}"""
 
 
-def _judge(those: Sequence[tuple[Way, Difference]], wish: Wish) -> tuple[list[Verdict], int]:  # fmt: skip
+def _judge(those: Sequence[tuple[Way, Difference]], wish: Wish) -> tuple[list[Verdict], int]:
     text = _words(wish)
-    parts = [those[i : i + _MOST_ASKED] for i in range(0, min(len(those), 4 * _MOST_ASKED), _MOST_ASKED)]  # fmt: skip
+    parts = [those[i : i + _MOST_ASKED] for i in range(0, min(len(those), 4 * _MOST_ASKED), _MOST_ASKED)]
 
     def put(part: Sequence[tuple[Way, Difference]]) -> ask.Reply:
-        rows = [f"{n}. {way.name}: {one.line()}" for n, (way, one) in enumerate(part, 1)]  # fmt: skip
-        changed = sorted({way.name for way, _ in part if any("the way itself" in x for x in way.notes)})  # fmt: skip
-        also = f"\n\nWhat goes these ways was changed too: {', '.join(changed)}" if changed else ""  # fmt: skip
-        return ask.ask(QUESTION, f"{text}\n\n# What is different\n" + "\n".join(rows) + also, limit_s=_JUDGE_S)  # fmt: skip
+        rows = [f"{n}. {way.name}: {one.line()}" for n, (way, one) in enumerate(part, 1)]
+        changed = sorted({way.name for way, _ in part if any("the way itself" in x for x in way.notes)})
+        also = f"\n\nWhat goes these ways was changed too: {', '.join(changed)}" if changed else ""
+        return ask.ask(QUESTION, f"{text}\n\n# What is different\n" + "\n".join(rows) + also, limit_s=_JUDGE_S)
 
     with ThreadPoolExecutor(4) as pool:
         replies = list(pool.map(put, parts))
     verdicts = list[Verdict]()
     for part, reply in zip(parts, replies, strict=True):
         said = _answers(reply)
-        verdicts += [_checked(said.get(n), one, wish, reply.why) for n, (_, one) in enumerate(part, 1)]  # fmt: skip
-    verdicts += [(OPEN, "more differences than were asked about")] * (len(those) - len(verdicts))  # fmt: skip
+        verdicts += [_checked(said.get(n), one, wish, reply.why) for n, (_, one) in enumerate(part, 1)]
+    verdicts += [(OPEN, "more differences than were asked about")] * (len(those) - len(verdicts))
     return verdicts, sum(one.tokens_in + one.tokens_out for one in replies)
 
 
@@ -505,10 +521,10 @@ def _words(wish: Wish) -> str:
         rest = rest.strip()[: max(0, min(left, 2500))]
         left -= len(rest)
         rows.append(f"{commit[:9]} {first}\n{rest}".strip())
-    out = f"# The wish\n{wish.words.strip()[:6000] or '(nobody has written it down apart from the commits)'}"  # fmt: skip
+    out = f"# The wish\n{wish.words.strip()[:6000] or '(nobody has written it down apart from the commits)'}"
     out += "\n\n# What the commits say\n" + "\n\n".join(rows)
     if wish.undone:
-        out += "\n\n# Only the old version has these commits, so what they did is undone\n" + "\n".join(wish.undone[:40])  # fmt: skip
+        out += "\n\n# Only the old version has these commits, so what they did is undone\n" + "\n".join(wish.undone[:40])
     return out
 
 
@@ -516,18 +532,18 @@ def _answers(reply: ask.Reply) -> dict[int, dict[str, Any]]:
     rows: object = (reply.answer or {}).get("answers")
     out: dict[int, dict[str, Any]] = {}
     for row in cast(list[object], rows) if isinstance(rows, list) else []:
-        if isinstance(row, dict) and isinstance(n := cast(dict[str, Any], row).get("n"), int):  # fmt: skip
+        if isinstance(row, dict) and isinstance(n := cast(dict[str, Any], row).get("n"), int):
             out[n] = cast(dict[str, Any], row)
     return out
 
 
-def _checked(row: dict[str, Any] | None, one: Difference, wish: Wish, why: str) -> Verdict:  # fmt: skip
+def _checked(row: dict[str, Any] | None, one: Difference, wish: Wish, why: str) -> Verdict:
     if row is None:
-        return NOBODY, f"no model could judge it ({why})" if why else "it wasn't judged"  # fmt: skip
-    is_, copy, said = (str(row.get(key) or "").strip() for key in ("is", "words", "why"))  # fmt: skip
+        return NOBODY, f"no model could judge it ({why})" if why else "it wasn't judged"
+    is_, copy, said = (str(row.get(key) or "").strip() for key in ("is", "words", "why"))
     if is_ == VERSION:
         sides = one.old or "", one.new or ""
-        return (VERSION, "") if all(re.search(r"\d", x) for x in sides) else (OPEN, said)  # fmt: skip
+        return (VERSION, "") if all(re.search(r"\d", x) for x in sides) else (OPEN, said)
     if is_ == MEANT:
         where = wish.where(copy) if len(copy) >= 8 else None
         if where is None:
@@ -541,7 +557,7 @@ def _sum_up(way: Way) -> None:
     for kinds in ((NOT_MEANT,), (OPEN, NOBODY)):
         if those := [(one, said) for one, (is_, said) in both if is_ in kinds]:
             way.state = UNASKED
-            shortest = min(those, key=lambda x: (EMPTY in (x[0].old, x[0].new), len(x[0].line())))  # fmt: skip
+            shortest = min(those, key=lambda x: (EMPTY in (x[0].old, x[0].new), len(x[0].line())))
             more = f" · and {len(those) - 1} more" if len(those) > 1 else ""
             sure = "" if NOT_MEANT in kinds else "perhaps: "
             why = f" · {shortest[1]}" if shortest[1] else ""
@@ -557,9 +573,9 @@ def record_path(config: paths.HarnessPaths, root: Path) -> Path:
 
 
 def _lines(way: Way) -> dict[str, Any]:
-    both = sorted(zip(way.differences, way.verdicts, strict=True), key=lambda x: x[1][0] in (MEANT, VERSION))  # fmt: skip
+    both = sorted(zip(way.differences, way.verdicts, strict=True), key=lambda x: x[1][0] in (MEANT, VERSION))
     rows = [one._asdict() | {"is": is_, "why": why} for one, (is_, why) in both[:LINES]]
-    cut = [{k: v[: LONG - 1] + "…" if isinstance(v, str) and len(v) > LONG else v for k, v in row.items()} for row in rows]  # fmt: skip
+    cut = [{k: v[: LONG - 1] + "…" if isinstance(v, str) and len(v) > LONG else v for k, v in row.items()} for row in rows]
     return {"differences": cut, "left_out": len(both) - len(rows)}
 
 
@@ -587,18 +603,18 @@ def _note(config: paths.HarnessPaths, root: Path, result: Result) -> None:
                 **_lines(way),
             }
             for way in result.ways
-        },  # fmt: skip
+        },
     }
 
     def add(state: Any) -> Any:
-        return {"runs": [*(one for one in state.get("runs", []) if one["at"] > now - KEPT_S), row]}  # fmt: skip
+        return {"runs": [*(one for one in state.get("runs", []) if one["at"] > now - KEPT_S), row]}
 
     files.update_state(file, add)
 
 
 def rows(root: Path) -> list[dict[str, Any]]:
     config = paths.resolve()
-    state = cast(dict[str, Any], files.read_state(record_path(config, root), base=config.state))  # fmt: skip
+    state = cast(dict[str, Any], files.read_state(record_path(config, root), base=config.state))
     return state.get("runs", [])
 
 
@@ -608,11 +624,11 @@ def difference(kept: Mapping[str, Any]) -> Difference:
 
 def last(root: Path, new: str = "") -> dict[str, Any]:
     new = commit_of(root, new) or new
-    if found := next((row for row in reversed(rows(root)) if row["new"].startswith(new)), None):  # fmt: skip
+    if found := next((row for row in reversed(rows(root)) if row["new"].startswith(new)), None):
         return found
     raise HarnessError("ways_no_run")
 
 
 def shown(result: Result) -> dict[str, Any]:
-    ways = [{**asdict(way), "differences": [one._asdict() for one in way.differences]} for way in result.ways]  # fmt: skip
+    ways = [{**asdict(way), "differences": [one._asdict() for one in way.differences]} for way in result.ways]
     return {**asdict(result), "ways": ways, "good": result.good}

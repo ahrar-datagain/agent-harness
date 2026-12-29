@@ -49,12 +49,8 @@ _HINTS: Final = {
     "leftovers": r"leftover processes|processes left",
     "tickets": r"ticket links?|issue links?|ticket reminder",
 }
-_SUBJECTS: Final = {
-    name: re.compile(rf"\b(?:{pattern})\b") for name, pattern in _HINTS.items()
-}
-_HINT: Final = re.compile(
-    r"\b(?:harness|hook|hint|notice|reminder|warning|sensor|whisper|alert|n_plus_one\w*)\b"
-)
+_SUBJECTS: Final = {name: re.compile(rf"\b(?:{pattern})\b") for name, pattern in _HINTS.items()}
+_HINT: Final = re.compile(r"\b(?:harness|hook|hint|notice|reminder|warning|sensor|whisper|alert|n_plus_one\w*)\b")
 _COMMAND: Final = re.compile(r"\bharness\s+([a-z][a-z0-9-]*)\b")
 _FAULT: Final = re.compile(
     r"(?:\b|(?=: ))(?:false (?:alarm|positive|negative)|wrongly|incorrectly|mislead\w*|untrue|not true|"
@@ -63,21 +59,15 @@ _FAULT: Final = re.compile(
     r"(?:is |was |looks |seems |still |: )(?:wrong|incorrect|stale|outdated|broken)|"
     r"(?:wrong|incorrect|stale|outdated|broken) (?:hint|notice|warning|reminder|hook))\b"
 )
-_FAILED: Final = re.compile(
-    r"\b(?:fails?|failed|crash(?:es|ed)?|hangs?|timed out|timeout|bug)\b"
-)
+_FAILED: Final = re.compile(r"\b(?:fails?|failed|crash(?:es|ed)?|hangs?|timed out|timeout|bug)\b")
 _REFUSED: Final = r"\b(?:refus(?:ed|es)|reject(?:ed|s)|blocked|denied|failed|ignored)\b"
 _SEND: Final = re.compile(
     rf"\b(?:steer|t3_thread_send)\b['\"]? (?:to [^,:;]{{1,42}} )?(?:was |is |got )?{_REFUSED}|{_REFUSED} (?:the )?['\"]?steer\b|"
     rf"\bt3 (?:had |has )?{_REFUSED}.{{0,36}}\bmessages?\b|"
     rf"\bmessages?\b.{{0,42}}(?:\bt3 (?:had |has )?{_REFUSED}|{_REFUSED}.{{0,16}}\bt3\b)"
 )
-_TICKET: Final = re.compile(
-    r"\b(?:tracker|link_issue|(?:ticket|issue) link|link(?:ing)? (?:the |a )?(?:ticket|issue))\b"
-)
-_NO_LINK: Final = re.compile(
-    rf"{_REFUSED}|\b(?:fails|no (?:issue |ticket )?tracker|doesn't know|can't (?:find|link)|cannot (?:find|link))\b"
-)
+_TICKET: Final = re.compile(r"\b(?:tracker|link_issue|(?:ticket|issue) link|link(?:ing)? (?:the |a )?(?:ticket|issue))\b")
+_NO_LINK: Final = re.compile(rf"{_REFUSED}|\b(?:fails|no (?:issue |ticket )?tracker|doesn't know|can't (?:find|link)|cannot (?:find|link))\b")
 _T3: Final = re.compile(
     rf"\b(?:t3 (?:on [\w.-]+ )?(?:(?:has|had|twice|again|still) )?"
     rf"(?:{_REFUSED}|fails|(?:finds|found) no|(?:can't|cannot|couldn't|doesn't|didn't) (?:find|read))"
@@ -94,9 +84,7 @@ _NOT_A_FAULT: Final = re.compile(
     r"(?:is|was) (?:right|correct)|no false alarms?|my (?:own )?guard)\b"
 )
 _QUOTED: Final = re.compile(r""""[^"]*"|“[^“”]*”|(?<!\w)'[^']*'(?!\w)""")
-_REPEATED: Final = re.compile(
-    r"\b(?:hook|hint|harness|notice|warning|sensor) (?:says?|said|warns?|warned|reports?|reported|reads?)\b"
-)
+_REPEATED: Final = re.compile(r"\b(?:hook|hint|harness|notice|warning|sensor) (?:says?|said|warns?|warned|reports?|reported|reads?)\b")
 _OUR_HINT: Final = re.compile(
     r"\b(?:hook|harness|sensor|whisper)\b.{0,50}\b(?:hint|notice|warning|reminder|remark|advice|tip|"
     r"false (?:alarm|positive)|is wrong|is stale|misleading|is broken)\b"
@@ -106,28 +94,18 @@ _OUR_HINT: Final = re.compile(
 def _tool(sentence: str, commands: Collection[str]) -> str:
     text = sentence.lower().replace("’", "'").replace("‘", "'").replace("`", "")
     hint = _HINT.search(text)
-    if not hint and not any(
-        word in text for word in ("t3", "steer", "guard", "link_issue")
-    ):
+    if not hint and not any(word in text for word in ("t3", "steer", "guard", "link_issue")):
         return ""
     own = _QUOTED.sub("", text.replace('"steer"', "steer").replace("'steer'", "steer"))
     if _NOT_A_FAULT.search(own) or own.startswith(("if ", "when ")):
         return ""
-    if (
-        ("t3" in own or "link_issue" in own)
-        and _TICKET.search(own)
-        and _NO_LINK.search(own)
-    ):
+    if ("t3" in own or "link_issue" in own) and _TICKET.search(own) and _NO_LINK.search(own):
         return "T3 ticket link"
     if _SEND.search(own):
         return "T3 message delivery"
     if _T3.search(own):
         return "T3"
-    if (
-        ("hook" in text or "guard" in text)
-        and _GUARD.search(own)
-        and (re.search(_REFUSED, own) or "set off" in own)
-    ):
+    if ("hook" in text or "guard" in text) and _GUARD.search(own) and (re.search(_REFUSED, own) or "set off" in own):
         return "command guard"
     if not hint:
         return ""
@@ -159,9 +137,7 @@ class Hit(NamedTuple):
     quote: str
 
 
-def complaints(
-    thread: str, at: float, text: str, commands: Collection[str]
-) -> Iterator[Hit]:
+def complaints(thread: str, at: float, text: str, commands: Collection[str]) -> Iterator[Hit]:
     fenced = False
     for line in text.splitlines():
         line = line.strip()
@@ -188,16 +164,9 @@ _THREADS: Final = "orchestration_v2_projection_threads"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _PROJECTS: Final = "projection_projects"
 _COLUMNS: Final[dict[str, dict[str, str]]] = {
-    _PROJECTS: dict.fromkeys(
-        ("project_id", "title", "workspace_root", "deleted_at"), "TEXT"
-    ),
-    _THREADS: dict.fromkeys(
-        ("thread_id", "project_id", "updated_at", "deleted_at", "payload_json"), "TEXT"
-    ),
-    _MESSAGES: dict.fromkeys(
-        ("thread_id", "message_id", "role", "created_at", "payload_json"), "TEXT"
-    )
-    | {"streaming": "INTEGER"},
+    _PROJECTS: dict.fromkeys(("project_id", "title", "workspace_root", "deleted_at"), "TEXT"),
+    _THREADS: dict.fromkeys(("thread_id", "project_id", "updated_at", "deleted_at", "payload_json"), "TEXT"),
+    _MESSAGES: dict.fromkeys(("thread_id", "message_id", "role", "created_at", "payload_json"), "TEXT") | {"streaming": "INTEGER"},
 }
 _INDEXES: Final = {
     _THREADS + "_project_updated_idx": ("project_id", "updated_at"),
@@ -228,11 +197,7 @@ _SAID: Final = f"""
 
 
 def utc(at: float) -> str:
-    return (
-        datetime.fromtimestamp(at, UTC)
-        .isoformat(timespec="milliseconds")
-        .replace("+00:00", "Z")
-    )
+    return datetime.fromtimestamp(at, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 class Day(NamedTuple):
@@ -276,11 +241,7 @@ def message_batches(
     now: float,
     until: float,
 ) -> Iterator[str]:
-    new = (
-        name
-        for group in batched(threads_, _BATCH)
-        for (name,) in _ask(until, _NEW, json.dumps(group), since, utc(now))
-    )
+    new = (name for group in batched(threads_, _BATCH) for (name,) in _ask(until, _NEW, json.dumps(group), since, utc(now)))
     for batch in batched(chain(pending, new), _BATCH):
         yield json.dumps(batch)
 
@@ -316,9 +277,7 @@ class Report(NamedTuple):
     before: list[str]
 
 
-def _line(
-    machine: str, tool: str, hits: list[Hit], number: int, zone: tzinfo | None
-) -> str:
+def _line(machine: str, tool: str, hits: list[Hit], number: int, zone: tzinfo | None) -> str:
     since = datetime.fromtimestamp(min(one.at for one in hits), UTC).astimezone(zone)
     who = "1 agent reports" if number == 1 else f"{number} agents report"
     name = "the " + tool if tool.endswith(" hint") or tool == "command guard" else tool
@@ -380,9 +339,7 @@ def reports(
 
 def look(state: Path, now: float, commands: Collection[str]) -> str:
     with migration_view.opened(desk.store(state)) as db:
-        kept: migration_view.Row = (
-            migration_view.kept(db, _NAME).get(_NAME, {}) if db else {}
-        )
+        kept: migration_view.Row = migration_view.kept(db, _NAME).get(_NAME, {}) if db else {}
     here = threads.machine()
     if not here and not kept:
         return ""
@@ -411,14 +368,10 @@ def look(state: Path, now: float, commands: Collection[str]) -> str:
         lead = who_hears.leads_part(state, "", world=world)
         if lead:
             machine = neighbours.name_here(state) or os.uname().nodename
-            lines = reports(
-                day, told, world, sender, now, threads.one_line(machine, 80)
-            )
+            lines = reports(day, told, world, sender, now, threads.one_line(machine, 80))
         own = [line for line in world.lines if line.sender == (here, sender)]
         previous = {line.unit: (line.text, line.at) for line in own}
-        changed = (lead is not None or not world.trouble) and (
-            lines != previous or any(line.lead != lead for line in own)
-        )
+        changed = (lead is not None or not world.trouble) and (lines != previous or any(line.lead != lead for line in own))
     if not day.hits:
         told.clear()
     data = {**day._asdict(), "told": told, "here": here or kept["here"], "hour": hour}

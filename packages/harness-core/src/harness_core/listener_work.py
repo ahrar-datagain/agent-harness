@@ -62,11 +62,11 @@ def calls(ask: Ask) -> Iterator[Row]:
             asked = cast(Row, asked) if isinstance(asked, dict) else {}
             on = asked.get("run_in_background") or _BEHIND.search(text[:300])
             said = {"stdout": text, "interrupted": False, "backgroundTaskId": bool(on)}
-        yield {**around, **call, "hook_event_name": "PostToolUse", "tool_response": said, "duration_ms": ask.spent}  # fmt: skip
+        yield {**around, **call, "hook_event_name": "PostToolUse", "tool_response": said, "duration_ms": ask.spent}
 
 
 def edits(ask: Ask) -> list[Row]:
-    return [call for call in calls(ask) if call.get("tool_name") in _EDITS and not str(call.get("tool_response")).startswith("<tool_use_error>")]  # fmt: skip
+    return [call for call in calls(ask) if call.get("tool_name") in _EDITS and not str(call.get("tool_response")).startswith("<tool_use_error>")]
 
 
 def _joined(texts: Iterable[str]) -> str:
@@ -145,21 +145,13 @@ def _captains(ask: Ask) -> str:
     if not (world := desk.for_prompt(ask.state, mine)):
         return ""
     repos = world.roots.get(os.path.normpath(folder))
-    if (
-        not repos
-        or world.now(mine) != mine
-        or set(repos) != set(world.repos.get(mine, ()))
-    ):
+    if not repos or world.now(mine) != mine or set(repos) != set(world.repos.get(mine, ())):
         return ""
     subjects = who_hears.subjects(world, mine, repos)
     if not subjects:
         return ""
-    lines = [
-        "Send the owner's request to the captain for that subject now. Let the captain study the code and direct the writers."
-    ]
-    for who, subject in sorted(
-        subjects.items(), key=lambda item: (item[1].casefold(), item[0])
-    ):
+    lines = ["Send the owner's request to the captain for that subject now. Let the captain study the code and direct the writers."]
+    for who, subject in sorted(subjects.items(), key=lambda item: (item[1].casefold(), item[0])):
         name = threads.one_line(subject)
         title = world.titles[who][0]
         state = world.states[who]
@@ -167,12 +159,10 @@ def _captains(ask: Ask) -> str:
         report = world.last_line.get(who)
         description = f" — {work}" if work else ""
         doing = ""
-        if report and not report.ready and report.text and threads.follow(world.moves, report.sender) == who and not world.dealt(report):  # fmt: skip
+        if report and not report.ready and report.text and threads.follow(world.moves, report.sender) == who and not world.dealt(report):
             doing = f" Latest report “{threads.one_line(report.text)}”"
         destination = neighbours.send(*who, state, forward=True)
-        lines.append(
-            f"- {name}{description} ({threads.one_line(state)}).{doing} {destination}"
-        )
+        lines.append(f"- {name}{description} ({threads.one_line(state)}).{doing} {destination}")
     return "\n".join(lines)
 
 
@@ -209,7 +199,7 @@ def _drawn(ask: Ask) -> str:
     from harness_core.memory import moments
 
     ask.ready()
-    if neighbours.switched_on() and not ask.payload.get("invocationNum") and (folder := moments.folder(ask.payload)):  # fmt: skip
+    if neighbours.switched_on() and not ask.payload.get("invocationNum") and (folder := moments.folder(ask.payload)):
         with suppress(*neighbours.broken()):
             where_start.look(Path(folder))
     return ""
@@ -241,7 +231,7 @@ def _notices(ask: Ask) -> str:
 def _sent(ask: Ask) -> str:
     from harness_core import waiting
 
-    return "\n".join(filter(None, (waiting.after_sent(call, ask.state) for call in calls(ask))))  # fmt: skip
+    return "\n".join(filter(None, (waiting.after_sent(call, ask.state) for call in calls(ask))))
 
 
 def _kept(ask: Ask) -> str:
@@ -255,7 +245,7 @@ def _same(ask: Ask) -> str:
 
     if ask.provider == "antigravity":
         return radar.acp_context(ask.event, ask.payload, ask.state / "radar")
-    return _joined(radar.context("PostToolUse", call, ask.state / "radar") for call in edits(ask))  # fmt: skip
+    return _joined(radar.context("PostToolUse", call, ask.state / "radar") for call in edits(ask))
 
 
 def _written(ask: Ask) -> str:
@@ -263,26 +253,17 @@ def _written(ask: Ask) -> str:
 
     if ask.provider == "antigravity":
         data = ask.payload
-        if radar.tool_failed(data) or radar.tool_failed(
-            {"tool_response": data.get("toolResponse")}
-        ):
+        if radar.tool_failed(data) or radar.tool_failed({"tool_response": data.get("toolResponse")}):
             return ""
         folder = data.get("cwd") or data["workspacePaths"][0]
         changed = radar.edited_paths(inbox.guard_input(data, True, Path(folder)))
     else:
-        changed = [
-            one
-            for call in edits(ask)
-            if not radar.tool_failed(call)
-            for one in radar.edited_paths(call)
-        ]
+        changed = [one for call in edits(ask) if not radar.tool_failed(call) for one in radar.edited_paths(call)]
     if not changed:
         return ""
     files = dict.fromkeys(changed)
     warnings = [
-        f"{said_once.EVERY}{issue['message']} {issue['next']}"
-        for name in files
-        if name.endswith(".md") and (issue := rules_source.too_long(Path(name)))
+        f"{said_once.EVERY}{issue['message']} {issue['next']}" for name in files if name.endswith(".md") and (issue := rules_source.too_long(Path(name)))
     ]
     if ask.provider == "antigravity":
         return _joined(warnings)
@@ -308,7 +289,7 @@ def _slow(ask: Ask) -> str:
         return scale.acp_context(ask.event, ask.payload, ask.state / "scale")
     if ask.event == "UserPromptSubmit":
         return scale.context(ask.event, ask.payload, ask.state / "scale")
-    return _joined(scale.context("PostToolUse", call, ask.state / "scale") for call in edits(ask))  # fmt: skip
+    return _joined(scale.context("PostToolUse", call, ask.state / "scale") for call in edits(ask))
 
 
 def _migrations(ask: Ask) -> str:
@@ -330,7 +311,7 @@ def _others(ask: Ask) -> str:
     if "tool_calls" not in ask.payload:
         tells = (ask.provider, ask.event) != ("antigravity", "PostToolUse")
         return neighbours.at_event(ask.payload, ask.state, tells)
-    changed = {str(call["tool_input"].get("file_path")).rpartition("/")[0]: call for call in edits(ask) if isinstance(call.get("tool_input"), dict)}  # fmt: skip
+    changed = {str(call["tool_input"].get("file_path")).rpartition("/")[0]: call for call in edits(ask) if isinstance(call.get("tool_input"), dict)}
     changed |= {"": call for call in calls(ask) if call.get("tool_name") == "Bash"}
     around = {k: v for k, v in ask.payload.items() if k != "tool_calls"}
     asks = [*changed.values()] or [{**around, "tool_name": "Read"}]
@@ -340,8 +321,8 @@ def _others(ask: Ask) -> str:
 def _faults(ask: Ask) -> str:
     from harness_core import older_told
 
-    used, changed = (json.dumps([call.get("tool_input") for call in its]) for its in (calls(ask), edits(ask)))  # fmt: skip
-    return older_told.at_file(ask.state, Path(str(ask.payload.get("cwd") or "/")), used, changed)  # fmt: skip
+    used, changed = (json.dumps([call.get("tool_input") for call in its]) for its in (calls(ask), edits(ask)))
+    return older_told.at_file(ask.state, Path(str(ask.payload.get("cwd") or "/")), used, changed)
 
 
 def _point(ask: Ask) -> str | Row:
@@ -393,10 +374,10 @@ def _leftovers(ask: Ask) -> str:
     from harness_core import host, leftovers, paths
 
     program: object = _set(ask).get("leftovers")
-    if not isinstance(program, list) or not any(call.get("tool_name") == "Bash" for call in calls(ask)):  # fmt: skip
+    if not isinstance(program, list) or not any(call.get("tool_name") == "Bash" for call in calls(ask)):
         return ""
     config = paths.resolve()
-    argv = [str(host.place(config, one)) if str(one).startswith("~/") else str(one) for one in cast(list[str], program)]  # fmt: skip
+    argv = [str(host.place(config, one)) if str(one).startswith("~/") else str(one) for one in cast(list[str], program)]
     named = (ask.payload.get("session_id"), ask.payload.get("agent_id"))
     session, agent = (one if isinstance(one, str) else "" for one in named)
     return leftovers.after_step(session, agent, argv)
@@ -415,7 +396,7 @@ def _tested(ask: Ask) -> str:
     from harness_core.errors import HarnessError
 
     folder = ask.payload.get("cwd") or (ask.payload.get("workspacePaths") or [""])[0]
-    if ask.routed or ask.goes_on or ask.payload.get("source") in ("resume", "compact") or not isinstance(folder, str) or not folder:  # fmt: skip
+    if ask.routed or ask.goes_on or ask.payload.get("source") in ("resume", "compact") or not isinstance(folder, str) or not folder:
         return ""
     with suppress(HarnessError, OSError):
         return needs.told(Path(folder), ask.provider)
@@ -446,7 +427,7 @@ def _summary(ask: Ask) -> str | Row:
 
     if (ask.state / "compact/disabled").exists():
         return ""
-    return compact.handle(ask.event, ask.payload, ask.state / "compact", compact.SOFT, compact.STRIDE, []) or ""  # fmt: skip
+    return compact.handle(ask.event, ask.payload, ask.state / "compact", compact.SOFT, compact.STRIDE, []) or ""
 
 
 def _ended(ask: Ask) -> str:
@@ -484,7 +465,7 @@ def _dear(ask: Ask) -> str:
     parts = sorted(rows[0][1]["parts"].items(), key=lambda one: -one[1][1])
     most = f", most of it in `{parts[0][0]}`" if parts else ""
     at = neighbours.name_here(ask.state) or os.uname().nodename
-    why = f"On {at} our own checks take {share:.1%} of the machine{most}, and an agent waits {waited / 1000:.2f} s for them at each step. More than {DEAR_SHARE:.0%} or {DEAR_WAIT_MS / 1000} s is too much. See: harness listener"  # fmt: skip
+    why = f"On {at} our own checks take {share:.1%} of the machine{most}, and an agent waits {waited / 1000:.2f} s for them at each step. More than {DEAR_SHARE:.0%} or {DEAR_WAIT_MS / 1000} s is too much. See: harness listener"
     who_hears.matter(ask.state, "listener", "OUR CHECKS", why)
     told.touch(0o600)
     return ""
@@ -493,11 +474,11 @@ def _dear(ask: Ask) -> str:
 def _cut_off(ask: Ask) -> str:
     from harness_core import listener_cost, neighbours, who_hears
 
-    hours = [listener_cost.looks(row) for row in [*listener_cost.cost(ask.state).values()][-2:-1]]  # fmt: skip
+    hours = [listener_cost.looks(row) for row in [*listener_cost.cost(ask.state).values()][-2:-1]]
     looks, cuts = hours[0] if hours else (0, {})
     why, at = "", neighbours.name_here(ask.state) or os.uname().nodename
     if looks >= FEW and sum(cuts.values()) > looks * CUT_SHARE:
-        why = f"On {at} more than a tenth of the looks between two steps run out of time, most of them at `{max(cuts, key=cuts.__getitem__)}`. What has come for a thread there reaches it later. See: harness listener"  # fmt: skip
+        why = f"On {at} more than a tenth of the looks between two steps run out of time, most of them at `{max(cuts, key=cuts.__getitem__)}`. What has come for a thread there reaches it later. See: harness listener"
     who_hears.matter(ask.state, "listener-cut", "OUR CHECKS", why)
     return ""
 
@@ -546,14 +527,14 @@ def _begun(ask: Ask) -> str:
 def _all_drawn(ask: Ask) -> str:
     from harness_core import migration_view
 
-    migration_view.away("from harness_core.where_start import everywhere; everywhere()", idle=True)  # fmt: skip
+    migration_view.away("from harness_core.where_start import everywhere; everywhere()", idle=True)
     return ""
 
 
 def _began(ask: Ask) -> str:
     from harness_core import migration_view
 
-    migration_view.away("from harness_core.numbers.began import away; away()", idle=True)  # fmt: skip
+    migration_view.away("from harness_core.numbers.began import away; away()", idle=True)
     return ""
 
 
@@ -674,7 +655,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         )
     },
 }
-if without := {name for events in PARTS.values() for parts in events.values() for name, _ in parts} - needs.NEEDS.keys():  # fmt: skip
+if without := {name for events in PARTS.values() for parts in events.values() for name, _ in parts} - needs.NEEDS.keys():
     raise RuntimeError(f"needs.NEEDS has no line for {', '.join(sorted(without))}")
 
 
@@ -722,7 +703,7 @@ def _names(event: str, payload: Row) -> None:
     from harness_core.errors import HarnessError
 
     session = payload.get("session_id")
-    if event == "SessionEnd" or os.environ.get("T3CODE_THREAD_ID") or not isinstance(session, str):  # fmt: skip
+    if event == "SessionEnd" or os.environ.get("T3CODE_THREAD_ID") or not isinstance(session, str):
         return
     if session not in _NAMED:
         with suppress(OSError, sqlite3.Error, HarnessError):
@@ -736,8 +717,8 @@ def _fits(name: str, ask: Ask) -> bool:
     if not needs.NEEDS.get(name) or ask.payload.get("invocationNum"):
         return True
     folder = ask.payload.get("cwd") or (ask.payload.get("workspacePaths") or [""])[0]
-    step = json.dumps([call.get("tool_input") for call in calls(ask)] + [ask.payload.get("toolCall")]) if "Tool" in ask.event else ""  # fmt: skip
-    return not isinstance(folder, str) or not folder or needs.fits(name, Path(folder), step)  # fmt: skip
+    step = json.dumps([call.get("tool_input") for call in calls(ask)] + [ask.payload.get("toolCall")]) if "Tool" in ask.event else ""
+    return not isinstance(folder, str) or not folder or needs.fits(name, Path(folder), step)
 
 
 def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
@@ -783,9 +764,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
             said = part(ask) if _fits(name, ask) else ""
         if part is _checks:
             if said:
-                says(
-                    {"part": name, "ms": round(_spent() - began, 3), **cast(Row, said)}
-                )
+                says({"part": name, "ms": round(_spent() - began, 3), **cast(Row, said)})
             continue
         text, more = _apart(said)
         if part is _captains:
@@ -795,18 +774,14 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
                 text = ""
         row: Row = {"part": name, "said": text, "more": more}
         says({**row, "ms": round(_spent() - began, 3)})
-        if (
-            part is _captains
-            and event != "SessionStart"
-            and time.monotonic() >= ask.deadline
-        ):
+        if part is _captains and event != "SessionStart" and time.monotonic() >= ask.deadline:
             ask.ready()
     if tried := head.get("looks"):
         from harness_core import improve
 
         began = _spent()
         did, failed = improve.seen(tried, calls(ask))
-        says({"part": "tried", "ms": round(_spent() - began, 3), "did": did, "failed": failed})  # fmt: skip
+        says({"part": "tried", "ms": round(_spent() - began, 3), "did": did, "failed": failed})
 
 
 def _work(line: socket.socket) -> None:

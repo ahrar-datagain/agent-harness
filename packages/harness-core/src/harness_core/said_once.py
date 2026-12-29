@@ -10,9 +10,7 @@ from typing import Any, Final
 type Who = tuple[str, str]
 type Text = tuple[str, str]
 
-STATES: Final = frozenset(
-    "begins commands compact faults leads lessons migrations others rules sent scale".split()
-) | {"same file"}
+STATES: Final = frozenset("begins commands compact faults leads lessons migrations others rules sent scale".split()) | {"same file"}
 HELPS: Final = frozenset({"picture", "where"})
 WHOLE: Final = frozenset({"picture"})
 CLOCK: Final = "clock"
@@ -37,15 +35,11 @@ _COUNTS: Final = re.compile(
 )
 
 
-_MANY: Final = re.compile(
-    r"([#0] (?:\w+ )?(?:other|note|message|thread|agent|file))s\b"
-)
+_MANY: Final = re.compile(r"([#0] (?:\w+ )?(?:other|note|message|thread|agent|file))s\b")
 
 
 def _some(found: re.Match[str]) -> str:
-    none = not found[0].strip("0.,") and not found.string.startswith(
-        " dirty", found.end()
-    )
+    none = not found[0].strip("0.,") and not found.string.startswith(" dirty", found.end())
     return "0" if none else "#"
 
 
@@ -104,9 +98,7 @@ class Told:
         heard = self._heard(who, now)
         out: list[Text] = []
         goes = False
-        rest = [
-            one for text in sorted(texts, key=_waits) for one in _pieces(*text, room)
-        ]
+        rest = [one for text in sorted(texts, key=_waits) for one in _pieces(*text, room)]
         while rest:
             part, text = rest[0]
             before = heard.lines.copy()
@@ -130,18 +122,14 @@ class Told:
         return out, [one for one in rest if one[0] != CLOCK]
 
     def left_out(self, who: Who, told: Iterable[Text], went: Iterable[Text]) -> None:
-        all_, out = (Counter(line for _, text in texts for line in text.split("\n")) for texts in (told, went))  # fmt: skip
+        all_, out = (Counter(line for _, text in texts for line in text.split("\n")) for texts in (told, went))
         gone = {_mark(line) for line in all_ - out if line.strip()}
         if gone and (heard := self.of.get(who)):
-            heard.lines |= {
-                key: _OUT + mark for key, mark in heard.lines.items() if mark in gone
-            }
+            heard.lines |= {key: _OUT + mark for key, mark in heard.lines.items() if mark in gone}
 
     def again(self) -> None:
         for heard in self.of.values():
-            if gone := [
-                key for key, mark in heard.lines.items() if mark.startswith(_OUT)
-            ]:
+            if gone := [key for key, mark in heard.lines.items() if mark.startswith(_OUT)]:
                 self.changed = True
                 for key in gone:
                     del heard.lines[key]
@@ -156,7 +144,7 @@ class Told:
         return known
 
     def tidy(self, now: float) -> None:
-        for who in [who for who, one in self.of.items() if not -60 < now - one.last < KEPT_S]:  # fmt: skip
+        for who in [who for who, one in self.of.items() if not -60 < now - one.last < KEPT_S]:
             del self.of[who]
             self.changed = True
         for one in self.of.values():
@@ -167,7 +155,7 @@ class Told:
         from harness_core import files
 
         if self.changed:
-            rows = [[*who, one.began, one.last, one.clock, one.lines] for who, one in self.of.items()]  # fmt: skip
+            rows = [[*who, one.began, one.last, one.clock, one.lines] for who, one in self.of.items()]
             files.atomic_write(self.file, json.dumps(rows).encode(), durable=False)
             self.changed = False
 
@@ -175,10 +163,7 @@ class Told:
         try:
             rows: list[Any] = json.loads(self.file.read_bytes())
             self.of = {
-                (str(session), str(agent)): _Heard(
-                    float(began), float(last), float(clock), dict(lines)
-                )  # fmt: skip
-                for session, agent, began, last, clock, lines in rows
+                (str(session), str(agent)): _Heard(float(began), float(last), float(clock), dict(lines)) for session, agent, began, last, clock, lines in rows
             }
         except OSError, ValueError, TypeError, AttributeError:
             self.of = {}
@@ -191,7 +176,7 @@ def _waits(text: Text) -> int:
 
 
 def _pieces(part: str, text: str, room: float) -> Iterable[Text]:
-    while (part in STATES or part == "captains") and len(text) > room and (cut := text.rfind("\n", 1, int(room))) > 0:  # fmt: skip
+    while (part in STATES or part == "captains") and len(text) > room and (cut := text.rfind("\n", 1, int(room))) > 0:
         yield part, text[:cut]
         text = text[cut + 1 :]
     yield part, text
@@ -229,9 +214,7 @@ def about(topic: str, line: str) -> str:
 
 
 def in_event(text: str) -> str:
-    return "\n".join(
-        line[1:] if line[:1] == EVERY else once(line) for line in text.split("\n")
-    )
+    return "\n".join(line[1:] if line[:1] == EVERY else once(line) for line in text.split("\n"))
 
 
 def foreign(text: str) -> str:

@@ -19,7 +19,7 @@ from harness_core import files, fs, host, masked, paths, ui_proof, vault, vault_
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
 
-__all__ = ["ERRORS", "Answer", "Settings", "forget", "say", "settings", "settle", "sign_in"]  # fmt: skip
+__all__ = ["ERRORS", "Answer", "Settings", "forget", "say", "settings", "settle", "sign_in"]
 
 type Doc = dict[str, Any]
 
@@ -81,7 +81,7 @@ class Answer:
 
     @property
     def waits(self) -> bool:
-        return self.kind in ("code", "approval", "captcha", "new_password") and self.until > 0  # fmt: skip
+        return self.kind in ("code", "approval", "captcha", "new_password") and self.until > 0
 
 
 class Settings(NamedTuple):
@@ -163,7 +163,7 @@ class _Place:
 
     def drop_all_but_marks(self, kept: Doc) -> Doc:
         self.empty()
-        kept = {key: kept[key] for key in ("version", "typed", "ins", "codes") if key in kept}  # fmt: skip
+        kept = {key: kept[key] for key in ("version", "typed", "ins", "codes") if key in kept}
         self.write(kept)
         return kept
 
@@ -374,7 +374,7 @@ def sign_in(
                     kept = {}
                 elif _taken_back(kept, entry):
                     kept = place.drop_all_but_marks(kept)
-                work = _Work(conf, place, entry, kept, window, hide + [code] * bool(code))  # fmt: skip
+                work = _Work(conf, place, entry, kept, window, hide + [code] * bool(code))
                 answer = work.answer(told, code=code)
                 if (answer.state or answer.waits) and _taken_back_since(conf, place):
                     place.drop_all_but_marks(place.read())
@@ -438,18 +438,18 @@ class _Work:
             self._remember_device()
             self.place.drop_session()
         now, typed = time.time(), self.kept.get("typed")
-        if (more := self.kept.get("asks_elsewhere")) and more["until"] > now and [*map(_origin, more["pages"])] == [*map(_origin, told["pages"])]:  # fmt: skip
+        if (more := self.kept.get("asks_elsewhere")) and more["until"] > now and [*map(_origin, more["pages"])] == [*map(_origin, told["pages"])]:
             return self._as(more, "asks_elsewhere")
-        solves = self.window and typed and typed["why"] == "captcha" and not typed.get("window")  # fmt: skip
+        solves = self.window and typed and typed["why"] == "captcha" and not typed.get("window")
         if typed and self._held() and not solves:
             if typed["why"] == "refused":
                 return Answer(self.place.name, "refused", words=tuple(typed["words"]))
-            said: Doc = {"since": typed["at"], "until": typed["until"], "words": tuple(typed["words"])}  # fmt: skip
+            said: Doc = {"since": typed["at"], "until": typed["until"], "words": tuple(typed["words"])}
             return Answer(self.place.name, "typed_before", **said)
         often, seconds = OFTEN
         recent = [at for at in self.kept.get("ins", []) if now - at < seconds]
         if len(recent) >= often:
-            return Answer(self.place.name, "too_often", since=recent[0], until=recent[0] + seconds)  # fmt: skip
+            return Answer(self.place.name, "too_often", since=recent[0], until=recent[0] + seconds)
         what = {**told, "do": "sign-in", "device": self.kept.get("device", [])}
         got = _start(chosen, what, window=self.window)
         self.kept["pages"] = told["pages"]
@@ -462,7 +462,7 @@ class _Work:
         if self.kept.get("trusted"):
             state = json.loads(files.read_bytes(self.place.state) or b"{}")
             now, cookies = time.time(), state.get("cookies", [])
-            self.kept["device"] = [one for one in cookies if one["expires"] > now] or self.kept.get("device", [])  # fmt: skip
+            self.kept["device"] = [one for one in cookies if one["expires"] > now] or self.kept.get("device", [])
             self.place.write(self.kept)
 
     def _kept_one(self, told: Doc, chosen: Settings) -> Answer | None:
@@ -523,14 +523,14 @@ class _Work:
         if got.get("waits"):
             if first:
                 trusts = self.entry.trusts
-                kept["waits"] = {"folder": got["folder"], "since": now, "trusts": trusts}  # fmt: skip
+                kept["waits"] = {"folder": got["folder"], "since": now, "trusts": trusts}
             kept["codes"] = kept.get("codes", 0) + (first and kind == "code")
-            offers = first and kept["codes"] == 2 and bool(got.get("offers")) and not self.entry.trusts  # fmt: skip
+            offers = first and kept["codes"] == 2 and bool(got.get("offers")) and not self.entry.trusts
             if got.get("tried") and kind == "captcha":
                 self._sent(got, kind)
             self.place.write(kept)
             answer = self._as(got, kind)
-            return replace(answer, since=kept["waits"]["since"], seen_at=chosen.seen_at, offers=offers)  # fmt: skip
+            return replace(answer, since=kept["waits"]["since"], seen_at=chosen.seen_at, offers=offers)
         kept.pop("waits", None)
         kept.pop("asks_elsewhere", None)
         if kind in ("signed_in", "unclear") and got.get("state"):
@@ -546,7 +546,7 @@ class _Work:
             self._sent(got, kind)
         if kind == "asks_elsewhere":
             pages = [*self.entry.pages]
-            kept["asks_elsewhere"] = {**self._plain(got), "until": now + DAY_S, "pages": pages}  # fmt: skip
+            kept["asks_elsewhere"] = {**self._plain(got), "until": now + DAY_S, "pages": pages}
         if kind in ("no_form", "proof_before") and "device" in kept:
             kept["device"] = []
         self.place.write(kept)
@@ -588,19 +588,17 @@ class _Work:
         )
 
 
-def settle(
-    conf: paths.HarnessPaths, name: str, verdict: Literal["refused", "not_judged"]
-) -> None:
+def settle(conf: paths.HarnessPaths, name: str, verdict: Literal["refused", "not_judged"]) -> None:
     place = _Place(conf, name)
     with place.held(conf):
-        with vault.using(conf, name, what=f"{vault_list.SIGN_IN}, said what the page answered") as entry:  # fmt: skip
+        with vault.using(conf, name, what=f"{vault_list.SIGN_IN}, said what the page answered") as entry:
             kept = place.read()
             typed = kept.get("typed")
             if not typed or kept["version"] != entry.version:
                 raise HarnessError("sign_in_nothing_open")
             if verdict == "refused":
                 entry.worked(False)
-                kept["typed"] = {**typed, "why": "refused", "until": time.time() + DAY_S}  # fmt: skip
+                kept["typed"] = {**typed, "why": "refused", "until": time.time() + DAY_S}
                 place.drop_all_but_marks(kept)
                 return
             if typed["again"]:
@@ -619,7 +617,7 @@ ERRORS: Final[dict[str, str]] = {
     "sign_in_nothing_open": "There is no sign-in of this name whose end is open.",
     "sign_in_said_before": "That was said once today already, and the site still gave no clear answer. The person who gave the password has to look.",
     "sign_in_settings": "The file sign-in.toml with the harness's settings is not right. It takes `screen` and `seen_at`, both as text.",
-}  # fmt: skip
+}
 
 _UNTYPED: Final = "The password was not typed."
 _ASK: Final = (
@@ -643,8 +641,7 @@ _SAYS: Final[dict[str, str]] = {
     "too_often": "Three sign-ins in ten minutes, and the session was gone each time. Most likely somebody else signs in with the same"
     " account, and the site allows only one. Agree with them, or take another account.",
     "stays_there": "The password is right, but the site keeps the session in a way that can't be handed over.",
-    "taken_back": "While this sign-in ran, a person took back an address or the yes to being remembered. So nothing of it was"
-    " kept. Sign in again.",
+    "taken_back": "While this sign-in ran, a person took back an address or the yes to being remembered. So nothing of it was kept. Sign in again.",
     "other_address": f"The page leads to {{to}}, which is no address of this name. {_UNTYPED}",
     "asks_elsewhere": "The site took the password, and now {to} asks for more. That is no address of this name.",
     "sent_on": "The page would have sent the password on to {to}, which is not the address that the person gave. That was stopped.",
@@ -663,7 +660,7 @@ _SAYS: Final[dict[str, str]] = {
     "slow": "It took too long.",
     "no_browser": "Chrome didn't start.",
     "broke": "The sign-in broke off. What was typed is in no message.",
-}  # fmt: skip
+}
 
 
 def _clock(at: float) -> str:
@@ -682,41 +679,47 @@ def _can_be_added(to: str) -> bool:
 def say(answer: Answer) -> str:
     lines = [_SAYS[answer.kind].format(name=answer.name, at=answer.at, to=answer.to)]
     if answer.kind == "unclear" and answer.to:
-        lines.append(f"It ended at {answer.to}, which is no address of this name and wants more there. Perhaps the password was wrong.")  # fmt: skip
-    if answer.kind in ("other_address", "asks_elsewhere") or (answer.kind == "unclear" and answer.to):  # fmt: skip
+        lines.append(f"It ended at {answer.to}, which is no address of this name and wants more there. Perhaps the password was wrong.")
+    if answer.kind in ("other_address", "asks_elsewhere") or (answer.kind == "unclear" and answer.to):
         if _can_be_added(answer.to):
-            lines += [_ASK, f"  {shlex.join(['harness', 'vault', 'page', answer.name, answer.to])}"]  # fmt: skip
+            lines += [_ASK, f"  {shlex.join(['harness', 'vault', 'page', answer.name, answer.to])}"]
         else:
-            lines.append("The vault takes only an address of its own with https, so that one can't be added.")  # fmt: skip
+            lines.append("The vault takes only an address of its own with https, so that one can't be added.")
     if answer.kind == "code" and answer.wrong:
         lines[0] = "The site didn't take that code. Ask the person for a new one."
     if answer.waits:
         where = f" at {answer.seen_at}" if answer.seen_at else " on this machine"
-        what = "waits for it" if answer.kind in ("code", "approval") else f"is open{where}"  # fmt: skip
-        lines.append(f"The browser {what}, until {_clock(answer.until)} at the latest. If somebody else has asked the person since {_clock(answer.since)}, don't ask twice.")  # fmt: skip
-        lines.append("When it's done, sign in with the same name again. It goes on from here.")  # fmt: skip
+        what = "waits for it" if answer.kind in ("code", "approval") else f"is open{where}"
+        lines.append(
+            f"The browser {what}, until {_clock(answer.until)} at the latest. If somebody else has asked the person since {_clock(answer.since)}, don't ask twice."
+        )
+        lines.append("When it's done, sign in with the same name again. It goes on from here.")
         if answer.offers:
-            lines.append("The site would ask for a code less often if it could remember this browser. That is for the person to decide. This is said only once, and the command tells an agent how to ask them:")  # fmt: skip
-            lines.append(f"  {shlex.join(['harness', 'vault', 'trust', answer.name, 'yes'])}")  # fmt: skip
+            lines.append(
+                "The site would ask for a code less often if it could remember this browser. That is for the person to decide. This is said only once, and the command tells an agent how to ask them:"
+            )
+            lines.append(f"  {shlex.join(['harness', 'vault', 'trust', answer.name, 'yes'])}")
     elif answer.kind in ("captcha", "new_password"):
-        lines.append("Nobody can see this browser. Do it with a window, on a machine where a person sits.")  # fmt: skip
+        lines.append("Nobody can see this browser. Do it with a window, on a machine where a person sits.")
     elif answer.until:
-        lines.append(f"That was at {_clock(answer.since)}. It ends by itself at {_clock(answer.until)}.")  # fmt: skip
+        lines.append(f"That was at {_clock(answer.since)}. It ends by itself at {_clock(answer.until)}.")
     if answer.state:
         lines.append(f"Session: {answer.state}")
-        lines.append("It is a secret like the password: use the file where it is, don't copy it, and don't sign out at the end.")  # fmt: skip
+        lines.append("It is a secret like the password: use the file where it is, don't copy it, and don't sign out at the end.")
     if answer.tab:
-        lines.append(f"The site keeps a part of it in the tab, so the new context also needs this script: {answer.tab}")  # fmt: skip
+        lines.append(f"The site keeps a part of it in the tab, so the new context also needs this script: {answer.tab}")
     if answer.words:
         lines += ["The page said:", *(f"  {line}" for line in answer.words)]
     if answer.typed_on:
         lines.append(f"The password was typed on {', '.join(answer.typed_on)}.")
     if answer.trusted:
-        lines.append("The site was told to remember this browser, as the person has allowed.")  # fmt: skip
+        lines.append("The site was told to remember this browser, as the person has allowed.")
     if answer.ticked:
-        lines.append("The page wants to remember this browser, and its tick couldn't be taken out. Nobody has allowed that, so nothing of it is used for the next sign-in.")  # fmt: skip
+        lines.append(
+            "The page wants to remember this browser, and its tick couldn't be taken out. Nobody has allowed that, so nothing of it is used for the next sign-in."
+        )
     if answer.sent_to:
-        lines.append(f"The page's own script sent the password to {', '.join(answer.sent_to)}.")  # fmt: skip
+        lines.append(f"The page's own script sent the password to {', '.join(answer.sent_to)}.")
     if answer.kept_back:
         lines.append(f"Kept from getting it: {', '.join(answer.kept_back)}.")
     if answer.unused:

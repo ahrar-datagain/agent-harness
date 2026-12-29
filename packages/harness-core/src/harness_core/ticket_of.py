@@ -31,9 +31,7 @@ ORDER_LETTERS: Final = 8000
 _HEAD: Final = 3000
 _FEW: Final = 1000
 _BEGINS: Final = 1500
-_T3_OWN: Final = re.compile(
-    r"^\s*<t3_code_instructions>.*?</t3_code_instructions>\s*", re.S
-)
+_T3_OWN: Final = re.compile(r"^\s*<t3_code_instructions>.*?</t3_code_instructions>\s*", re.S)
 _LATE: Final = 60
 _MANY: Final = 2000
 _KEPT_S: Final = 60 * 86_400
@@ -45,7 +43,7 @@ _COMMITS: Final = "\tcommits"
 _LINK: Final = 500
 _ALONE: Final = r"(?!\s*(?:,|/|\.\.|…|–|-|and\b|or\b|to\b)\s*(?:and\s+|or\s+)?(?:[A-Z][A-Z0-9]+-)?\d)"
 _ONE: Final = re.compile(rf"{KEY.pattern}{_ALONE}")
-_FORM: Final = re.compile(rf"\bticket[:\s]+[`*\[(]*([A-Z][A-Z0-9]{{1,15}}-\d{{1,6}})\b{_ALONE}", re.I)  # fmt: skip
+_FORM: Final = re.compile(rf"\bticket[:\s]+[`*\[(]*([A-Z][A-Z0-9]{{1,15}}-\d{{1,6}})\b{_ALONE}", re.I)
 _FILE: Final = re.compile(
     r"\border\b[^\n]{0,80}?((?:~|/)[^\s`'\"()<>]+\.md)\b|((?:~|/)[^\s`'\"()<>]+\.md)[^\n]{0,20}\bis your order\b",
     re.I,
@@ -56,16 +54,14 @@ _BOXES: Final = re.compile(r"^\s*(?:[-*+]|\d+[.)])?\s*\[[ xX]\]\s")
 _RECORDS: Final = (".lane/PIECE.md", "PIECE.md")
 
 _T3: Final = "orchestration_v2_projection_messages"
-_COLUMNS: Final[dict[str, Mapping[str, str]]] = {
-    _T3: dict.fromkeys(("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT")
-}  # fmt: skip
+_COLUMNS: Final[dict[str, Mapping[str, str]]] = {_T3: dict.fromkeys(("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT")}
 _INDEXES: Final = {_T3 + "_latest_user_idx": ("thread_id", "updated_at", "message_id")}
 _SAID: Final = "SELECT m.thread_id, m.updated_at, CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.text') END"
 _NEW: Final = f"""
     {_SAID} FROM json_each(?1) j CROSS JOIN {_T3} m INDEXED BY {_T3}_latest_user_idx
         ON m.thread_id = json_extract(j.value, '$[0]') AND m.role = 'user' AND m.updated_at > json_extract(j.value, '$[1]') ORDER BY m.updated_at LIMIT {_MANY}
 """
-_OF_ONE: Final = f"SELECT message_id FROM {_T3} INDEXED BY {_T3}_latest_user_idx WHERE thread_id = j.value AND role = 'user' ORDER BY updated_at"  # fmt: skip
+_OF_ONE: Final = f"SELECT message_id FROM {_T3} INDEXED BY {_T3}_latest_user_idx WHERE thread_id = j.value AND role = 'user' ORDER BY updated_at"
 _FIRST: Final = f"""
     {_SAID} FROM json_each(?1) j CROSS JOIN {_T3} m
         ON m.message_id IN (SELECT * FROM ({_OF_ONE} LIMIT 1) UNION SELECT * FROM ({_OF_ONE} DESC LIMIT {_LATE}))
@@ -85,14 +81,14 @@ def store(state: Path) -> Path:
 
 def _all(state: Path) -> Row:
     with migration_view.opened(store(state), 0.25) as db:
-        ask = "SELECT name, said FROM kept WHERE json_valid(said) AND json_type(said) = 'object'"  # fmt: skip
+        ask = "SELECT name, said FROM kept WHERE json_valid(said) AND json_type(said) = 'object'"
         rows = db.execute(ask).fetchall() if db else []
     its: Row = {name: json.loads(said) for name, said in rows}
-    return {name: one for name, one in its.items() if not one.get("ticket") or KEY.fullmatch(one["ticket"])}  # fmt: skip
+    return {name: one for name, one in its.items() if not one.get("ticket") or KEY.fullmatch(one["ticket"])}
 
 
 def _ours(found: Iterable[str], keys: Collection[str]) -> list[str]:
-    return list(dict.fromkeys(one for one in (x.upper() for x in found) if KEY.fullmatch(one) and one.rpartition("-")[0] in keys))  # fmt: skip
+    return list(dict.fromkeys(one for one in (x.upper() for x in found) if KEY.fullmatch(one) and one.rpartition("-")[0] in keys))
 
 
 def heading(text: str, keys: Collection[str]) -> str:
@@ -106,7 +102,7 @@ def given(text: str, keys: Collection[str]) -> str:
         top = body
     if len(named := _ours(_FORM.findall(top), keys)) == 1:
         return named[0]
-    return _only(next((line for line in top.splitlines() if line.strip()), "")[:_LETTERS], keys)  # fmt: skip
+    return _only(next((line for line in top.splitlines() if line.strip()), "")[:_LETTERS], keys)
 
 
 def _only(text: str, keys: Collection[str]) -> str:
@@ -128,14 +124,14 @@ def steps(text: str) -> list[tuple[str, bool]]:
     open_ = False
     for line in text.splitlines():
         if _BOXES.match(line):
-            found += [(said.strip(" -·*"), box != " ") for box, said in _BOX.findall(line)]  # fmt: skip
+            found += [(said.strip(" -·*"), box != " ") for box, said in _BOX.findall(line)]
             open_ = True
         elif open_ and line.startswith("  ") and line.strip() and found:
             said, done = found[-1]
             found[-1] = (f"{said} {line.strip()}", done)
         else:
             open_ = False
-    return [(threads.one_line(said, _LETTERS), done) for said, done in found if said][:STEPS]  # fmt: skip
+    return [(threads.one_line(said, _LETTERS), done) for said, done in found if said][:STEPS]
 
 
 def _record(thread: threads.Thread) -> tuple[str, float]:
@@ -149,15 +145,17 @@ def _record(thread: threads.Thread) -> tuple[str, float]:
 
 
 def written(thread: threads.Thread) -> str:
-    if not thread.id.startswith(desk.MADE) or not thread.folder or thread.state != "completed":  # fmt: skip
+    if not thread.id.startswith(desk.MADE) or not thread.folder or thread.state != "completed":
         return ""
     with suppress(OSError):
-        with (Path(thread.folder) / ORDER).open(encoding="utf-8", errors="replace") as lines:  # fmt: skip
+        with (Path(thread.folder) / ORDER).open(encoding="utf-8", errors="replace") as lines:
             return lines.read(ORDER_LETTERS).strip()
     return ""
 
 
-def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], commit: tuple[str, float], record: tuple[str, float], keys: Collection[str], now: float) -> Row:  # fmt: skip
+def _speaks(
+    thread: threads.Thread, last: Row, orders: list[tuple[float, str]], commit: tuple[str, float], record: tuple[str, float], keys: Collection[str], now: float
+) -> Row:
     from harness_core import packet
 
     first = not last
@@ -169,7 +167,7 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
         "order": last.get("order", ""),
         "new": last.get("new", 0.0),
     }
-    named = _ours(re.findall(r"(?<![a-z0-9])[a-z][a-z0-9]{1,15}-\d{1,6}(?![a-z0-9])", thread.branch, re.I), keys)  # fmt: skip
+    named = _ours(re.findall(r"(?<![a-z0-9])[a-z][a-z0-9]{1,15}-\d{1,6}(?![a-z0-9])", thread.branch, re.I), keys)
     said["branch"] = named[0] if len(named) == 1 else ""
     if first and orders:
         said["order"] = given(orders[0][1], keys)
@@ -185,11 +183,11 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
             since, ticket = new[-1]
             ticket = ticket or (said["record"] if record[1] > since else "")
         if said["commit"] and commit[1] >= since:
-            ticket, since = said["commit"], since if ticket in ("", said["commit"]) else commit[1]  # fmt: skip
+            ticket, since = said["commit"], since if ticket in ("", said["commit"]) else commit[1]
     else:
         ticket, since = last.get("ticket", ""), last.get("since", now)
         spoke = [(when, name) for when, name in new]
-        for place, when in (("branch", now), ("title", now), ("record", now), ("commit", commit[1] or now)):  # fmt: skip
+        for place, when in (("branch", now), ("title", now), ("record", now), ("commit", commit[1] or now)):
             if said[place] and said[place] != last.get(place, ""):
                 spoke.append((when, said[place]))
         if spoke:
@@ -202,25 +200,21 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
     return {**said, "ticket": ticket, "since": since}
 
 
-def _orders(ids: Mapping[str, str]) -> tuple[dict[str, list[tuple[float, str]]], dict[str, str]]:  # fmt: skip
+def _orders(ids: Mapping[str, str]) -> tuple[dict[str, list[tuple[float, str]]], dict[str, str]]:
     found: dict[str, list[tuple[float, str]]] = {thread: [] for thread in ids}
     until = dict(ids)
     known = {thread: since for thread, since in ids.items() if since}
-    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract", "json_valid")) as db:  # fmt: skip
-        rows = (
-            db.execute(_NEW, (json.dumps([*known.items()]),)).fetchall()
-            if known
-            else []
-        )
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract", "json_valid")) as db:
+        rows = db.execute(_NEW, (json.dumps([*known.items()]),)).fetchall() if known else []
         if known.keys() != ids.keys():
-            rows += db.execute(_FIRST, (json.dumps(sorted(ids.keys() - known)),)).fetchall()  # fmt: skip
+            rows += db.execute(_FIRST, (json.dumps(sorted(ids.keys() - known)),)).fetchall()
     for thread, at, text in rows:
         found[thread].append((threads._seconds(at), str(text or "")))  # pyright: ignore[reportPrivateUsage]
         until[thread] = at
     return found, until
 
 
-def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], heard: Collection[str], now: float) -> Row:  # fmt: skip
+def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], heard: Collection[str], now: float) -> Row:
     known = _all(config.state)
     own: list[str] = known.get(_KEYS, {}).get("keys", [])
     keys = {*own, *heard}
@@ -230,9 +224,7 @@ def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], he
         for versions in pages["walks"].values():
             for version, page in versions.items():
                 runs = builds.get((page["site_id"], version), {})
-                page["ran"] = sorted(
-                    [repo, oid] for repo, ids in runs.items() for oid in ids
-                )
+                page["ran"] = sorted([repo, oid] for repo, ids in runs.items() for oid in ids)
     if not keys:
         return pages if pages["walks"] else {}
     said: Row = {
@@ -242,17 +234,17 @@ def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], he
         "orders": {one.id: text for one in open_ if (text := written(one))},
     }
     with suppress(HarnessError, sqlite3.Error, OSError):
-        said["rests"] = {id_: rest._asdict() for id_, rest in threads.rests([one.id for one in open_]).items()}  # fmt: skip
+        said["rests"] = {id_: rest._asdict() for id_, rest in threads.rests([one.id for one in open_]).items()}
     return said
 
 
-def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Collection[str], now: float) -> Row:  # fmt: skip
+def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Collection[str], now: float) -> Row:
     state = config.state
     kept = _all(state)
     before = json.dumps(kept, sort_keys=True)
     commits = kept.get(_COMMITS, {})
     try:
-        orders, until = _orders({one.id: str(kept.get(one.id, {}).get("until", "")) for one in open_})  # fmt: skip
+        orders, until = _orders({one.id: str(kept.get(one.id, {}).get("until", "")) for one in open_})
     except HarnessError, sqlite3.Error, OSError:
         orders, until = {}, {}
     said: Row = {}
@@ -261,19 +253,19 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
         if not last and not orders.get(one.id):
             continue
         record = _record(one)
-        row = _speaks(one, last, orders.get(one.id, []), tuple(commits.get(one.id, ("", 0.0))), record, keys, now)  # fmt: skip
+        row = _speaks(one, last, orders.get(one.id, []), tuple(commits.get(one.id, ("", 0.0))), record, keys, now)
         row["until"] = until.get(one.id) or last.get("until", "")
         row["parent"], row["at"] = one.parent, now
-        kept[one.id] = {**row, "at": last.get("at", now) if {**last, "at": 0} == {**row, "at": 0} else now}  # fmt: skip
-        fits = row["ticket"] and row["record"] in ("", row["ticket"]) and record[1] >= row["since"]  # fmt: skip
+        kept[one.id] = {**row, "at": last.get("at", now) if {**last, "at": 0} == {**row, "at": 0} else now}
+        fits = row["ticket"] and row["record"] in ("", row["ticket"]) and record[1] >= row["since"]
         said[one.id] = {"steps": steps(record[0]) if fits else []}
     for id_ in said:
         found = _of(kept, id_)
-        said[id_] = {"ticket": found.ticket, "since": found.since, "helps": found.helps, "steps": [] if found.helps else said[id_]["steps"]}  # fmt: skip
+        said[id_] = {"ticket": found.ticket, "since": found.since, "helps": found.helps, "steps": [] if found.helps else said[id_]["steps"]}
     if json.dumps(kept, sort_keys=True) != before:
-        old = [name for name, one in kept.items() if name not in said and now - one.get("at", now) > _KEPT_S]  # fmt: skip
+        old = [name for name, one in kept.items() if name not in said and now - one.get("at", now) > _KEPT_S]
         with migration_view.writing(state, store(state)) as db:
-            neighbours_list.keep_all(db, now, {name: one for name, one in kept.items() if name[0] != "\t"})  # fmt: skip
+            neighbours_list.keep_all(db, now, {name: one for name, one in kept.items() if name[0] != "\t"})
             db.executemany("DELETE FROM kept WHERE name = ?", [(name,) for name in old])
     return {id_: one for id_, one in said.items() if one["ticket"]}
 
@@ -283,9 +275,9 @@ def knows(state: Path, keys: Collection[str], now: float) -> None:
         neighbours_list.keep_all(db, now, {_KEYS: {"keys": sorted(keys)}})
 
 
-def of_hand(state: Path, thread: str, unit: str, title: str, keys: Collection[str]) -> str:  # fmt: skip
+def of_hand(state: Path, thread: str, unit: str, title: str, keys: Collection[str]) -> str:
     begins, its = _BEGINS_WITH.match(title), of(state, thread)
-    said = (begins[1] if begins else "", _only(unit, keys), _only(title, keys), "" if its.helps else its.ticket)  # fmt: skip
+    said = (begins[1] if begins else "", _only(unit, keys), _only(title, keys), "" if its.helps else its.ticket)
     return next(iter(_ours(said, keys)), "")
 
 
@@ -365,20 +357,12 @@ def _observations(state: Path, known: Row) -> tuple[_Pins, _Builds]:
     for site, version, repo, oid in before:
         if (site, version) in active:
             builds.setdefault((site, version), {}).setdefault(repo, set()).add(oid)
-    conflicts = {
-        (site, version, repo, oid)
-        for site, version in active
-        for repo, ids in builds.get((site, version), {}).items()
-        if len(ids) > 1
-        for oid in ids
-    }
+    conflicts = {(site, version, repo, oid) for site, version in active for repo, ids in builds.get((site, version), {}).items() if len(ids) > 1 for oid in ids}
     if conflicts != before:
         with migration_view.writing(state, store(state)) as db:
             last = migration_view.kept(db, _CONFLICTS).get(_CONFLICTS, {})
             added = {tuple(row) for row in last.get("ran", ())} - before
-            neighbours_list.keep_all(
-                db, time.time(), {_CONFLICTS: {"ran": sorted(conflicts | added)}}
-            )
+            neighbours_list.keep_all(db, time.time(), {_CONFLICTS: {"ran": sorted(conflicts | added)}})
     return pins, builds
 
 
@@ -392,9 +376,7 @@ def walk_runs(state: Path) -> dict[tuple[str, str, str, str, str], set[str]]:
     }
 
 
-def published(
-    state: Path, thread: str, link: str, now: float, proof: Row | None = None
-) -> set[str]:
+def published(state: Path, thread: str, link: str, now: float, proof: Row | None = None) -> set[str]:
     proof = proof or {}
     if proof and (proof["state"] != "proven" or proof["link"] != link):
         raise ValueError("Only a proven walk can be noted for the ticket.")
@@ -404,25 +386,16 @@ def published(
         shows.setdefault(one["ticket"], {})[one["outcome"]] = one
     tickets = set(shows) or {_of(kept, thread).ticket} - {""}
     with migration_view.writing(state, store(state)) as db:
-        rows = db.execute(
-            "SELECT name, said FROM kept WHERE name IN (?, ?)", (_PAGES, _WALKS)
-        )
+        rows = db.execute("SELECT name, said FROM kept WHERE name IN (?, ?)", (_PAGES, _WALKS))
         saved = {name: json.loads(said) for name, said in rows}
         before: Row = saved.get(_PAGES, {})
         pages = {key: its for key, its in before.items() if now - its[-1][1] < _KEPT_S}
         walks: Row = saved.get(_WALKS, {})
         same: dict[str, Row] = {}
         if proof:
-            same = {
-                key: prior
-                for key, versions in walks.items()
-                if (prior := versions.get(proof["version_id"]))
-                and prior["site_id"] == proof["site_id"]
-            }
+            same = {key: prior for key, versions in walks.items() if (prior := versions.get(proof["version_id"])) and prior["site_id"] == proof["site_id"]}
             if not shows:
-                tickets = {
-                    key for key, prior in same.items() if prior["shows"]
-                } or tickets
+                tickets = {key for key, prior in same.items() if prior["shows"]} or tickets
         if not tickets and not same:
             return set()
         for ticket in tickets:
@@ -434,13 +407,9 @@ def published(
             if proof:
                 versions = walks.setdefault(ticket, {})
                 if proof["version_id"] in versions and ticket not in same:
-                    raise ValueError(
-                        "Two sites claim the same page version on this ticket."
-                    )
-                page = versions.setdefault(
-                    proof["version_id"], {"at": now, "shows": {}, "ran": []}
-                )
-                page.update(link=link, site_id=proof["site_id"], named=bool(shows or page["shows"]))  # fmt: skip
+                    raise ValueError("Two sites claim the same page version on this ticket.")
+                page = versions.setdefault(proof["version_id"], {"at": now, "shows": {}, "ran": []})
+                page.update(link=link, site_id=proof["site_id"], named=bool(shows or page["shows"]))
                 if proof.get("published_at") is not None:
                     page["published_at"] = proof["published_at"]
                 same[ticket] = page
@@ -451,16 +420,11 @@ def published(
                         page.setdefault("pins", {})[outcome] = first
                 for old in versions.values():
                     if old is not page and old["site_id"] == page["site_id"]:
-                        old["shows"] = {i: s for i, s in old["shows"].items() if i not in named}  # fmt: skip
+                        old["shows"] = {i: s for i, s in old["shows"].items() if i not in named}
                         if "pins" in old:
-                            old["pins"] = {i: p for i, p in old["pins"].items() if i in old["shows"]}  # fmt: skip
+                            old["pins"] = {i: p for i, p in old["pins"].items() if i in old["shows"]}
                 recent = dict(pages[ticket])
-                walks[ticket] = {
-                    v: p
-                    for v, p in versions.items()
-                    if p["shows"]
-                    or (not p["named"] and p["at"] == recent.get(p["link"]))
-                }
+                walks[ticket] = {v: p for v, p in versions.items() if p["shows"] or (not p["named"] and p["at"] == recent.get(p["link"]))}
         if same:
             receipts.share_walk_builds(same.values(), proof.get("ran", ()))
         neighbours_list.keep_all(db, now, {_PAGES: pages, _WALKS: walks})
@@ -468,12 +432,7 @@ def published(
         return set()
     known = {one.get("ticket") for one in kept.values()}
     if tickets - known:
-        known.update(
-            one["ticket"]
-            for _, said in _told(state)
-            for one in said.get("threads", {}).values()
-            if not one["helps"]
-        )
+        known.update(one["ticket"] for _, said in _told(state) for one in said.get("threads", {}).values() if not one["helps"])
     return tickets - known
 
 
@@ -498,7 +457,7 @@ def of(state: Path, thread: str) -> Of:
 
 
 def _lines(said: object) -> str:
-    return "".join(one for one in str(said)[:ORDER_LETTERS] if one == "\n" or one.isprintable())  # fmt: skip
+    return "".join(one for one in str(said)[:ORDER_LETTERS] if one == "\n" or one.isprintable())
 
 
 def plain(said: Any, text: Any, id_: Any, time_: Any) -> Row:
@@ -513,15 +472,14 @@ def plain(said: Any, text: Any, id_: Any, time_: Any) -> Row:
             for thread, one in said.get("threads", {}).items()
         },
         "keys": [text(30)(key) for key in said.get("keys", [])],
-        "pages": {
-            text(30)(key): [[text(_LINK)(link), time_(at)] for link, at in its[-PAGES:]]
-            for key, its in said.get("pages", {}).items()
-        },
+        "pages": {text(30)(key): [[text(_LINK)(link), time_(at)] for link, at in its[-PAGES:]] for key, its in said.get("pages", {}).items()},
         "walks": {
             id_(key): {
                 id_(version): {
-                    "link": text(_LINK)(p["link"]), "site_id": id_(p["site_id"]),
-                    "at": time_(p["at"]), "named": bool(p["named"]),
+                    "link": text(_LINK)(p["link"]),
+                    "site_id": id_(p["site_id"]),
+                    "at": time_(p["at"]),
+                    "named": bool(p["named"]),
                     "published_at": time_(p["published_at"]) if p.get("published_at") is not None else None,
                     "shows": {id_(i): [int(v), id_(words), time_(at)] for i, (v, words, at) in p["shows"].items()},
                     "pins": {id_(i): id_(first) for i, first in p.get("pins", {}).items() if i in p["shows"]},
@@ -541,4 +499,4 @@ def plain(said: Any, text: Any, id_: Any, time_: Any) -> Row:
             }
             for thread, one in said.get("rests", {}).items()
         },
-    }  # fmt: skip
+    }

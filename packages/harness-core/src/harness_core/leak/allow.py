@@ -41,9 +41,7 @@ class AllowBinary:
                 or not _EXTENSION.fullmatch(last)
                 or _WILDCARDS & set(ext)
             ):
-                raise LeakError(
-                    "leak_allow_binary_bad_line", rule="G.1", detail={"line": number}
-                )
+                raise LeakError("leak_allow_binary_bad_line", rule="G.1", detail={"line": number})
             entries.append((number, glob, reason))
         return cls(tuple(entries))
 
@@ -54,9 +52,7 @@ class AllowBinary:
         except FileNotFoundError:
             return cls.empty()
         except OSError as exc:
-            raise LeakError(
-                "leak_list_unreadable", rule="G.1", detail={"errno": exc.errno or 0}
-            ) from None
+            raise LeakError("leak_list_unreadable", rule="G.1", detail={"errno": exc.errno or 0}) from None
         try:
             return cls.parse(data.decode("utf-8"))
         except UnicodeDecodeError:
@@ -67,9 +63,7 @@ class AllowBinary:
         return any(p.full_match(glob) for _, glob, _ in self._entries)
 
     def canonical(self) -> str:
-        return "\n".join(
-            sorted(f"{glob}\t{reason}" for _, glob, reason in self._entries)
-        )
+        return "\n".join(sorted(f"{glob}\t{reason}" for _, glob, reason in self._entries))
 
     def __repr__(self) -> str:
         return f"AllowBinary(entries={len(self._entries)})"

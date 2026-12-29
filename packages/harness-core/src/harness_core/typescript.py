@@ -9,13 +9,25 @@ from harness_core import fetched, paths
 from harness_core.errors import HarnessError
 
 VERSION: Final = "7.1.2"
-_FROM: Final = "https://registry.npmjs.org/@typescript/typescript-{0}/-/typescript-{0}-{1}.tgz"  # fmt: skip
+_FROM: Final = "https://registry.npmjs.org/@typescript/typescript-{0}/-/typescript-{0}-{1}.tgz"
 _SUMS: Final = {
-    ("Linux", "x86_64"): ("linux-x64", "2d2bff26d3793961426e9b51381525aa019a605d5fee817c8c30afad988621440965911f09623a40f5735772ffa3c6add0f6af3d2ceb8d585f50f76926f83472"),
-    ("Linux", "aarch64"): ("linux-arm64", "cead246047890b6dc37e01aa87c9aec4e2440213716d6a6c1e98f3d6249ec7bb0eee65f9b4666c2cf9881903bb22424f41834bc524115f8147a6f1f4f78b93d7"),
-    ("Darwin", "arm64"): ("darwin-arm64", "44e56087c76d8a9a1910f17ff624f42978e649862a12f264134959d38842397b8933b69a664fdcaa8ae48d34f14e0e5f94d3668139229c830a2eca3bc6ca9000"),
-    ("Darwin", "x86_64"): ("darwin-x64", "33a958a8ffd1464fd1eea842d7fd70e76f536bd8fec4f98f0b4ed556a25f7cf443712795ea06a916edf3ea4a63bfca6de43dee9238e89c6ece67eea569ae00f5"),
-}  # fmt: skip
+    ("Linux", "x86_64"): (
+        "linux-x64",
+        "2d2bff26d3793961426e9b51381525aa019a605d5fee817c8c30afad988621440965911f09623a40f5735772ffa3c6add0f6af3d2ceb8d585f50f76926f83472",
+    ),
+    ("Linux", "aarch64"): (
+        "linux-arm64",
+        "cead246047890b6dc37e01aa87c9aec4e2440213716d6a6c1e98f3d6249ec7bb0eee65f9b4666c2cf9881903bb22424f41834bc524115f8147a6f1f4f78b93d7",
+    ),
+    ("Darwin", "arm64"): (
+        "darwin-arm64",
+        "44e56087c76d8a9a1910f17ff624f42978e649862a12f264134959d38842397b8933b69a664fdcaa8ae48d34f14e0e5f94d3668139229c830a2eca3bc6ca9000",
+    ),
+    ("Darwin", "x86_64"): (
+        "darwin-x64",
+        "33a958a8ffd1464fd1eea842d7fd70e76f536bd8fec4f98f0b4ed556a25f7cf443712795ea06a916edf3ea4a63bfca6de43dee9238e89c6ece67eea569ae00f5",
+    ),
+}
 
 
 def _folder(config: paths.HarnessPaths) -> Path:
@@ -37,7 +49,7 @@ def fetch(config: paths.HarnessPaths) -> None:
     with tempfile.TemporaryDirectory(dir=config.data, prefix="typescript-new-") as made:
         archive = Path(made, "archive")
         try:
-            good = fetched.genuine(_FROM.format(kind, VERSION), archive, "sha512", digest)  # fmt: skip
+            good = fetched.genuine(_FROM.format(kind, VERSION), archive, "sha512", digest)
         except OSError:
             raise HarnessError("typescript_not_fetched") from None
         if not good:

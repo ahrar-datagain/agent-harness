@@ -71,9 +71,7 @@ def read(config: paths.HarnessPaths) -> dict[str, Any]:
     return {"free": said.get("free", []), "looks": said.get("looks", [])}
 
 
-def note(
-    config: paths.HarnessPaths, now: float, look: Mapping[str, Any] | None = None
-) -> dict[str, Any]:
+def note(config: paths.HarnessPaths, now: float, look: Mapping[str, Any] | None = None) -> dict[str, Any]:
     _, _, free = space(config)
 
     def add(said: Any) -> Any:
@@ -104,9 +102,7 @@ def _days(rows: Sequence[Reading], size: int, now: float) -> list[float]:
     return found
 
 
-def judge(
-    rows: Sequence[Reading], size: int, free: int, floor: int, now: float
-) -> Date:
+def judge(rows: Sequence[Reading], size: int, free: int, floor: int, now: float) -> Date:
     rows = [*(row for row in rows if now - row[0] >= 60), (now, free)]
     left = free - floor
     days = _days(rows, size, now)
@@ -128,7 +124,7 @@ def judge(
     if at_once := left <= max(pace, fast) * _AT_ONCE_S:
         pace = max(pace, fast)
     since = max((row[0] for row in rows if row[1] <= floor), default=0.0)
-    lately = [row[1] for row in rows if max(since, now - 3 * DAY) < row[0] < now - _FEW_S]  # fmt: skip
+    lately = [row[1] for row in rows if max(since, now - 3 * DAY) < row[0] < now - _FEW_S]
     if left <= pace * _HALF_S and (at_once or free < min(lately, default=size)):
         return Date("now", left / pace / DAY, pace * DAY, floor)
     level: Level = "soon" if until <= WARN_DAYS else ""
@@ -147,11 +143,7 @@ def floor(config: paths.HarnessPaths, size: int) -> int:
     room: Any = {}
     with suppress(HarnessError):
         room = host.settings(config).get("room", {})
-    kept: Any = (
-        cast(dict[str, Any], room).get("keep_free_disk_gb")
-        if isinstance(room, dict)
-        else 0
-    )
+    kept: Any = cast(dict[str, Any], room).get("keep_free_disk_gb") if isinstance(room, dict) else 0
     kept = kept * GB if isinstance(kept, int | float) else 0
     return round(max(needs(config), kept, size * _LEAST))
 
@@ -170,7 +162,7 @@ def words(date: Date, size: int, free: int, need: int = 0) -> str:
         return f"{said}, and {keeps}."
     if date.level == "now":
         n = max(1, round(date.days * 24))
-        return f"{said}. At the pace of the last hours it is too full in about {n} hour{'s'[: n > 1]}: {keeps}."  # fmt: skip
+        return f"{said}. At the pace of the last hours it is too full in about {n} hour{'s'[: n > 1]}: {keeps}."
     if date.a_day < GB / 2 or date.days > 60:
         return f"{said}."
     n = round(date.days)
@@ -182,13 +174,7 @@ def grown(looks: Sequence[Mapping[str, Any]]) -> tuple[float, dict[str, int]]:
     if not looks or looks[-1].get("cut"):
         return 0.0, {}
     last = looks[-1]
-    before = [
-        row
-        for row in looks
-        if last["at"] - row["at"] >= 0.8 * DAY
-        and not row.get("cut")
-        and row.get("rules") == last.get("rules")
-    ]
+    before = [row for row in looks if last["at"] - row["at"] >= 0.8 * DAY and not row.get("cut") and row.get("rules") == last.get("rules")]
     if not before:
         return 0.0, {}
     then = min(before, key=lambda row: abs(last["at"] - row["at"] - 7 * DAY))
@@ -196,9 +182,7 @@ def grown(looks: Sequence[Mapping[str, Any]]) -> tuple[float, dict[str, int]]:
     return (last["at"] - then["at"]) / DAY, of
 
 
-def others(
-    config: paths.HarnessPaths, mounts: Path = Path("/proc/self/mounts")
-) -> dict[str, str]:
+def others(config: paths.HarnessPaths, mounts: Path = Path("/proc/self/mounts")) -> dict[str, str]:
     home = os.stat(config.home).st_dev
     disks = {home: ("The disk", os.statvfs(config.home))}
     try:
@@ -225,25 +209,19 @@ def others(
     return found
 
 
-def _today(
-    config: paths.HarnessPaths, said: Mapping[str, Any], now: float
-) -> tuple[Date, int, int]:
+def _today(config: paths.HarnessPaths, said: Mapping[str, Any], now: float) -> tuple[Date, int, int]:
     size, _, free = space(config)
     rows = cast(list[Reading], said["free"])
     return judge(rows, size, free, floor(config, size), now), size, free
 
 
-def alarm(
-    config: paths.HarnessPaths, said: Mapping[str, Any], now: float
-) -> dict[str, str]:
+def alarm(config: paths.HarnessPaths, said: Mapping[str, Any], now: float) -> dict[str, str]:
     date, size, free = _today(config, said, now)
     here = {"home": words(date, size, free, needs(config))}
     return (here if date.level == "now" else {}) | others(config)
 
 
-def line(
-    config: paths.HarnessPaths, said: Mapping[str, Any], now: float, *, keep: bool
-) -> str:
+def line(config: paths.HarnessPaths, said: Mapping[str, Any], now: float, *, keep: bool) -> str:
     rows = said["free"]
     if keep and (not rows or not 0 <= now - rows[-1][0] < EVERY_S):
         with suppress(OSError, HarnessError):

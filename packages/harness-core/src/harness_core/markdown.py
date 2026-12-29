@@ -55,9 +55,7 @@ class Fence(NamedTuple):
     width: int
 
 
-def fence_after(
-    line: str, active: Fence | None = None, *, tail: Iterable[str] = ()
-) -> Fence | None:
+def fence_after(line: str, active: Fence | None = None, *, tail: Iterable[str] = ()) -> Fence | None:
     match = _FENCE.fullmatch(line)
     if not match:
         return active
@@ -161,14 +159,10 @@ def _structure(text: str) -> Iterator[Span]:
             if fence:
                 yield from _inline(text, paragraph, offset)
                 paragraph = offset + lead
-            elif initial_code or (
-                paragraph == offset and body.expandtabs(4).startswith("    ")
-            ):
+            elif initial_code or (paragraph == offset and body.expandtabs(4).startswith("    ")):
                 yield Span("indented_code", offset + lead, end)
                 paragraph = end
-            elif re.match(r" {0,3}#{1,6}(?:[ \t]|$)", body) or (
-                paragraph < offset and re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", body)
-            ):
+            elif re.match(r" {0,3}#{1,6}(?:[ \t]|$)", body) or (paragraph < offset and re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", body)):
                 yield from _inline(text, paragraph, offset)
                 yield from _inline(text, offset, end)
                 paragraph = end
@@ -218,9 +212,7 @@ def _regions(text: str) -> list[Span]:
         return initial
     chars = list(text)
     for region in comments:
-        chars[region.start : region.end] = re.sub(
-            r"[^\r\n]", "x", text[region.start : region.end]
-        )
+        chars[region.start : region.end] = re.sub(r"[^\r\n]", "x", text[region.start : region.end])
     code = sorted(_structure("".join(chars)), key=lambda item: item.start)
     return sorted([*outside_code(code), *code], key=lambda item: item.start)
 
@@ -295,11 +287,7 @@ def _links(text: str) -> Iterator[Span]:
                         literal_end = angle.end()
             case '"' | "'" if active and parens[-1] and plain[p - 1].isspace():
                 title = _TITLE.match(plain, p - 1)
-                if (
-                    title
-                    and plain.startswith(")", title.end())
-                    and not re.search(r"\r?\n[ \t]*\r?\n", title[0])
-                ):
+                if title and plain.startswith(")", title.end()) and not re.search(r"\r?\n[ \t]*\r?\n", title[0]):
                     literal_end = title.end()
             case ")" if parens:
                 link_start = parens.pop()

@@ -101,14 +101,8 @@ def _snapshot(path: Path) -> tuple[os.stat_result | None, bytes | None]:
             raise Unsafe("Use a settings directory that you own.")
         if not info.st_mode & stat.S_IWUSR:
             raise Unsafe("The folder is read-only. Check its permissions.")
-    if any(
-        os.path.lexists(p / marker)
-        for p in path.parents
-        for marker in (".git", ".hg", ".svn")
-    ):
-        raise Unsafe(
-            "The settings are under version control. Use an agent home outside a repository."
-        )
+    if any(os.path.lexists(p / marker) for p in path.parents for marker in (".git", ".hg", ".svn")):
+        raise Unsafe("The settings are under version control. Use an agent home outside a repository.")
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -117,19 +111,10 @@ def _snapshot(path: Path) -> tuple[os.stat_result | None, bytes | None]:
         raise Unsafe("This is a link. Use a regular settings file in the agent home.")
     if not info.st_mode & stat.S_IWUSR:
         raise Unsafe("The file is read-only. Check its permissions.")
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid != os.geteuid()
-        or info.st_mode & 0o7600 != 0o600
-    ):
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o7600 != 0o600:
         raise Unsafe("Use a regular settings file you own with read and write access.")
-    if hasattr(os, "listxattr") and any(
-        not name.startswith("security.")
-        for name in os.listxattr(path, follow_symlinks=False)
-    ):
-        raise Unsafe(
-            "The file has extra attributes. Review those before editing it by hand."
-        )
+    if hasattr(os, "listxattr") and any(not name.startswith("security.") for name in os.listxattr(path, follow_symlinks=False)):
+        raise Unsafe("The file has extra attributes. Review those before editing it by hand.")
     return info, tree.read(path, info)
 
 
@@ -158,16 +143,10 @@ class Change:
 
     def check_unchanged(self) -> None:
         info, raw = _snapshot(self.path)
-        if (
-            raw != self.before
-            or self.info
-            and (not info or tree.key(self.info) != tree.key(info))
-        ):
+        if raw != self.before or self.info and (not info or tree.key(self.info) != tree.key(info)):
             raise ValueError
 
-    def splice(
-        self, text: str, start: int, end: int, value: str, *, delete: bool = False
-    ) -> None:
+    def splice(self, text: str, start: int, end: int, value: str, *, delete: bool = False) -> None:
         raw = (text[:start] + value + text[end:]).encode()
         self.after = None if delete and not raw else raw
 
@@ -218,11 +197,7 @@ class Change:
 
 
 def _handlers(group: dict[str, files.JSON], event: str, container: str) -> files.JSON:
-    if (
-        container != "hooks"
-        and event not in ("PreToolUse", "PostToolUse")
-        and "hooks" not in group
-    ):
+    if container != "hooks" and event not in ("PreToolUse", "PostToolUse") and "hooks" not in group:
         return [group]
     return group.get("hooks")
 
@@ -232,7 +207,7 @@ def _program(group: files.JSON) -> str:
     if len(commands) != 1:
         return ""
     head = commands[0].rpartition(" ")[0]
-    return head if re.search(r"/[^ ]*\.(?:py|sh|js|mjs|rb|pl)(?: |$)", head) else commands[0]  # fmt: skip
+    return head if re.search(r"/[^ ]*\.(?:py|sh|js|mjs|rb|pl)(?: |$)", head) else commands[0]
 
 
 def _place(hooks: dict[str, files.JSON], groups: list[dict[str, files.JSON]]) -> int:
@@ -259,20 +234,20 @@ def _opened(path: Path, state: Path) -> tuple[Change, str, int]:
     record = files.read_state(change.record, default={})
     if isinstance(record, dict) and isinstance(stage := record.get("stage"), str):
         draft = record.get("draft")
-        change.planned_stage = PlannedStage(stage, draft=draft if isinstance(draft, str) else None)  # fmt: skip
+        change.planned_stage = PlannedStage(stage, draft=draft if isinstance(draft, str) else None)
     text = (raw or b"").decode("utf-8-sig")
     bom = "\ufeff" if raw and raw.startswith(b"\xef\xbb\xbf") else ""
     text = bom + (text if text.strip(" \t\r\n") else "{}\n")
-    root: Any = json.loads(text[len(bom) :], object_pairs_hook=_unique, parse_constant=_invalid)  # fmt: skip
+    root: Any = json.loads(text[len(bom) :], object_pairs_hook=_unique, parse_constant=_invalid)
     if not isinstance(root, dict):
         raise ValueError
     return change, text, _skip(text, len(bom))
 
 
-def _put_in(change: Change, text: str, start: int, name: str, value: files.JSON) -> None:  # fmt: skip
+def _put_in(change: Change, text: str, start: int, name: str, value: files.JSON) -> None:
     members = _members(text, start)
     at = next(reversed(members.values())).end if members else start + 1
-    change.splice(text, at, at, (",\n  " if members else "") + compact(name) + ": " + compact(value))  # fmt: skip
+    change.splice(text, at, at, (",\n  " if members else "") + compact(name) + ": " + compact(value))
 
 
 def fill_in(path: Path, state: Path, name: str, value: files.JSON) -> bool:
@@ -284,7 +259,7 @@ def fill_in(path: Path, state: Path, name: str, value: files.JSON) -> bool:
     return missing
 
 
-def keep_in(path: Path, state: Path, keys: Sequence[str], add: Sequence[str], out: Sequence[str]) -> list[str]:  # fmt: skip
+def keep_in(path: Path, state: Path, keys: Sequence[str], add: Sequence[str], out: Sequence[str]) -> list[str]:
     change, text, start = _opened(path, state)
     *above, last = keys
     for number, key in enumerate(above):
@@ -318,33 +293,23 @@ def keep_in(path: Path, state: Path, keys: Sequence[str], add: Sequence[str], ou
     return new
 
 
-def valid_group(
-    group: files.JSON, event: str, container: str
-) -> TypeGuard[dict[str, files.JSON]]:
+def valid_group(group: files.JSON, event: str, container: str) -> TypeGuard[dict[str, files.JSON]]:
     if not isinstance(group, dict) or not isinstance(group.get("matcher", ""), str):
         return False
     handlers = _handlers(group, event, container)
     return isinstance(handlers, list) and all(
-        isinstance(item, dict)
-        and isinstance(item.get("type"), str)
-        and (item["type"] != "command" or isinstance(item.get("command"), str))
+        isinstance(item, dict) and isinstance(item.get("type"), str) and (item["type"] != "command" or isinstance(item.get("command"), str))
         for item in handlers
     )
 
 
-def _validate(
-    root: files.JSON, event: str, container: str
-) -> list[dict[str, files.JSON]]:
+def _validate(root: files.JSON, event: str, container: str) -> list[dict[str, files.JSON]]:
     if not isinstance(root, dict):
         raise ValueError
     hooks = root.get(container, {})
     if not isinstance(hooks, dict):
         raise ValueError
-    if (
-        container != "hooks"
-        and container in root
-        and (set(hooks) != {event} or not hooks[event])
-    ):
+    if container != "hooks" and container in root and (set(hooks) != {event} or not hooks[event]):
         raise Edited
     groups = hooks.get(event, [])
     if not isinstance(groups, list):
@@ -366,20 +331,11 @@ class Registration:
     append_only: bool = False
 
     def indexes(self, groups: Sequence[files.JSON]) -> list[int]:
-        return [
-            i
-            for i, group in enumerate(groups)
-            if any(marker in compact(group) for marker in self.markers)
-        ]
+        return [i for i, group in enumerate(groups) if any(marker in compact(group) for marker in self.markers)]
 
 
 def _occupied(record: files.JSON, count: int) -> bool:
-    return (
-        isinstance(record, dict)
-        and "vacant" not in record
-        and type(slot := record.get("slot")) is int
-        and 0 <= slot < count
-    )
+    return isinstance(record, dict) and "vacant" not in record and type(slot := record.get("slot")) is int and 0 <= slot < count
 
 
 def plan(
@@ -398,9 +354,7 @@ def plan(
         bom = "\ufeff" if raw and raw.startswith(b"\xef\xbb\xbf") else ""
         blank = not text.strip(" \t\r\n")
         if not blank:
-            parsed: files.JSON = json.loads(
-                text, object_pairs_hook=_unique, parse_constant=_invalid
-            )
+            parsed: files.JSON = json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)
             if not isinstance(parsed, dict):
                 raise ValueError
             root = parsed
@@ -417,11 +371,7 @@ def plan(
         if isinstance(rows, list):
             marked = registration.indexes(rows)
             if marked:
-                if (
-                    len(marked) == 1
-                    and (container == "hooks" or len(rows) == 1)
-                    and compact(rows[marked[0]]) == compact(registration.entry)
-                ):
+                if len(marked) == 1 and (container == "hooks" or len(rows) == 1) and compact(rows[marked[0]]) == compact(registration.entry):
                     raise Invalid from exc
                 raise Edited from exc
             if _occupied(files.read_state(change.record), len(rows)):
@@ -432,9 +382,7 @@ def plan(
     text = bom + text
     codex = container == "hooks" and path.name == "hooks.json"
     if codex and bom:
-        raise Unsafe(
-            "Codex cannot read this byte-order mark. Save as UTF-8 without a BOM."
-        )
+        raise Unsafe("Codex cannot read this byte-order mark. Save as UTF-8 without a BOM.")
     change.disabled = not codex and root.get("disableAllHooks") is True
     desired = registration.entry
     value = compact(desired)
@@ -453,11 +401,7 @@ def plan(
             raise Edited
         if isinstance(stage, str):
             change.planned_stage = PlannedStage(stage, draft=draft)
-            change.removal_applied = (
-                phase == "removing"
-                and not indexes
-                and stage.endswith("." + digest(raw))
-            )
+            change.removal_applied = phase == "removing" and not indexes and stage.endswith("." + digest(raw))
         record["phase"] = "in_place"
         if indexes:
             record.pop("vacant", None)
@@ -487,29 +431,16 @@ def plan(
         change.slot = index
         existing = compact(groups[index])
         proof = digest(existing.encode())
-        if (
-            not remove
-            and value == existing
-            and proof not in (record.get("digest"), record.get("previous"))
-        ):
+        if not remove and value == existing and proof not in (record.get("digest"), record.get("previous")):
             record = {"digest": proof, "depth": 3, "slot": (slot := index)}
             change.receipt = record
-        if (
-            digest(existing.encode())
-            not in (record.get("digest"), record.get("previous"))
-            or type(slot) is not int
-            or slot < 0
-        ):
+        if digest(existing.encode()) not in (record.get("digest"), record.get("previous")) or type(slot) is not int or slot < 0:
             raise Edited
         original = record.get("depth")
         if type(original) is not int or original not in range(4):
             raise ValueError
         entries = _handlers(groups[index], event, container)
-        if (
-            not isinstance(entries, list)
-            or len(entries) != 1
-            or not isinstance(entries[0], dict)
-        ):
+        if not isinstance(entries, list) or len(entries) != 1 or not isinstance(entries[0], dict):
             raise Edited
         change.existing = str(entries[0].get("command") or entries[0]["url"])
         change.status = "current" if value == existing else "outdated"
@@ -583,11 +514,7 @@ def plan(
         change.splice(text, span.start, span.end, value)
         change.refilling = True
         depth = 3
-    elif (
-        codex
-        and not registration.append_only
-        and (at := _place(root.get(container, {}), groups)) < len(groups)
-    ):
+    elif codex and not registration.append_only and (at := _place(root.get(container, {}), groups)) < len(groups):
         slot, depth = at, 3
         start = containers[-1][1][slot].start
         change.splice(text, start, start, value + ",")

@@ -93,14 +93,14 @@ def t3_of(since: str) -> T3:
     functions = ("coalesce", "json_extract", "json_valid", "substr", "sum")
     try:
         with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=functions) as db:
-            rows = db.execute(f"SELECT project_id, title, workspace_root FROM {_PROJECTS}").fetchall()  # fmt: skip
-            threads = db.execute(f"SELECT thread_id, project_id FROM {_THREADS}").fetchall()  # fmt: skip
+            rows = db.execute(f"SELECT project_id, title, workspace_root FROM {_PROJECTS}").fetchall()
+            threads = db.execute(f"SELECT thread_id, project_id FROM {_THREADS}").fetchall()
             used = db.execute(_USED, (since, since)).fetchall()
     except HarnessError as exc:
         if exc.code != "t3_run_source_missing":
             raise
         return T3({}, {}, [])
-    return T3({id_: (title, folder.removesuffix(migration_view.MOVED)) for id_, title, folder in rows}, dict(threads), used)  # fmt: skip
+    return T3({id_: (title, folder.removesuffix(migration_view.MOVED)) for id_, title, folder in rows}, dict(threads), used)
 
 
 class _Answer(NamedTuple):
@@ -115,17 +115,17 @@ def _answers(state: Path, since: float, known: Container[str]) -> list[_Answer]:
     if not (state / "bench" / "bench.sqlite3").is_file():
         return []
     with store.writing(state) as db:
-        rows = db.execute("SELECT id, project, thread, at, kind FROM moments WHERE at >= ? ORDER BY at", (since,)).fetchall()  # fmt: skip
-        worked = {one["id"]: one["steps"] for one in store.moments(db, [row[0] for row in rows if row[2] not in known])}  # fmt: skip
-    folders = {id_: Counter(step[2] for step in steps if step[2]).most_common(1) for id_, steps in worked.items()}  # fmt: skip
-    return [_Answer(name, thread, at, kind, folder[0][0] if (folder := folders.get(id_)) else "") for id_, name, thread, at, kind in rows]  # fmt: skip
+        rows = db.execute("SELECT id, project, thread, at, kind FROM moments WHERE at >= ? ORDER BY at", (since,)).fetchall()
+        worked = {one["id"]: one["steps"] for one in store.moments(db, [row[0] for row in rows if row[2] not in known])}
+    folders = {id_: Counter(step[2] for step in steps if step[2]).most_common(1) for id_, steps in worked.items()}
+    return [_Answer(name, thread, at, kind, folder[0][0] if (folder := folders.get(id_)) else "") for id_, name, thread, at, kind in rows]
 
 
 def _took(state: Path, since: str) -> dict[str, int]:
     if not (state / "bench" / "bench.sqlite3").is_file():
         return {}
     with store.writing(state) as db:
-        return dict(db.execute("SELECT day, tokens FROM costs WHERE day >= ?", (since,)).fetchall())  # fmt: skip
+        return dict(db.execute("SELECT day, tokens FROM costs WHERE day >= ?", (since,)).fetchall())
 
 
 class Whose:
@@ -151,7 +151,7 @@ class Whose:
 
     def by(self, folder: str) -> str | None:
         at = Path(folder)
-        around = [(len(root), id_) for id_, (_, root) in self.projects.items() if at.is_relative_to(root)]  # fmt: skip
+        around = [(len(root), id_) for id_, (_, root) in self.projects.items() if at.is_relative_to(root)]
         if around:
             return max(around)[1]
         if not (here := _safe(folder)):
@@ -209,7 +209,7 @@ class _Night:
         self.state, self.last = state, own(state)
         self.same = self.last.get("rule") == RULE
         self.end = now // DAY_S * DAY_S
-        self.until, self.oldest = day_of(self.end - 1), day_of(self.end - KEPT * DAY_S)  # fmt: skip
+        self.until, self.oldest = day_of(self.end - 1), day_of(self.end - KEPT * DAY_S)
         self.first = self.oldest
         if self.same:
             self.first = max(self.oldest, later(self.last["until"], -AGAIN))
@@ -219,7 +219,7 @@ class _Night:
 
     def kept(self, last: Mapping[str, Any], new: Mapping[str, Any]) -> Row:
         old = {day: row for day, row in last.items() if day < self.first}
-        return {day: row for day, row in sorted({**old, **new}.items()) if day >= self.oldest}  # fmt: skip
+        return {day: row for day, row in sorted({**old, **new}.items()) if day >= self.oldest}
 
     def show(self, whose: str, day: str, rows: Row) -> None:
         if day > later(self.until, -_LATEST):
@@ -237,7 +237,7 @@ class _Night:
                 rows = [*self.shown(whose, day, "tokens"), [thread, ""]]
                 self.show(whose, day, {"tokens": rows[:SHOWN]})
         answers = _answers(self.state, begins(self.oldest), t3.threads)
-        said, outside, lost = defaultdict[str, dict[str, list[int]]](dict), dict[str, tuple[str, str]](), Counter[bool]()  # fmt: skip
+        said, outside, lost = defaultdict[str, dict[str, list[int]]](dict), dict[str, tuple[str, str]](), Counter[bool]()
         whose_is = Whose(t3.projects)
         for one in answers:
             whose, day = t3.threads.get(one.thread) or whose_is.of(one), day_of(one.at)
@@ -251,10 +251,14 @@ class _Night:
                 for n, counts in enumerate((one.kind, one.kind == "A", not one.kind)):
                     row[n] += bool(counts)
                 if one.kind == "A":
-                    rows = [*self.shown(whose, day, "objections"), [one.thread, f"{one.at:.0f}"]]  # fmt: skip
+                    rows = [*self.shown(whose, day, "objections"), [one.thread, f"{one.at:.0f}"]]
                     self.show(whose, day, {"objections": rows[-SHOWN:]})
         for gone, many in sorted(lost.items()):
-            why = "the folder is gone in which the agent worked, and none or several projects have its name" if gone else "the agent worked in a folder that T3 doesn't know, and no repository can be read in it"  # fmt: skip
+            why = (
+                "the folder is gone in which the agent worked, and none or several projects have its name"
+                if gone
+                else "the agent worked in a folder that T3 doesn't know, and no repository can be read in it"
+            )
             self.trouble.append(f"{many} answers count for no project: {why}")
         found, places = dict[str, Row](), dict[str, Path]()
         known = t3.projects | outside
@@ -266,19 +270,19 @@ class _Night:
                 used_ = self.kept(old, tokens[id_])
             else:
                 old = {day: many for day, many in old.items() if day >= self.oldest}
-                used_ = {day: max(old.get(day, 0), tokens[id_][day]) for day in {*old, *tokens[id_]}}  # fmt: skip
+                used_ = {day: max(old.get(day, 0), tokens[id_][day]) for day in {*old, *tokens[id_]}}
             if not (days := sorted({*used_, *said[id_]})):
                 continue
             try:
                 its, broken = _repositories(folder)
             except (HarnessError, OSError) as exc:
                 its, broken = dict[str, Path](), {Path(folder): exc}
-            self.trouble += [f"{title}: {repo.name} can't be read ({_why(why)})" for repo, why in broken.items()]  # fmt: skip
+            self.trouble += [f"{title}: {repo.name} can't be read ({_why(why)})" for repo, why in broken.items()]
             unread = {*before.get("repos", ())} - its.keys() if broken else set[str]()
             self.unread |= unread
             places |= {name: at for name, at in its.items() if name not in places}
-            row = {day: [*said[id_].get(day, (0, 0, 0)), used_.get(day, 0)] for day in days}  # fmt: skip
-            found[id_] = {"name": title, "repos": sorted({*its, *unread}) or before.get("repos", []), "days": row}  # fmt: skip
+            row = {day: [*said[id_].get(day, (0, 0, 0)), used_.get(day, 0)] for day in days}
+            found[id_] = {"name": title, "repos": sorted({*its, *unread}) or before.get("repos", []), "days": row}
         return found, places
 
     def repositories(self, places: Mapping[str, Path]) -> dict[str, Row]:
@@ -290,7 +294,7 @@ class _Night:
         for name, repo in places.items():
             before = part(last, name)
             try:
-                days, examples = _went_out(repo, self.first if before else self.oldest, self.end)  # fmt: skip
+                days, examples = _went_out(repo, self.first if before else self.oldest, self.end)
             except (HarnessError, OSError) as exc:
                 self.trouble.append(f"{repo.name}: {_why(exc)}")
                 days, examples = part(before, "days"), dict[str, Any]()
@@ -307,10 +311,10 @@ def _why(exc: Exception) -> str:
 
 def count(config: paths.HarnessPaths, now: float) -> tuple[Row, list[str]]:
     files.ensure_private_dir(file(config.state).parent, base=config.state)
-    with files.exclusive_lock(file(config.state).with_name("count.lock"), timeout_s=600):  # fmt: skip
+    with files.exclusive_lock(file(config.state).with_name("count.lock"), timeout_s=600):
         night = _Night(config.state, now)
         projects, places = night.projects()
-        costs = Counter({day: one for day, one in part(night.last, "spent").items() if day >= night.oldest})  # fmt: skip
+        costs = Counter({day: one for day, one in part(night.last, "spent").items() if day >= night.oldest})
         costs |= Counter(_took(config.state, night.oldest))
         row: Row = {
             **{"rule": RULE, "until": night.until},

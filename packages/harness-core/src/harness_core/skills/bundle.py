@@ -102,27 +102,16 @@ def recorded(store: Store, revision: str) -> str | None:
     if not installation.REVISION.fullmatch(revision):
         raise HarnessError("skill_bundle_revision")
     try:
-        doc = files.read_state(
-            store.record(revision), default=False, base=store.revisions.parent
-        )
+        doc = files.read_state(store.record(revision), default=False, base=store.revisions.parent)
     except HarnessError as failure:
-        linked = failure.code == "file_unsafe" and failure.detail == {
-            "reason": "symlink"
-        }
-        raise HarnessError(
-            "skill_bundle_record_linked" if linked else "skill_bundle_record_invalid"
-        ) from None
+        linked = failure.code == "file_unsafe" and failure.detail == {"reason": "symlink"}
+        raise HarnessError("skill_bundle_record_linked" if linked else "skill_bundle_record_invalid") from None
     if doc is False:
         return None
     if not isinstance(doc, dict) or set(doc) != {"schema", "revision", "release_id"}:
         raise HarnessError("skill_bundle_record_invalid")
     release_id = doc["release_id"]
-    if (
-        doc["schema"] != SCHEMA
-        or doc["revision"] != revision
-        or not isinstance(release_id, str)
-        or not manifest.DIGEST.fullmatch(release_id)
-    ):
+    if doc["schema"] != SCHEMA or doc["revision"] != revision or not isinstance(release_id, str) or not manifest.DIGEST.fullmatch(release_id):
         raise HarnessError("skill_bundle_record_invalid")
     return release_id
 
@@ -138,9 +127,7 @@ def _record(store: Store, revision: str, release_id: str) -> bool:
     return False
 
 
-def _clear(
-    parent: fs.SafeDir, name: str, expected: os.stat_result | None = None
-) -> None:
+def _clear(parent: fs.SafeDir, name: str, expected: os.stat_result | None = None) -> None:
     if expected is None:
         try:
             expected = os.stat(name, dir_fd=parent.fd, follow_symlinks=False)
@@ -196,9 +183,7 @@ def _existing(final: Path, pin: str) -> Manifest:
     try:
         return verified(final, pin)
     except HarnessError as failure:
-        raise HarnessError(
-            "skill_bundle_damaged", detail={"reason": failure.code}
-        ) from None
+        raise HarnessError("skill_bundle_damaged", detail={"reason": failure.code}) from None
 
 
 def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:

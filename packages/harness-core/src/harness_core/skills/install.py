@@ -51,9 +51,7 @@ def _quarantine(dest: Destination, plan: Pending) -> Path:
     work = _work(dest, plan)
     if not swap.supported(work, "link", None):
         raise HarnessError("skill_quarantine_unsupported")
-    root = files.ensure_private_dir(
-        (work if plan.cross else dest.private) / "quarantine"
-    )
+    root = files.ensure_private_dir((work if plan.cross else dest.private) / "quarantine")
     if root.stat().st_dev != work.stat().st_dev:
         raise HarnessError("skill_stage_unavailable")
     _sync(root.parent)
@@ -63,10 +61,7 @@ def _quarantine(dest: Destination, plan: Pending) -> Path:
 def workspace(dest: Destination, work: Path, discovery: set[Path]) -> Path:
     if work.is_relative_to(dest.private):
         return files.ensure_private_dir(work)
-    if any(
-        work.is_relative_to(folder) or folder.is_relative_to(work)
-        for folder in discovery
-    ):
+    if any(work.is_relative_to(folder) or folder.is_relative_to(work) for folder in discovery):
         raise HarnessError("skill_stage_exposed")
     if work.parent.stat().st_dev != dest.path.parent.stat().st_dev:
         raise HarnessError("skill_stage_unavailable")
@@ -102,9 +97,7 @@ def _prepare(
     stage = work / pending.stage
     if identify(stage) is not None:
         raise HarnessError("skill_stage_occupied")
-    provisional = Identity(
-        "link", os.geteuid(), work.stat().st_dev, 0, str(dest.source), None
-    )
+    provisional = Identity("link", os.geteuid(), work.stat().st_dev, 0, str(dest.source), None)
     dest.save(
         Receipt(
             dest.key,
@@ -136,9 +129,7 @@ def _prepare(
     return record
 
 
-def verify(
-    dest: Destination, path: Path, record: Receipt, manifest: Manifest, visit: Visit
-) -> None:
+def verify(dest: Destination, path: Path, record: Receipt, manifest: Manifest, visit: Visit) -> None:
     if identify(path) != record.identity:
         raise HarnessError("skill_identity_changed")
     if record.identity.mode == "link":
@@ -150,9 +141,7 @@ def verify(
         raise HarnessError(issue)
 
 
-def _discard(
-    dest: Destination, record: Receipt, plan: Pending, expected: Identity
-) -> None:
+def _discard(dest: Destination, record: Receipt, plan: Pending, expected: Identity) -> None:
     work = _work(dest, plan)
     stage = work / plan.stage
     root = _quarantine(dest, plan)
@@ -231,11 +220,7 @@ def prior_receipt(record: Receipt, plan: Pending) -> Receipt | None:
 
 def abort(dest: Destination, record: Receipt) -> Receipt | None:
     plan = record.pending
-    if (
-        plan is None
-        or identify(dest.path) == record.identity
-        or (plan.quarantine is not None and not plan.aborting)
-    ):
+    if plan is None or identify(dest.path) == record.identity or (plan.quarantine is not None and not plan.aborting):
         raise HarnessError("skill_pending_conflict")
     restore = prior_receipt(record, plan)
     _discard(dest, record, replace(plan, aborting=True), record.identity)
@@ -243,9 +228,7 @@ def abort(dest: Destination, record: Receipt) -> Receipt | None:
     return restore
 
 
-def _own_displaced(
-    dest: Destination, record: Receipt, plan: Pending, stage: Path
-) -> None:
+def _own_displaced(dest: Destination, record: Receipt, plan: Pending, stage: Path) -> None:
     held = identify(stage)
     if plan.old is None or plan.quarantine is not None or held in (None, plan.old):
         return
@@ -290,9 +273,7 @@ def _held(dest: Destination, plan: Pending) -> Identity | None:
     return identify(_parked(dest, plan))
 
 
-def settle_link(
-    dest: Destination, record: Receipt, old: Identity | None, *, write: bool
-) -> Receipt | None:
+def settle_link(dest: Destination, record: Receipt, old: Identity | None, *, write: bool) -> Receipt | None:
     plan = record.pending
     if not plan:
         return record
@@ -323,9 +304,7 @@ def settle_link(
         record = replace(record, identity=staged, pending=plan)
         if write:
             dest.save(record)
-    published = (staged is not None and staged == plan.old) or (
-        plan.quarantine is not None and not plan.aborting
-    )
+    published = (staged is not None and staged == plan.old) or (plan.quarantine is not None and not plan.aborting)
     if old == record.identity or published:
         if plan.aborting:
             raise HarnessError("skill_pending_conflict")
@@ -349,15 +328,11 @@ def settle_link(
     return abort(dest, record) if write else prior_receipt(record, plan)
 
 
-def retire(
-    dest: Destination, record: Receipt, old: Identity | None, discovery: set[Path]
-) -> None:
+def retire(dest: Destination, record: Receipt, old: Identity | None, discovery: set[Path]) -> None:
     if old is not None:
         if old != record.identity or old.mode != "link":
             raise HarnessError("skill_path_occupied")
-        plan = Pending(
-            old, secrets.token_hex(16), cross_volume(dest), None, phase="retiring"
-        )
+        plan = Pending(old, secrets.token_hex(16), cross_volume(dest), None, phase="retiring")
         work = workspace(dest, _work(dest, plan), discovery)
         _quarantine(dest, plan)
         pending = replace(record, checkout=True, pending=plan)

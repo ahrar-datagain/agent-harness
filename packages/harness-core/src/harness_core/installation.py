@@ -67,9 +67,7 @@ def launcher_prefix(
                 found = os.stat(launcher.name, dir_fd=folder, follow_symlinks=False)
                 if found.st_uid != os.geteuid():
                     return None, None, "runtime_unreadable"
-                runs = stat.S_ISREG(found.st_mode) and os.access(
-                    launcher.name, os.X_OK, dir_fd=folder
-                )
+                runs = stat.S_ISREG(found.st_mode) and os.access(launcher.name, os.X_OK, dir_fd=folder)
             if not runs:
                 return None, None, "launcher_not_executable"
             return prefix, data, None
@@ -117,9 +115,7 @@ def managed(config: paths.HarnessPaths, found: Installation) -> bool:
         try:
             os.stat(link)
         except FileNotFoundError:
-            return Path(os.path.realpath(link)).is_relative_to(
-                data / "runtime"
-            ) or _names_runtime(link, (data, config.data.absolute()))
+            return Path(os.path.realpath(link)).is_relative_to(data / "runtime") or _names_runtime(link, (data, config.data.absolute()))
     except OSError, RuntimeError:
         pass
     return True
@@ -178,4 +174,4 @@ def finish(config: paths.HarnessPaths) -> None:
             return
     config.ensure_state_dir(tried.parent)
     files.atomic_write(tried, b"")
-    processes.apart([str(prefix / "bin/python"), "-I", "-B", "-c", "from harness_cli.always import alone; alone()"])  # fmt: skip
+    processes.apart([str(prefix / "bin/python"), "-I", "-B", "-c", "from harness_cli.always import alone; alone()"])

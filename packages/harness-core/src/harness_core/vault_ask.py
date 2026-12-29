@@ -52,7 +52,7 @@ class Held(NamedTuple):
 
     @property
     def broken(self) -> bool:
-        return bool(self.about) and (self.about["refused"] or f"{BROKEN}{self.about['id']}" in self.notes)  # fmt: skip
+        return bool(self.about) and (self.about["refused"] or f"{BROKEN}{self.about['id']}" in self.notes)
 
     @property
     def worked_at(self) -> int:
@@ -99,7 +99,7 @@ class Server:
         host, port = at.hostname or "", at.port or 8200
         if at.scheme == "https":
             own = ssl.create_default_context(cadata=self._to.get("ca") or None)
-            line: HTTPConnection = HTTPSConnection(host, port, timeout=ANSWER_S, context=own)  # fmt: skip
+            line: HTTPConnection = HTTPSConnection(host, port, timeout=ANSWER_S, context=own)
             line.connect()
         elif at.scheme == "http":
             line = HTTPConnection(host, port, timeout=ANSWER_S)
@@ -113,8 +113,8 @@ class Server:
             raise no("sign_in_file")
         return line
 
-    def _send(self, method: str, path: str, body: Row | None, why: str) -> tuple[int, Row]:  # fmt: skip
-        who = {"agent": self._me.agent, "thread": self._me.thread, "project": self._me.project.partition("#")[0], "for": why}  # fmt: skip
+    def _send(self, method: str, path: str, body: Row | None, why: str) -> tuple[int, Row]:
+        who = {"agent": self._me.agent, "thread": self._me.thread, "project": self._me.project.partition("#")[0], "for": why}
         head = {"X-Harness-Who": urlencode(who)}
         if self._token:
             head["X-Vault-Token"] = self._token
@@ -150,7 +150,7 @@ class Server:
             raise no("silent")
         self._token = str(said["auth"]["client_token"])
 
-    def _ask(self, method: str, path: str, body: Row | None = None, *, why: str) -> Row | None:  # fmt: skip
+    def _ask(self, method: str, path: str, body: Row | None = None, *, why: str) -> Row | None:
         if not self._token:
             self._sign_in()
         status, said = self._send(method, path, body, why)
@@ -175,10 +175,10 @@ class Server:
             return Held(name, 0, {}, {}, {})
         data, more = cast(Row, said["data"]), cast(Row, said["data"]["metadata"])
         values = dict(cast(Row, data.get("data") or {}))
-        about, notes = _sound(values.pop(ABOUT, None)), cast(Row, more.get("custom_metadata") or {})  # fmt: skip
+        about, notes = _sound(values.pop(ABOUT, None)), cast(Row, more.get("custom_metadata") or {})
         if about:
-            values = {one: it if isinstance(it, str) else json.dumps(it) for one, it in values.items()}  # fmt: skip
-            about = about | {"fields": {one: about["fields"].get(one, True) for one in values}}  # fmt: skip
+            values = {one: it if isinstance(it, str) else json.dumps(it) for one, it in values.items()}
+            about = about | {"fields": {one: about["fields"].get(one, True) for one in values}}
         return Held(name, int(more["version"]), about, values, notes)
 
     def look(self, name: str) -> Held:
@@ -211,7 +211,7 @@ class Server:
         if held.about:
             shown = [one for one, hidden in held.about["fields"].items() if not hidden]
             if (mark := self.mark(held.values, shown)) != held.about["mark"]:
-                held = held._replace(about=held.about | {"id": secrets.token_hex(12), "mark": mark, "refused": False})  # fmt: skip
+                held = held._replace(about=held.about | {"id": secrets.token_hex(12), "mark": mark, "refused": False})
                 self.put(held)
                 return held._replace(version=version + 1, values={})
             self._note(held)
@@ -225,7 +225,7 @@ class Server:
         return hmac.new(bytes.fromhex(str(key)), said.encode(), "sha256").hexdigest()
 
     def put(self, held: Held) -> None:
-        body = {"options": {"cas": held.version}, "data": {**held.values, ABOUT: held.about}}  # fmt: skip
+        body = {"options": {"cas": held.version}, "data": {**held.values, ABOUT: held.about}}
         path = f"vault/data/open/{quote(held.name)}"
         try:
             said = self._ask("POST", path, body, why=f"{SAID}write")
@@ -254,11 +254,11 @@ class Server:
         return self._ask("PATCH", path, body, why=f"{SAID}note") is not None
 
     def gone(self, name: str) -> None:
-        self._ask("DELETE", f"vault/metadata/open/{quote(name)}", why=f"{SAID}taken out")  # fmt: skip
+        self._ask("DELETE", f"vault/metadata/open/{quote(name)}", why=f"{SAID}taken out")
 
     def note_out(self, names: list[str], ids: list[str]) -> None:
         now = self.get(OUT, why=f"{SAID}look")
-        rows = [{"names": names, "ids": ids, "at": int(time.time()), "by": [*self._me[:3]]}, *self._outs(now)]  # fmt: skip
+        rows = [{"names": names, "ids": ids, "at": int(time.time()), "by": [*self._me[:3]]}, *self._outs(now)]
         body = {"options": {"cas": now.version}, "data": {"out": rows[:_OUT_MOST]}}
         self._ask("POST", f"vault/data/open/{OUT}", body, why=f"{SAID}taken out")
 
@@ -292,7 +292,7 @@ def _about(notes: Mapping[str, str]) -> Row:
     for key in _SHAPES:
         text = line = notes.get(key, "")
         n = 1
-        while (more := notes.get(f"{key}.{n}")) and len((line + more[0]).encode()) > _NOTE:  # fmt: skip
+        while (more := notes.get(f"{key}.{n}")) and len((line + more[0]).encode()) > _NOTE:
             text, line, n = text + more, more, n + 1
         with suppress(ValueError):
             about[key] = text if key in _TEXTS else json.loads(text)

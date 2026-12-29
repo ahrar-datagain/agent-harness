@@ -77,14 +77,16 @@ def _hooks(config: paths.HarnessPaths) -> Iterator[str]:
         if review_hooks.shut_off(home.path):
             continue
         try:
-            good, why = _quiet(partial(review_hooks.for_home, "waiting", build, config, home.path, "add", False, acp=home.provider == "antigravity", approved_stay=True))  # fmt: skip
+            good, why = _quiet(
+                partial(review_hooks.for_home, "waiting", build, config, home.path, "add", False, acp=home.provider == "antigravity", approved_stay=True)
+            )
         except PROBLEMS as exc:
             good, why = False, review_hooks.why(exc)
         if not good:
             yield f"hooks of {home.name}, waiting: {why}"
         if home.provider == "claude":
             try:
-                settings.fill_in(home.path, config.ensure_state_dir(config.state / "always"), "autoCompactWindow", compact.WINDOW)  # fmt: skip
+                settings.fill_in(home.path, config.ensure_state_dir(config.state / "always"), "autoCompactWindow", compact.WINDOW)
             except PROBLEMS as exc:
                 yield f"when {home.name} sums up: {review_hooks.why(exc)}"
 
@@ -114,9 +116,7 @@ def _loss(config: paths.HarnessPaths) -> Iterator[str]:
             yield f"hooks of {home.name}, uncommitted work: {why}"
 
 
-def _listener(
-    config: paths.HarnessPaths, pending: list[hooks.Destination]
-) -> Iterator[str]:
+def _listener(config: paths.HarnessPaths, pending: list[hooks.Destination]) -> Iterator[str]:
     try:
         yield from listener.put(config, pending)
     except Exception as exc:
@@ -141,7 +141,7 @@ def _text() -> None:
     file = config.history_toml
     if not os.path.lexists(file):
         config.ensure_config_dir(file.parent)
-        files.atomic_write(file, f'time_zone = "{_zone()}"\nreaders = ["any"]\n'.encode())  # fmt: skip
+        files.atomic_write(file, f'time_zone = "{_zone()}"\nreaders = ["any"]\n'.encode())
     history_state.settings()
     history_night.apply()
 
@@ -225,9 +225,7 @@ def _tell(config: paths.HarnessPaths, missing: list[str], unknown: list[str]) ->
     who_hears.matter(config.state, "harness-installation", "THE INSTALLATION", why)
 
 
-def _one_at_a_time(
-    config: paths.HarnessPaths, wait_s: float
-) -> AbstractContextManager[None]:
+def _one_at_a_time(config: paths.HarnessPaths, wait_s: float) -> AbstractContextManager[None]:
     mark = installation.finished(config)
     config.ensure_state_dir(mark.parent)
     return files.exclusive_lock(mark.with_name("lock"), timeout_s=wait_s)
@@ -251,9 +249,7 @@ def _put(config: paths.HarnessPaths) -> Ended:
         "Git keeps what is fetched": git_packs.keep,
         "what was given before there was one vault": partial(_given, config),
         "who uses what was changed in the screens": partial(typescript.fetch, config),
-        "its version, for the other accounts of this machine": partial(
-            versions.leave_note, config
-        ),  # fmt: skip
+        "its version, for the other accounts of this machine": partial(versions.leave_note, config),
     }
     hooks_ = [*_hooks(config)] and [*_hooks(config)]
     pending: list[hooks.Destination] = []
@@ -266,22 +262,15 @@ def _put(config: paths.HarnessPaths) -> Ended:
         for home in pending:
             why = listener.register(config, home, partial(probe, home.path.parent))
             if why is None:
-                unknown.append(
-                    f"{home.name} did not report listener hook approvals on either attempt"
-                )
+                unknown.append(f"{home.name} did not report listener hook approvals on either attempt")
             elif why:
                 asks.append(why)
     checks, _ = review_hooks.inspect_runtime_hooks(config, probe=probe)
-    rows = [
-        one
-        for one in checks
-        if one.state == "you"
-        and any(f".{who}." in one.code for who in review_hooks.ASKS_A_PERSON)
-    ]
+    rows = [one for one in checks if one.state == "you" and any(f".{who}." in one.code for who in review_hooks.ASKS_A_PERSON)]
     for check in checks:
         if check.code.startswith("hooks.loss.") and check.state == "unknown":
             unknown.append(f"{check.message} {check.next}")
-    said = {one.note: [f"{row.message} {row.next}" for row in rows if row.note == one.note] for one in rows}  # fmt: skip
+    said = {one.note: [f"{row.message} {row.next}" for row in rows if row.note == one.note] for one in rows}
     person = said.get(False, [])
     missing = [
         *hooks_,
@@ -302,12 +291,12 @@ def show(config: paths.HarnessPaths) -> bool:
     try:
         ended = put(config)
     except HarnessError as exc:
-        ended = Ended([f"another installation is at work here, or something is wrong: {render(exc)}"], [], [])  # fmt: skip
+        ended = Ended([f"another installation is at work here, or something is wrong: {render(exc)}"], [], [])
     if ended is None:
         return False
     for home in review_hooks.active_homes(config):
         if review_hooks.shut_off(home.path):
-            print(f"Left off: the hooks of {home.name}, because a person has switched off all of them.")  # fmt: skip
+            print(f"Left off: the hooks of {home.name}, because a person has switched off all of them.")
     for one in ended.waits:
         print(f"Waits for a person: {one}")
     for one in ended.unknown:

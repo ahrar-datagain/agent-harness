@@ -42,7 +42,7 @@ def disks(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
         kept = {"which": which, "text": text}
     _keep(config, "disk_said.json", kept)
     if kept:
-        yield Late("late.disk", str(kept["text"]), "Make room, or send new work elsewhere.")  # fmt: skip
+        yield Late("late.disk", str(kept["text"]), "Make room, or send new work elsewhere.")
 
 
 def watchers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
@@ -53,9 +53,13 @@ def watchers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
         with suppress(OSError):
             taken += os.readlink(link) == "anon_inode:inotify"
     much = taken * 100 >= most * (60 if kept else _MUCH)
-    _keep(config, "watchers.json", kept := {"since": kept.get("since", now)} if much else {})  # fmt: skip
+    _keep(config, "watchers.json", kept := {"since": kept.get("since", now)} if much else {})
     if kept:
-        yield Late("late.watchers", f"Since {day(kept['since'])} most of the {most:,} file watchers are taken that Linux gives one user here (fs.inotify.max_user_instances).", "End what nobody uses, or send new work elsewhere.")  # fmt: skip
+        yield Late(
+            "late.watchers",
+            f"Since {day(kept['since'])} most of the {most:,} file watchers are taken that Linux gives one user here (fs.inotify.max_user_instances).",
+            "End what nobody uses, or send new work elsewhere.",
+        )
 
 
 def _codex_bytes(home: Path) -> int:
@@ -74,15 +78,17 @@ def instructions(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
         "Gemini": rules_source.ANTIGRAVITY_READS,
     }
     with neighbours.opened(config.state) as db:
-        names = dict[str, str](db.execute("SELECT id, name FROM machines").fetchall() if db else ())  # fmt: skip
+        names = dict[str, str](db.execute("SELECT id, name FROM machines").fetchall() if db else ())
     for main in shared.repositories(config).values():
         file = main / "AGENTS.md"
         size = file.stat().st_size if file.is_file() else 0
         goes_on = (main / rules_source.CONTINUATION).is_file()
-        lack = [f"{name} reads only its first {most:,} bytes" for name, most in reads.items() if size > most and not (goes_on and name == "Gemini")]  # fmt: skip
+        lack = [f"{name} reads only its first {most:,} bytes" for name, most in reads.items() if size > most and not (goes_on and name == "Gemini")]
         if not lack:
             continue
         id_ = own_changes.identity(main)
-        lately = [machine for machine, row in all_.items() if any(id_ in one["repos"] and now - one["last"] < WEEK_S for one in row.get("threads", {}).values())]  # fmt: skip
+        lately = [
+            machine for machine, row in all_.items() if any(id_ in one["repos"] and now - one["last"] < WEEK_S for one in row.get("threads", {}).values())
+        ]
         if min(lately, key=lambda one: names.get(one, one), default="") == here:
-            yield Late(f"late.instructions.{id_}", f"The AGENTS.md of {main.name} is too long: {', '.join(lack)}.", "Shorten it to the rules that hold now.")  # fmt: skip
+            yield Late(f"late.instructions.{id_}", f"The AGENTS.md of {main.name} is too long: {', '.join(lack)}.", "Shorten it to the rules that hold now.")

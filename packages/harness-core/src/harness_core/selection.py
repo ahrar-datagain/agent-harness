@@ -85,12 +85,7 @@ def db_path() -> Path:
 
 def _safe(path: Path) -> os.stat_result:
     info = path.lstat()
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid != os.geteuid()
-        or info.st_nlink != 1
-        or stat.S_IMODE(info.st_mode) & ~0o600
-    ):
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) & ~0o600:
         raise HarnessError("selection_unsafe")
     return info
 
@@ -101,9 +96,7 @@ def require_writable() -> None:
 
 
 @contextmanager
-def store(
-    *, write: bool = False, create: bool = False, wait: float = 2, binding: bool = False
-) -> Generator[sqlite3.Connection]:
+def store(*, write: bool = False, create: bool = False, wait: float = 2, binding: bool = False) -> Generator[sqlite3.Connection]:
     path = db_path()
     if write:
         require_writable()
@@ -128,10 +121,7 @@ def store(
                 files.share_sqlite(db)
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if (
-                version == 0
-                and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
-            ):
+            if version == 0 and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
                 if not create:
                     raise HarnessError("selection_missing")
                 # `executescript` would commit first and lose the lock: https://docs.python.org/3/library/sqlite3.html#sqlite3.Cursor.executescript
@@ -143,19 +133,12 @@ def store(
                 _add_columns(db)
             if binding and not os.path.samestat(info, _safe(path)):
                 raise HarnessError("selection_changed")
-            stamp = (
-                db.execute("PRAGMA data_version").fetchone()[0]
-                if binding and not write
-                else None
-            )
+            stamp = db.execute("PRAGMA data_version").fetchone()[0] if binding and not write else None
             yield db
             if binding and not os.path.samestat(info, _safe(path)):
                 raise HarnessError("selection_changed")
             db.execute("COMMIT")
-            if (
-                stamp is not None
-                and db.execute("PRAGMA data_version").fetchone()[0] != stamp
-            ):
+            if stamp is not None and db.execute("PRAGMA data_version").fetchone()[0] != stamp:
                 raise HarnessError("selection_changed")
     except FileNotFoundError:
         raise HarnessError("selection_missing") from None
@@ -164,9 +147,7 @@ def store(
             sqlite3.SQLITE_BUSY,
             sqlite3.SQLITE_LOCKED,
         )
-        raise HarnessError(
-            "selection_locked" if locked else "selection_unreadable"
-        ) from None
+        raise HarnessError("selection_locked" if locked else "selection_unreadable") from None
 
 
 def _add_columns(db: sqlite3.Connection) -> None:
@@ -254,12 +235,8 @@ def _merge(
     )
     swapped = db.execute("SELECT 1 FROM moved WHERE swapped LIMIT 1").fetchone()
     if swapped:
-        db.execute(
-            "DELETE FROM incoming WHERE rowid IN (SELECT came FROM moved WHERE swapped)"
-        )
-    db.execute(
-        "DELETE FROM incoming WHERE rowid NOT IN (SELECT min(rowid) FROM incoming GROUP BY run_id)"
-    )
+        db.execute("DELETE FROM incoming WHERE rowid IN (SELECT came FROM moved WHERE swapped)")
+    db.execute("DELETE FROM incoming WHERE rowid NOT IN (SELECT min(rowid) FROM incoming GROUP BY run_id)")
     db.execute(
         """UPDATE incoming SET (executed_model,line,answered)=(
           SELECT executed_model,line,answered FROM runs r
@@ -318,9 +295,7 @@ def _record_refused(db: sqlite3.Connection, now: float) -> None:
 
 
 def _has(db: sqlite3.Connection, table: str) -> bool:
-    return bool(
-        db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (table,)).fetchone()
-    )
+    return bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (table,)).fetchone())
 
 
 def _refused(db: sqlite3.Connection) -> dict[str, Any]:
@@ -351,9 +326,7 @@ def _mark(rules: str, synced: float | None, *, pending: bool = False) -> str:
 
 
 def _follows_rules(state: sqlite3.Row) -> bool:
-    return dict(state).get("stop_rules") == _mark(
-        t3_runs.run_rules_version(), state["synced"]
-    )
+    return dict(state).get("stop_rules") == _mark(t3_runs.run_rules_version(), state["synced"])
 
 
 _RECORDED = """SELECT run_id,thread_id,ordinal,parent_thread_id,workspace_hash,instance,
@@ -363,20 +336,14 @@ _RECORDED = """SELECT run_id,thread_id,ordinal,parent_thread_id,workspace_hash,i
 
 def _stored(db: sqlite3.Connection, runs: list[str]) -> list[tuple[Any, ...]]:
     rows = db.execute(
-        _RECORDED
-        + " WHERE run_id IN (SELECT value FROM json_each(?)) AND line IS NOT NULL",
+        _RECORDED + " WHERE run_id IN (SELECT value FROM json_each(?)) AND line IS NOT NULL",
         (json.dumps(runs),),
     )
-    return [
-        (*row[:7], *catalog.credited(row[6], row[7]), *row[9:])
-        for row in map(tuple, rows)
-    ]
+    return [(*row[:7], *catalog.credited(row[6], row[7]), *row[9:]) for row in map(tuple, rows)]
 
 
 def _whole(db: sqlite3.Connection, now: float) -> sqlite3.Row:
-    if db.execute(
-        "SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view')"
-    ).fetchone():
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view')").fetchone():
         raise HarnessError("selection_schema")
     state = _ready(db)
     if (
@@ -388,11 +355,7 @@ def _whole(db: sqlite3.Connection, now: float) -> sqlite3.Row:
         raise HarnessError("selection_schema")
     if not _follows_rules(state):
         raise HarnessError("selection_rules_changed")
-    if (
-        not state["synced"]
-        or not 0 < state["floor"] <= state["synced"] <= now
-        or state["complete"] != state["synced"]
-    ):
+    if not state["synced"] or not 0 < state["floor"] <= state["synced"] <= now or state["complete"] != state["synced"]:
         raise HarnessError("selection_invalid_sync_time")
     if (
         state["id"] != 1
@@ -414,9 +377,7 @@ def _whole(db: sqlite3.Connection, now: float) -> sqlite3.Row:
         raise HarnessError("selection_retired")
     if db.execute("SELECT 1 FROM refused LIMIT 1").fetchone():
         raise HarnessError("selection_refused")
-    if db.execute(
-        "SELECT 1 FROM ended WHERE run_id NOT IN (SELECT run_id FROM runs) LIMIT 1"
-    ).fetchone():
+    if db.execute("SELECT 1 FROM ended WHERE run_id NOT IN (SELECT run_id FROM runs) LIMIT 1").fetchone():
         raise HarnessError("selection_incomplete")
     if db.execute("""SELECT 1 FROM runs GROUP BY thread_id,ordinal HAVING count(*)>1
           UNION ALL SELECT 1 FROM runs GROUP BY attempt HAVING count(*)>1
@@ -453,11 +414,7 @@ def reconcile(*, apply: bool = False) -> dict[str, Any]:
                     until=until,
                 ) as (host, pages):
                     for rows, recorded in zip_longest(pages, batched(saved, PAGE_SIZE)):
-                        if (
-                            not rows
-                            or not recorded
-                            or rows != [tuple(row) for row in recorded]
-                        ):
+                        if not rows or not recorded or rows != [tuple(row) for row in recorded]:
                             raise HarnessError("selection_history_differs")
                         count += len(rows)
                     if not count:
@@ -474,9 +431,7 @@ def reconcile(*, apply: bool = False) -> dict[str, Any]:
             raise HarnessError("selection_timeout") from None
         except IndexError, TypeError, ValueError:
             raise HarnessError("selection_schema") from None
-    return dict(
-        runs=count, matched=True, already_bound=not changed, applied=apply and changed
-    )
+    return dict(runs=count, matched=True, already_bound=not changed, applied=apply and changed)
 
 
 def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
@@ -525,13 +480,7 @@ def _last_sync(db: sqlite3.Connection, end: float) -> dict[str, Any] | None:
     since = state["synced"]
     if state["pending"] and "complete" in state.keys():
         since = state["complete"] or since
-    failure = (
-        db.execute(
-            "SELECT code FROM sync_failure WHERE at>=?", (state["synced"],)
-        ).fetchone()
-        if _has(db, "sync_failure")
-        else None
-    )
+    failure = db.execute("SELECT code FROM sync_failure WHERE at>=?", (state["synced"],)).fetchone() if _has(db, "sync_failure") else None
     return {
         "age_seconds": max(0, int(end - since)),
         "error": failure[0] if failure else None,
@@ -574,20 +523,12 @@ def _sync(size: int, now: float) -> dict[str, Any]:
             last = t3_runs.run_at_cursor(state["high"])
             rebind = """UPDATE state SET host=? WHERE id=1 AND EXISTS
                 (SELECT 1 FROM runs WHERE run_id=? AND thread_id=?)"""
-            if (
-                not last
-                or t3_runs.source_id(salt) != host
-                or not db.execute(rebind, (host, *last)).rowcount
-            ):
+            if not last or t3_runs.source_id(salt) != host or not db.execute(rebind, (host, *last)).rowcount:
                 raise HarnessError("t3_run_source_changed")
         if "rows_not_accepted" not in state.keys():
-            db.execute(
-                "ALTER TABLE state ADD COLUMN rows_not_accepted INTEGER NOT NULL DEFAULT 0"
-            )
+            db.execute("ALTER TABLE state ADD COLUMN rows_not_accepted INTEGER NOT NULL DEFAULT 0")
         if "stop_rules" not in state.keys():
-            db.execute(
-                "ALTER TABLE state ADD COLUMN stop_rules TEXT NOT NULL DEFAULT ''"
-            )
+            db.execute("ALTER TABLE state ADD COLUMN stop_rules TEXT NOT NULL DEFAULT ''")
         if "complete" not in state.keys():
             db.execute("ALTER TABLE state ADD COLUMN complete REAL")
         db.execute("""CREATE TABLE IF NOT EXISTS refused(
@@ -596,9 +537,7 @@ def _sync(size: int, now: float) -> dict[str, Any]:
         mark = state["stop_rules"] if "stop_rules" in state.keys() else ""
         if _has(db, "sync_failure"):
             db.execute("DELETE FROM sync_failure")
-        db.execute(
-            "CREATE INDEX IF NOT EXISTS lines ON runs(instance,line,completed_at)"
-        )
+        db.execute("CREATE INDEX IF NOT EXISTS lines ON runs(instance,line,completed_at)")
         recheck = mark != _mark(rules, state["synced"])
         resumed = mark == _mark(rules, state["synced"], pending=True)
         after = state["refresh"] if resumed or not recheck else 0
@@ -691,9 +630,7 @@ def stops() -> dict[tuple[str, str], dict[str, int]] | None:
                   AND line IS NOT NULL AND stop_class IS NOT NULL GROUP BY instance,line""",
                 (end - STOP_DAYS * DAY, end),
             )
-            return {
-                (row[0], row[1]): dict(zip(row.keys()[2:], row[2:])) for row in rows
-            }
+            return {(row[0], row[1]): dict(zip(row.keys()[2:], row[2:])) for row in rows}
     except HarnessError as exc:
         if exc.code == "selection_missing":
             return None
@@ -722,9 +659,6 @@ def unread_names(names: catalog.Catalog) -> dict[str, Any]:
             key = (instance, line, catalog.model_line(configured))
             lost[key] = lost.get(key, 0) + runs
     return {
-        "lines": [
-            dict(instance=i, line=line, asked=a, runs=n)
-            for (i, line, a), n in sorted(lost.items())
-        ],
+        "lines": [dict(instance=i, line=line, asked=a, runs=n) for (i, line, a), n in sorted(lost.items())],
         "unchecked": unchecked,
     }

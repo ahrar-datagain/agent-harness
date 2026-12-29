@@ -126,9 +126,7 @@ def cut(
     return whole
 
 
-def _even(
-    names: Sequence[str], count: int, cost: Mapping[str, float]
-) -> list[list[str]]:
+def _even(names: Sequence[str], count: int, cost: Mapping[str, float]) -> list[list[str]]:
     share = sum(cost[name] for name in names) / count
     files: dict[str, list[str]] = {}
     for name in names:
@@ -390,9 +388,7 @@ class Gathered:
         failed = {*seen["not_passed"]}
         told = ("outcome", "exit_code", "reason", "waited_s", "ran_s", *USAGE)
 
-        good = {
-            name for what, name in self.rows if what in ("passed", "skipped")
-        } - failed
+        good = {name for what, name in self.rows if what in ("passed", "skipped")} - failed
 
         def again(number: int, end: Outcome) -> dict[str, list[str]]:
             given = self.parts[number - 1]
@@ -429,7 +425,7 @@ class Queue:
     @property
     def others(self) -> set[str]:
         first = self.shown.parts
-        return {name for name, plan in self.plans.items() if first and plan.parts != first}  # fmt: skip
+        return {name for name, plan in self.plans.items() if first and plan.parts != first}
 
     @property
     def missed(self) -> set[str]:

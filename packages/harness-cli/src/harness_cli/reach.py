@@ -71,15 +71,11 @@ def _text(found: reach.Reach, top: int | None, loose: int, ways: Sequence[str]) 
         first += f" in {_many(files, 'file')}, compared with {others} in {_many(found.files, 'file')}"
     said = [first + "."]
     if loose:
-        said.append(
-            f"{_many(loose, 'open file')} with changes that are in no commit yet. They don't count here."
-        )
+        said.append(f"{_many(loose, 'open file')} with changes that are in no commit yet. They don't count here.")
     if ways:
         said.append("They lie on " + "\nand on ".join(ways))
     if found.new:
-        new = ", ".join(
-            f"{screen.name(name)} ({n})" for name, n in found.new[: reach.ASKED]
-        )
+        new = ", ".join(f"{screen.name(name)} ({n})" for name, n in found.new[: reach.ASKED])
         said.append(f"Newly called in several of them, perhaps your rule: {new}")
     if not found.changed:
         said.append(f"No place in {_READ} was changed, and only those are read here.")
@@ -100,9 +96,7 @@ def _text(found: reach.Reach, top: int | None, loose: int, ways: Sequence[str]) 
         )
         said += [_line(n, one) for n, one in enumerate(shown, 1)]
         if more := len(found.found) - len(shown):
-            said.append(
-                f"\n{_many(more, 'more place')} with something rare in common. --top N shows more."
-            )
+            said.append(f"\n{_many(more, 'more place')} with something rare in common. --top N shows more.")
     said.append(
         "\nThis is a search for likeness and proves nothing. In more than half of the measured pieces it had none of the places "
         "that were forgotten. It doesn't see:"
@@ -111,7 +105,7 @@ def _text(found: reach.Reach, top: int | None, loose: int, ways: Sequence[str]) 
     return "\n".join(said)
 
 
-def beside(state: Path, mine: object, unit: str, line: Mapping[str, str], now: float) -> tuple[dict[str, Any], list[str]]:  # fmt: skip
+def beside(state: Path, mine: object, unit: str, line: Mapping[str, str], now: float) -> tuple[dict[str, Any], list[str]]:
     if not line["tip"]:
         return {}, []
     try:
@@ -120,12 +114,15 @@ def beside(state: Path, mine: object, unit: str, line: Mapping[str, str], now: f
         found = reach.look(repo, begin.commit, line["tip"]) if begin else None
     except (HarnessError, OSError, ValueError) as exc:
         code = getattr(exc, "code", type(exc).__name__)
-        why = [] if code == "reach_nothing_above" else [f"Whether a place was forgotten can't be said here ({code})."]  # fmt: skip
+        why = [] if code == "reach_nothing_above" else [f"Whether a place was forgotten can't be said here ({code})."]
         return {"reach": {"why": code}}, why
     if not found or not found.found or len(found.changed) > reach.MANY:
         return {}, []
     first = [_line(n, one) for n, one in enumerate(found.found[:3], 1)]
-    return {"reach": {"places": first}}, ["These places are most like what you have changed. If your rule has to hold there too, repair them and say \"ready\" once more:", *first]  # fmt: skip
+    return {"reach": {"places": first}}, [
+        'These places are most like what you have changed. If your rule has to hold there too, repair them and say "ready" once more:',
+        *first,
+    ]
 
 
 def _exact(text: str) -> str:
@@ -177,19 +174,21 @@ def _part(one: users.Part, top: int, unsure: int) -> list[str]:
     sure = [some for some in one.users if some.sure]
     others = one.users[len(sure) :]
     if sure:
-        does = ("still names" if gone else "uses") if len(sure) == 1 else ("still name" if gone else "use")  # fmt: skip
+        does = ("still names" if gone else "uses") if len(sure) == 1 else ("still name" if gone else "use")
         said.append(f"  {_many(len(sure), 'place')} {does} it:")
         said += map(_user, sure[:top])
         if len(sure) > top:
             said.append(f"    and {len(sure) - top:,} more. --top N shows more.")
     if others:
         stand = "place has" if len(others) == 1 else "places have"
-        said.append(f"  Not certain, {len(others):,} {stand} the name behind something of which nobody knows what it is:")  # fmt: skip
+        said.append(f"  Not certain, {len(others):,} {stand} the name behind something of which nobody knows what it is:")
         said += map(_user, others[:unsure])
         if len(others) > unsure:
             said.append(f"    and {len(others) - unsure:,} more. --top N shows more.")
     if one.unasked:
-        said.append(f"  The name stands at {one.unasked:,} other places behind a dot. That is too many to ask what it means there, so one of them can be a use.")  # fmt: skip
+        said.append(
+            f"  The name stands at {one.unasked:,} other places behind a dot. That is too many to ask what it means there, so one of them can be a use."
+        )
     return said
 
 
@@ -200,37 +199,43 @@ def _grep(found: users.Users) -> str:
 
 def _users_text(found: users.Users, top: int | None, loose: int) -> str:
     files = len({one.path for one in found.parts})
-    said = [f"{_many(found.commits, 'commit')} since {found.base[:10]}: {_many(len(found.parts), 'thing')} changed in {_many(files, 'file')}. Looked for in {_many(found.files, 'file')}."]  # fmt: skip
+    said = [
+        f"{_many(found.commits, 'commit')} since {found.base[:10]}: {_many(len(found.parts), 'thing')} changed in {_many(files, 'file')}. Looked for in {_many(found.files, 'file')}."
+    ]
     if loose:
-        said.append(f"{_many(loose, 'open file')} with changes that are in no commit yet. They don't count here.")  # fmt: skip
+        said.append(f"{_many(loose, 'open file')} with changes that are in no commit yet. They don't count here.")
     if not found.parts:
-        return "\n".join([*said, f"Nothing in {_READ} was changed, and only those are read here."])  # fmt: skip
+        return "\n".join([*said, f"Nothing in {_READ} was changed, and only those are read here."])
     if found.not_looked:
         said.append(found.not_looked)
     if len(found.parts) > reach.MANY and top is None:
-        said.append(f"\nMore than {reach.MANY} are hardly one repair. Name its commits: harness reach --users BASE..TIP. --top {users.SHOWN} shows it all the same.")  # fmt: skip
+        said.append(
+            f"\nMore than {reach.MANY} are hardly one repair. Name its commits: harness reach --users BASE..TIP. --top {users.SHOWN} shows it all the same."
+        )
         return "\n".join(said)
     for one in found.parts:
         if one.users or one.addresses or one.unasked:
             said += _part(one, top or users.SHOWN, top or users.UNSURE)
-    rest = [one for one in found.parts if not one.users and not one.addresses and not one.unasked]  # fmt: skip
+    rest = [one for one in found.parts if not one.users and not one.addresses and not one.unasked]
     if unseen := [one for one in rest if not one.looked]:
-        names = ", ".join(f"{screen.name(one.name)} ({screen.name(one.path)})" for one in unseen)  # fmt: skip
+        names = ", ".join(f"{screen.name(one.name)} ({screen.name(one.path)})" for one in unseen)
         said.append(f"\nNobody looked for the users of these: {names}.")
     if alone := [one for one in rest if one.looked]:
-        names = [f"{screen.name(one.name)} ({screen.name(one.path)}{'' if one.state == users.CHANGED else ', ' + one.state.partition(',')[0]})" for one in alone]  # fmt: skip
+        names = [
+            f"{screen.name(one.name)} ({screen.name(one.path)}{'' if one.state == users.CHANGED else ', ' + one.state.partition(',')[0]})" for one in alone
+        ]
         said.append("\nNobody uses these by their name: " + ", ".join(names) + ".")
     if found.no_longer:
-        said.append("\nAddresses that are no longer there: " + ", ".join(map(screen.line, found.no_longer)))  # fmt: skip
+        said.append("\nAddresses that are no longer there: " + ", ".join(map(screen.line, found.no_longer)))
     if found.pattern:
-        command = _grep(found) or "(an address has a sign in it that no command takes safely, so look by hand)"  # fmt: skip
-        said.append(f"\nThe screens ask an address from another repository. This finds them there:\n  {command}")  # fmt: skip
+        command = _grep(found) or "(an address has a sign in it that no command takes safely, so look by hand)"
+        said.append(f"\nThe screens ask an address from another repository. This finds them there:\n  {command}")
     said.append("\nIt runs nothing. It doesn't see:")
     said += [f"- {what}" for what in users.UNSEEN]
     return "\n".join(said)
 
 
-def _users_data(found: users.Users, top: int, unsure: int, loose: int) -> dict[str, Any]:  # fmt: skip
+def _users_data(found: users.Users, top: int, unsure: int, loose: int) -> dict[str, Any]:
     def user(one: users.User) -> dict[str, Any]:
         said = one._asdict() | {"path": _exact(one.path), "name": _exact(one.name)}
         return said | {"addresses": [_exact(some) for some in one.addresses]}
@@ -248,7 +253,7 @@ def _users_data(found: users.Users, top: int, unsure: int, loose: int) -> dict[s
             "more": {
                 "sure": max(len(sure) - top, 0),
                 "not_sure": max(len(others) - unsure, 0),
-            },  # fmt: skip
+            },
             "not_asked": one.unasked,
             "looked": one.looked,
         }
@@ -346,9 +351,7 @@ def run(argv: Sequence[str]) -> int:
         metavar="BASE..TIP",
         help="the commits of your work. Without it: from where this branch left the published line to HEAD",
     )
-    parser.add_argument(
-        "--repo", type=Path, default=Path(), metavar="FOLDER", help="another checkout"
-    )
+    parser.add_argument("--repo", type=Path, default=Path(), metavar="FOLDER", help="another checkout")
     parser.add_argument(
         "--top",
         type=int,
@@ -381,19 +384,17 @@ def run(argv: Sequence[str]) -> int:
             if args.top is not None or args.users:
                 parser.error("--top and --users are not for --pieces")
             if not base or not tip:
-                parser.error(
-                    "--pieces needs both: the last version whose seams were read, and this one, as in BASE..TIP"
-                )
+                parser.error("--pieces needs both: the last version whose seams were read, and this one, as in BASE..TIP")
             return _seams(repo, base, tip, args.pieces, args.json)
         if not needs.fits("harness reach", repo):
-            print(needs.lacks("harness reach", repo), file=sys.stderr if args.json else sys.stdout)  # fmt: skip
+            print(needs.lacks("harness reach", repo), file=sys.stderr if args.json else sys.stdout)
             return int(args.json)
         tip = tip or "HEAD"
         base = base or _start(repo)
         for number in (signal.SIGTERM, signal.SIGHUP) if args.users else ():
             signal.signal(number, lambda n, _: sys.exit(128 + n))
         most = 0 if args.top else reach.MANY
-        found = users.look(repo, base, tip, most) if args.users else reach.look(repo, base, tip)  # fmt: skip
+        found = users.look(repo, base, tip, most) if args.users else reach.look(repo, base, tip)
         asked_head = ("rev-parse", "--verify", "--quiet", "HEAD")
         head = calm_git.look(repo, *asked_head, missing=True).decode().strip()
         loose = _open_files(repo) if found.tip == head else 0
@@ -409,7 +410,7 @@ def run(argv: Sequence[str]) -> int:
         text = _users_text(found, top, loose)
     else:
         places = [f"{one.path}:{one.name}" for one in found.changed]
-        ways = [one.said for one in ways_found.lie_on(repo, places)] if len(places) <= reach.MANY else []  # fmt: skip
+        ways = [one.said for one in ways_found.lie_on(repo, places)] if len(places) <= reach.MANY else []
         data = {**_data(found, top or reach.SHOWN, loose), "ways": ways}
         text = _text(found, top, loose, ways)
     print(json.dumps(screen.data(data)) if args.json else text)

@@ -40,13 +40,9 @@ def encode(version: str, skills: Mapping[str, tuple[Entry, ...]]) -> bytes:
     data = {
         "schema": SCHEMA,
         "harness_version": version,
-        "skills": {
-            name: [row._asdict() for row in rows] for name, rows in skills.items()
-        },
+        "skills": {name: [row._asdict() for row in rows] for name, rows in skills.items()},
     }
-    return (
-        json.dumps(data, sort_keys=True, ensure_ascii=False, indent=2) + "\n"
-    ).encode()
+    return (json.dumps(data, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode()
 
 
 def decode(raw: bytes, pin: str | None = None) -> Manifest:
@@ -81,9 +77,7 @@ def decode(raw: bytes, pin: str | None = None) -> Manifest:
             if not any(row.path == "SKILL.md" and row.bytes for row in entries):
                 raise ValueError
             skills[name] = tuple(sorted(entries))
-        if len(set(map(str.casefold, skills))) != len(skills) or raw != encode(
-            version, skills
-        ):
+        if len(set(map(str.casefold, skills))) != len(skills) or raw != encode(version, skills):
             raise ValueError
         return Manifest(version, MappingProxyType(skills), release_id)
     except (
@@ -126,10 +120,7 @@ class Seal:
 
 def _manifest_temp(name: str, info: os.stat_result) -> bool:
     return bool(
-        re.fullmatch(r"\.manifest\.json\.[0-9a-f]{16}\.tmp", name)
-        and stat.S_ISREG(info.st_mode)
-        and info.st_uid == os.geteuid()
-        and info.st_nlink == 1
+        re.fullmatch(r"\.manifest\.json\.[0-9a-f]{16}\.tmp", name) and stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
     )
 
 
@@ -147,11 +138,7 @@ def updating(root: Path) -> Generator[None]:
 
 
 def skill_name(name: str) -> str:
-    if (
-        name == "synced"
-        or len(name) > 64
-        or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name)
-    ):
+    if name == "synced" or len(name) > 64 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
         raise HarnessError("skill_name_invalid")
     return name
 
@@ -162,8 +149,7 @@ def contents(root: Path, *, checkout: bool) -> dict[str, int]:
             sorted(
                 (name, info.st_mode)
                 for name, info in tree.children(parent, checkout=checkout)
-                if name != "manifest.json"
-                and not (checkout and _manifest_temp(name, info))
+                if name != "manifest.json" and not (checkout and _manifest_temp(name, info))
             )
         )
 
@@ -177,10 +163,7 @@ def folder_name(name: str, mode: int) -> str:
 
 
 def folders(root: Path, *, checkout: bool = False) -> tuple[str, ...]:
-    return tuple(
-        folder_name(name, mode)
-        for name, mode in contents(root, checkout=checkout).items()
-    )
+    return tuple(folder_name(name, mode) for name, mode in contents(root, checkout=checkout).items())
 
 
 def entries(
@@ -191,18 +174,13 @@ def entries(
 ) -> tuple[Entry, ...]:
     return tuple(
         Entry(rel, info.st_size, tree.read(folder / rel, info, digest=True).hex())
-        for rel, info in tree.inventory(
-            folder, checkout=True, nested_git=nested_git, folders=folders
-        ).items()
+        for rel, info in tree.inventory(folder, checkout=True, nested_git=nested_git, folders=folders).items()
     )
 
 
 def build_manifest(release_root: Path, *, harness_version: str) -> bytes:
     try:
-        skills = {
-            name: entries(release_root / "skills" / name)
-            for name in folders(release_root, checkout=True)
-        }
+        skills = {name: entries(release_root / "skills" / name) for name in folders(release_root, checkout=True)}
         raw = encode(harness_version, skills)
         decode(raw)
         return raw

@@ -72,8 +72,7 @@ def pictures(root: Path, pages: dict[str, Row]) -> dict[str, bytes]:
 
             command = [
                 *machines.reach(hosts[name]).reach,
-                'export PATH=$HOME/.local/bin:$PATH; timeout -k 3 15 "$(dirname "$(readlink -f ~/.local/bin/harness)")/python" -I -B -c '
-                + shlex.quote(_READ),
+                'export PATH=$HOME/.local/bin:$PATH; timeout -k 3 15 "$(dirname "$(readlink -f ~/.local/bin/harness)")/python" -I -B -c ' + shlex.quote(_READ),
             ]
         try:
             got = subprocess.run(
@@ -137,9 +136,7 @@ def from_way(row: Row, assets: dict[str, bytes]) -> None:
                 "png",
                 "pipe:1",
             ]
-            assets[name] = subprocess.run(
-                args, capture_output=True, timeout=15, check=True
-            ).stdout
+            assets[name] = subprocess.run(args, capture_output=True, timeout=15, check=True).stdout
         except (OSError, subprocess.SubprocessError) as exc:
             print(
                 f"Could not crop the pictures of a main way ({type(exc).__name__}).",

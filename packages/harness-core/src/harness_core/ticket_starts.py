@@ -42,8 +42,17 @@ MADE: Final = desk.MADE
 ORDER: Final = ticket_of.ORDER
 LETTERS: Final = ticket_of.ORDER_LETTERS
 
-MARKED, ASKS, STARTS, PLANS, SAYS, BUILDS, STOPPED, CANNOT = "marked", "asks", "starts", "plans", "says", "builds", "stopped", "cannot"  # fmt: skip
-CALLED: Final = {MARKED: "marked", ASKS: "waits for an answer", STARTS: "its agent begins", PLANS: "its agent writes the order", SAYS: "waits for a yes", BUILDS: "is built", STOPPED: "stopped", CANNOT: "nobody has begun"}  # fmt: skip
+MARKED, ASKS, STARTS, PLANS, SAYS, BUILDS, STOPPED, CANNOT = "marked", "asks", "starts", "plans", "says", "builds", "stopped", "cannot"
+CALLED: Final = {
+    MARKED: "marked",
+    ASKS: "waits for an answer",
+    STARTS: "its agent begins",
+    PLANS: "its agent writes the order",
+    SAYS: "waits for a yes",
+    BUILDS: "is built",
+    STOPPED: "stopped",
+    CANNOT: "nobody has begun",
+}
 _WORKS: Final = (STARTS, PLANS, BUILDS)
 _HAS_THREAD: Final = (PLANS, SAYS, BUILDS)
 
@@ -55,7 +64,10 @@ STILL_S: Final = 3600
 CATCH_S: Final = 600
 KEPT_S: Final = 60 * 86_400
 DAY_S: Final = 86_400
-_YES: Final = re.compile(r"\W*(?:yes|yep|yeah|ok(?:ay)?|sure|go(?: on| ahead)?|do it|build(?: it)?|start(?: it)?|agreed|approved|good|fine|looks good|lgtm)\b(?!\W+(?:but|only if|except|if)\b)", re.I)  # fmt: skip
+_YES: Final = re.compile(
+    r"\W*(?:yes|yep|yeah|ok(?:ay)?|sure|go(?: on| ahead)?|do it|build(?: it)?|start(?: it)?|agreed|approved|good|fine|looks good|lgtm)\b(?!\W+(?:but|only if|except|if)\b)",
+    re.I,
+)
 _STOP: Final = re.compile(r"\W*(?:please\s+)?stop\b", re.I)
 _LOOSE: Final = " .,!:;-–—\n"
 _NO: Final = re.compile(r"\W*no\b\W*$", re.I)
@@ -98,7 +110,7 @@ def prepares(project: str) -> list[str]:
                 one["from"] = [*one["from"], STEP]
         its = "*" if "*" in from_ else sorted(from_)
         at = max((n for n, one in enumerate(steps) if one["to"] in first), default=-1)
-        steps.insert(at + 1, {"id": STEP, "name": STEP_NAME, "from": its, "to": STEP, "person_only": True})  # fmt: skip
+        steps.insert(at + 1, {"id": STEP, "name": STEP_NAME, "from": its, "to": STEP, "person_only": True})
         new.append(flow["id"])
     if not new:
         return []
@@ -110,7 +122,7 @@ def prepares(project: str) -> list[str]:
         shown = [n for n, one in enumerate(columns) if first & {*one["statuses"]}]
         if shown and not any(STEP in one["statuses"] for one in columns):
             columns.insert(shown[-1] + 1, {"name": STEP_NAME, "statuses": [STEP]})
-    colophon_tickets.call(["project", "apply", "/dev/stdin"], stdin=json.dumps(page))  # fmt: skip
+    colophon_tickets.call(["project", "apply", "/dev/stdin"], stdin=json.dumps(page))
     return new
 
 
@@ -128,18 +140,18 @@ Answer with JSON and nothing else: {"could_be_meant": ["one reading", "another o
 
 
 def _wish(row: Row, ticket: Row) -> str:
-    said = [f"Title: {ticket['summary']}", f"Text:\n{own_text(row, ticket) or '(nothing more)'}"]  # fmt: skip
+    said = [f"Title: {ticket['summary']}", f"Text:\n{own_text(row, ticket) or '(nothing more)'}"]
     if row.get("said"):
-        said.append("Said in the ticket since:\n" + "\n".join(f"- {text}" for text in row["said"]))  # fmt: skip
+        said.append("Said in the ticket since:\n" + "\n".join(f"- {text}" for text in row["said"]))
     return "\n\n".join(said)
 
 
 def own_text(row: Row, ticket: Row) -> str:
-    return ticket_shows.apart(ticket.get("description") or "", [row.get("block", "")])[1].strip()  # fmt: skip
+    return ticket_shows.apart(ticket.get("description") or "", [row.get("block", "")])[1].strip()
 
 
 def _question(row: Row, ticket: Row, found: str) -> str | None:
-    text = f"{_wish(row, ticket)}\n\n{found or 'A search for the places in the program has found none.'}"  # fmt: skip
+    text = f"{_wish(row, ticket)}\n\n{found or 'A search for the places in the program has found none.'}"
     answer = ask.ask(_JUDGES, text, limit_s=40).answer
     if answer is None:
         return None
@@ -155,8 +167,12 @@ def _quoted(text: str) -> str:
 
 def first_words(key: str, row: Row, ticket: Row, found: str, lead: str) -> str:
     whose = "Your user" if row.get("user") else row["by"]
-    marked = f"{whose} has marked it for an agent" if not row.get("lead") else f"Whoever leads the project has started it ({row['by']})"  # fmt: skip
-    above = f'The thread "{lead}" leads you. What you say with `harness desk say` reaches it.' if lead else "Nobody leads this project right now. What you say with `harness desk say` stands in the ticket."  # fmt: skip
+    marked = f"{whose} has marked it for an agent" if not row.get("lead") else f"Whoever leads the project has started it ({row['by']})"
+    above = (
+        f'The thread "{lead}" leads you. What you say with `harness desk say` reaches it.'
+        if lead
+        else "Nobody leads this project right now. What you say with `harness desk say` stands in the ticket."
+    )
     return f"""\
 Ticket {key} · {ticket["summary"]}
 {ticket_back.address(key)}
@@ -205,11 +221,11 @@ program, and `harness desk say --unit "{key}" --ready` with what it asks for. If
 
 def _yes(key: str, by: str, more: str) -> str:
     said = f" They added:\n\n{_quoted(more)}\n" if more else ""
-    return f"{by} to your order for {key}. Now build it as it stands in the ticket.{said}"  # fmt: skip
+    return f"{by} to your order for {key}. Now build it as it stands in the ticket.{said}"
 
 
 def _changes(key: str, by: str, text: str) -> str:
-    return f"{by} wants the order for {key} changed before it is built:\n\n{_quoted(text)}\n\nChange `{ORDER}`, all of it as it is then to be built. What they ask is answered in it as well. If you leave something of this out, say why in it, among what stays as it is. Then end your turn, and it goes into the ticket again."  # fmt: skip
+    return f"{by} wants the order for {key} changed before it is built:\n\n{_quoted(text)}\n\nChange `{ORDER}`, all of it as it is then to be built. What they ask is answered in it as well. If you leave something of this out, say why in it, among what stays as it is. Then end your turn, and it goes into the ticket again."
 
 
 def begins(state: Path, said: Row) -> Row:
@@ -220,9 +236,7 @@ def begins(state: Path, said: Row) -> Row:
     now = time.time()
     with desk.writing(state) as db:
         row = (new.thread, "\t".join(desk.address(*lead)) if lead else "", now)
-        db.execute(
-            "INSERT OR IGNORE INTO desk_led(thread, lead, at) VALUES(?, ?, ?)", row
-        )
+        db.execute("INSERT OR IGNORE INTO desk_led(thread, lead, at) VALUES(?, ?, ?)", row)
     try:
         first = move_t3.launch(new)
     except move_t3.Refused as no:
@@ -238,7 +252,7 @@ def ends(state: Path, said: Row) -> Row:
     if not thread.startswith(MADE):
         raise handed.No("starts_no_ticket", "That is no thread of a ticket.")
     look = threads.look(time.time())
-    if look and not any(one.id == thread and one.state in desk.WORKS for one in look.threads):  # fmt: skip
+    if look and not any(one.id == thread and one.state in desk.WORKS for one in look.threads):
         return {"ok": True, "how": "rests"}
     try:
         move_t3.stop(thread, threads.one_line(said["why"], 200))
@@ -255,20 +269,29 @@ def says(config: paths.HarnessPaths, what: str, key: str, text: str) -> str:
     with suppress(desk.No):
         mine = desk.me()
         name = world.titles.get(mine, ("", 0.0))[0] or "the lead"
-        return _to_writer(config, world, {"what": what, "key": key, "text": text, "by": name, "from": [*mine]})  # fmt: skip
-    return _to_writer(config, world, {"what": what, "key": key, "text": text, "by": "", "from": []})  # fmt: skip
+        return _to_writer(config, world, {"what": what, "key": key, "text": text, "by": name, "from": [*mine]})
+    return _to_writer(config, world, {"what": what, "key": key, "text": text, "by": "", "from": []})
 
 
 def _to_writer(config: paths.HarnessPaths, world: desk.World, said: Row) -> str:
     name = older.turn(config.state, world)[0] or ""
     place = "" if name == world.here else kept_messages.places(config.state).get(name)
     if not name or place is None:
-        raise handed.No("starts_no_writer", "Nobody writes the tickets that this machine knows of, or there is no way from here to that machine.")  # fmt: skip
-    return str(handed.there(config, place, {"do": "ticket", **said, "at": time.time()})["said"])  # fmt: skip
+        raise handed.No("starts_no_writer", "Nobody writes the tickets that this machine knows of, or there is no way from here to that machine.")
+    return str(handed.there(config, place, {"do": "ticket", **said, "at": time.time()})["said"])
 
 
 class Starts:
-    def __init__(self, config: paths.HarnessPaths, world: desk.World, place: Row, rows: dict[str, Row], now: float, keep: Callable[[], None], clean: Callable[[str, str], str]) -> None:  # fmt: skip
+    def __init__(
+        self,
+        config: paths.HarnessPaths,
+        world: desk.World,
+        place: Row,
+        rows: dict[str, Row],
+        now: float,
+        keep: Callable[[], None],
+        clean: Callable[[str, str], str],
+    ) -> None:
         self.config, self.state, self.world, self.now = config, config.state, world, now
         self.place, self.rows, self.keep, self.clean = place, rows, keep, clean
         self._offers: neighbours_list.World | None = None
@@ -287,7 +310,7 @@ class Starts:
         return rules(self.place, project)
 
     def to(self, key: str, stage: str, **more: object) -> None:
-        self.rows[key] = {**self.rows[key], "stage": stage, "since": self.now, "why": "", **more}  # fmt: skip
+        self.rows[key] = {**self.rows[key], "stage": stage, "since": self.now, "why": "", **more}
         self.rows[key].pop("next", None)
         self.keep()
 
@@ -320,22 +343,22 @@ class Starts:
         elif row and issue.get("status_category") == "todo":
             self.stops(key, f"{name} has taken the mark away")
 
-    def marks(self, key: str, its: Rules, name: str, at: float, *, user: bool = False, lead: Collection[str] = (), text: str = "") -> str:  # fmt: skip
+    def marks(self, key: str, its: Rules, name: str, at: float, *, user: bool = False, lead: Collection[str] = (), text: str = "") -> str:
         row = self.rows.get(key)
         rests = row and row["stage"] in (PLANS, BUILDS) and self._rests(row)
         ended = row and (row["stage"] == STOPPED or row.get("over") or rests)
         may = user or lead or not name or its.who == "anybody"
-        why = "" if may else f"{name} has marked it, and here only the person whose account this machine uses may start an agent"  # fmt: skip
+        why = "" if may else f"{name} has marked it, and here only the person whose account this machine uses may start an agent"
         if row and ended and why:
             if row["stage"] == STOPPED:
                 self.to(key, STOPPED, reason=why)
-            self.asks_lead(key, f"{why}: {key}. `harness tickets start {key}` lets its agent go on.")  # fmt: skip
+            self.asks_lead(key, f"{why}: {key}. `harness tickets start {key}` lets its agent go on.")
             return ""
-        if row and ended and (was := row.get("was") or row["stage"]) in _HAS_THREAD and self._goes_on(row):  # fmt: skip
+        if row and ended and (was := row.get("was") or row["stage"]) in _HAS_THREAD and self._goes_on(row):
             since = "\n".join([*row.pop("later", ()), *([text] if text else [])])
             if was != SAYS:
-                said = f"\n\nSaid in the ticket since:\n\n{_quoted(since)}" if since else ""  # fmt: skip
-                self.gives(key, f"{name} has marked {key} for you again. Go on where you stopped.{said}")  # fmt: skip
+                said = f"\n\nSaid in the ticket since:\n\n{_quoted(since)}" if since else ""
+                self.gives(key, f"{name} has marked {key} for you again. Go on where you stopped.{said}")
             elif since:
                 self.gives(key, _changes(key, name, since))
                 was = PLANS
@@ -350,7 +373,7 @@ class Starts:
             **({"lead": [*lead] or ["", ""]} if lead or not user and not name else {}),
             **({"said": [text]} if text else {}),
             "nth": row.get("nth", 1) + 1 if row else 1,
-        }  # fmt: skip
+        }
         if why:
             self.cannot(key, why, marked=True)
             return ""
@@ -372,8 +395,8 @@ class Starts:
             if one["at"] <= row["marked"]:
                 continue
             stage = row["stage"]
-            if one["kind"] in ("commented", "decision_answered") and _STOP.match(_answer(text)):  # fmt: skip
-                self.stops(one["key"], f'{one["person"]} wrote "{threads.one_line(_answer(text), 120)}"')  # fmt: skip
+            if one["kind"] in ("commented", "decision_answered") and _STOP.match(_answer(text)):
+                self.stops(one["key"], f'{one["person"]} wrote "{threads.one_line(_answer(text), 120)}"')
                 words.pop(name)
             elif stage in (MARKED, ASKS, CANNOT) and text:
                 row.setdefault("said", []).append(text)
@@ -381,10 +404,10 @@ class Starts:
                 if stage == ASKS:
                     self.to(one["key"], MARKED, looked=False)
             elif stage == STOPPED and text:
-                row.setdefault("later" if row.get("thread") else "said", []).append(text)  # fmt: skip
+                row.setdefault("later" if row.get("thread") else "said", []).append(text)
                 words.pop(name)
             elif stage == SAYS and text:
-                may = one.get("user") or (its := self.rules(one["key"])) and its.who == "anybody"  # fmt: skip
+                may = one.get("user") or (its := self.rules(one["key"])) and its.who == "anybody"
                 if may:
                     self.answers(one["key"], one["person"], _answer(text))
                     words.pop(name)
@@ -407,21 +430,21 @@ class Starts:
         self.to(key, BUILDS, agreed=self.now)
 
     def who(self) -> dict[str, list[Address]]:
-        return {key: [_address(row)] for key, row in self.rows.items() if row["stage"] in _HAS_THREAD and not row.get("over")}  # fmt: skip
+        return {key: [_address(row)] for key, row in self.rows.items() if row["stage"] in _HAS_THREAD and not row.get("over")}
 
     def gives(self, key: str, text: str) -> None:
         row = self.rows[key]
-        ticket_back.hands(self.state, self.world, [_address(row)], f"start:{key}:{self.now:.0f}", text, self.now)  # fmt: skip
+        ticket_back.hands(self.state, self.world, [_address(row)], f"start:{key}:{self.now:.0f}", text, self.now)
 
     def stops(self, key: str, why: str) -> None:
         row = self.rows[key]
         if row["stage"] == STOPPED or row.get("over"):
             return
         self.asks_lead(key, "")
-        self.to(key, STOPPED, was=row["stage"], reason=why, press=bool(row.get("thread")))  # fmt: skip
+        self.to(key, STOPPED, was=row["stage"], reason=why, press=bool(row.get("thread")))
 
     def _presses(self, key: str, row: Row) -> None:
-        ask_ = {"do": "ticket-thread-stop", "thread": row["thread"], "why": f"{key}: {row['reason']}"}  # fmt: skip
+        ask_ = {"do": "ticket-thread-stop", "thread": row["thread"], "why": f"{key}: {row['reason']}"}
         try:
             said = handed.there(self.config, row["place"], ask_)
         except HarnessError as exc:
@@ -436,28 +459,30 @@ class Starts:
         if self._offers is None:
             with neighbours.opened(self.state) as db:
                 if not db:
-                    raise handed.No("starts_no_list", "This machine has no list of the others yet.")  # fmt: skip
+                    raise handed.No("starts_no_list", "This machine has no list of the others yet.")
                 self._offers = neighbours_list.placement(db)
         return self._offers
 
     def repos(self, project: str) -> list[str]:
-        return [repo for repo, at in older.repositories(self.state).items() if older.project(at) == project] or [*self.place.get("repos_of", {}).get(project, ())]  # fmt: skip
+        return [repo for repo, at in older.repositories(self.state).items() if older.project(at) == project] or [
+            *self.place.get("repos_of", {}).get(project, ())
+        ]
 
     def project(self, machine: str, repos: Sequence[str]) -> tuple[Row | None, str]:
         said = self.offers().offers.get(machine) or {"projects": []}
         there = {repo for one in said["projects"] for repo in one["repos"]}
         ids = [repo for repo in repos if repo in there]
         found, why = neighbours_place.match(said, ids)
-        return (found, "") if found or not ids else (neighbours_place.match(said, ids[:1])[0], why)  # fmt: skip
+        return (found, "") if found or not ids else (neighbours_place.match(said, ids[:1])[0], why)
 
     def folder(self, project: str) -> Path | None:
         repos, all_ = self.repos(project), older.repositories(self.state)
         its = None
         with suppress(HarnessError):
             its, _ = self.project(self.world.here, repos)
-        at = [all_[repo] for repo in (its["repos"] if its else repos[:1]) if repo in all_]  # fmt: skip
+        at = [all_[repo] for repo in (its["repos"] if its else repos[:1]) if repo in all_]
         side = {one.parent for one in at}
-        return next(iter(side)) if len(at) > 1 and len(side) == 1 else next(iter(at), None)  # fmt: skip
+        return next(iter(side)) if len(at) > 1 and len(side) == 1 else next(iter(at), None)
 
     def leads(self, project: str, who: Address) -> bool:
         up = leads_of(self.world, self.repos(project))
@@ -473,12 +498,12 @@ class Starts:
 
     def asks_lead(self, key: str, text: str) -> bool:
         folder = self.folder(key.rpartition("-")[0])
-        return who_hears.matter(self.state, _part(key), key, text[: desk.LETTERS], kind=desk.WORD, folder=folder)  # fmt: skip
+        return who_hears.matter(self.state, _part(key), key, text[: desk.LETTERS], kind=desk.WORD, folder=folder)
 
     def cannot(self, key: str, why: str, *, marked: bool = False) -> None:
         self.to(key, CANNOT, reason=why)
-        after = f"`harness tickets start {key}` begins it" if marked else f"Once that is gone, `harness tickets start {key}` tries it again"  # fmt: skip
-        self.rows[key]["told"] = self.asks_lead(key, f"{key} is marked for an agent, and none has begun: {why}. {after}.")  # fmt: skip
+        after = f"`harness tickets start {key}` begins it" if marked else f"Once that is gone, `harness tickets start {key}` tries it again"
+        self.rows[key]["told"] = self.asks_lead(key, f"{key} is marked for an agent, and none has begun: {why}. {after}.")
         self.keep()
 
     def goes(self, facts: Mapping[str, Facts], paused: Collection[str]) -> None:
@@ -498,14 +523,14 @@ class Starts:
                 self.waits(key, _reason(exc))
                 return
 
-    def _one(self, key: str, row: Row, its: Rules | None, facts: Mapping[str, Facts], paused: Collection[str]) -> bool:  # fmt: skip
+    def _one(self, key: str, row: Row, its: Rules | None, facts: Mapping[str, Facts], paused: Collection[str]) -> bool:
         stage, known = row["stage"], facts.get(key)
         if row.get("press"):
             self._presses(key, row)
             return True
         if row.get("over"):
             return row["stage"] == BUILDS and self._plans(key, row)
-        if known and (known.live > row["since"] or (known.handed and stage in _HAS_THREAD and known.handed.when > row["since"])):  # fmt: skip
+        if known and (known.live > row["since"] or (known.handed and stage in _HAS_THREAD and known.handed.when > row["since"])):
             if stage == SAYS:
                 self.asks_lead(key, "")
             self.to(key, BUILDS if stage in _HAS_THREAD else stage, over=self.now)
@@ -527,16 +552,16 @@ class Starts:
             self._waits_for_yes(key, row, its or Rules())
         return False
 
-    def holds(self, key: str, its: Rules, facts: Mapping[str, Facts], paused: Collection[str]) -> str:  # fmt: skip
+    def holds(self, key: str, its: Rules, facts: Mapping[str, Facts], paused: Collection[str]) -> str:
         project = key.rpartition("-")[0]
         if project in paused:
-            return "The agents of this project are paused, and it begins when they go on."  # fmt: skip
+            return "The agents of this project are paused, and it begins when they go on."
         if before := self._before(key, its):
             return f"It begins as soon as {before} is finished."
-        same = {k: row for k, row in self.rows.items() if k.rpartition("-")[0] == project and k != key}  # fmt: skip
-        began = sorted(row["begun"] for row in same.values() if row.get("begun", 0) > self.now - DAY_S)  # fmt: skip
+        same = {k: row for k, row in self.rows.items() if k.rpartition("-")[0] == project and k != key}
+        began = sorted(row["begun"] for row in same.values() if row.get("begun", 0) > self.now - DAY_S)
         if len(began) >= its.a_day:
-            return f"{len(began)} have begun within a day, so this one begins on {clock(began[-its.a_day] + DAY_S)}."  # fmt: skip
+            return f"{len(began)} have begun within a day, so this one begins on {clock(began[-its.a_day] + DAY_S)}."
         return ""
 
     def _works(self, row: Row) -> bool:
@@ -544,38 +569,42 @@ class Starts:
 
     def _before(self, key: str, its: Rules) -> str:
         project = key.rpartition("-")[0]
-        busy = [k for k, row in self.rows.items() if k != key and k.rpartition("-")[0] == project and row["stage"] in _WORKS and not row.get("over") and self._moves(row)]  # fmt: skip
+        busy = [
+            k
+            for k, row in self.rows.items()
+            if k != key and k.rpartition("-")[0] == project and row["stage"] in _WORKS and not row.get("over") and self._moves(row)
+        ]
         return busy[0] if len(busy) >= its.at_once else ""
 
     def _rests(self, row: Row) -> bool:
         return not self._works(row) and _address(row)[0] not in self.world.unseen
 
     def _moves(self, row: Row) -> bool:
-        last = max(row["since"], self.world.last.get(_address(row), 0) if row.get("thread") else 0)  # fmt: skip
-        return last > self.now - STILL_S or (bool(row.get("thread")) and self._works(row))  # fmt: skip
+        last = max(row["since"], self.world.last.get(_address(row), 0) if row.get("thread") else 0)
+        return last > self.now - STILL_S or (bool(row.get("thread")) and self._works(row))
 
-    def _begins(self, key: str, row: Row, its: Rules, facts: Mapping[str, Facts], paused: Collection[str]) -> bool:  # fmt: skip
+    def _begins(self, key: str, row: Row, its: Rules, facts: Mapping[str, Facts], paused: Collection[str]) -> bool:
         if held := self.place.get("held"):
-            self.waits(key, f"No agent begins with a ticket since {clock(held['at'])}{': ' + held['why'] if held.get('why') else ''}.", 30)  # fmt: skip
+            self.waits(key, f"No agent begins with a ticket since {clock(held['at'])}{': ' + held['why'] if held.get('why') else ''}.", 30)
             return False
         if row.get("looked") and (why := self.holds(key, its, facts, paused)):
             self.waits(key, why, 30)
             return False
         ticket: Row = colophon_tickets.call(["issue", "view", key, "--json"])
-        if ticket["status_category"] == "done" or (not row.get("lead") and ticket["status"] != STEP):  # fmt: skip
+        if ticket["status_category"] == "done" or (not row.get("lead") and ticket["status"] != STEP):
             self.stops(key, "The mark isn't there any more")
             return True
-        if (known := facts.get(key)) and (one := self._has(known, bool(row.get("lead")))):  # fmt: skip
-            self.cannot(key, f'"{one.name}" has it already' if one.name else "an agent has it already")  # fmt: skip
+        if (known := facts.get(key)) and (one := self._has(known, bool(row.get("lead")))):
+            self.cannot(key, f'"{one.name}" has it already' if one.name else "an agent has it already")
             return True
         project = key.rpartition("-")[0]
         repos = self.repos(project)
         if not repos:
-            self.cannot(key, f"nobody knows which program it is about: no ticket of {project} was worked on yet, and no repository names it")  # fmt: skip
+            self.cannot(key, f"nobody knows which program it is about: no ticket of {project} was worked on yet, and no repository names it")
             return True
-        found = self._found(self.folder(project), [ticket["summary"], _wish(row, ticket)])  # fmt: skip
+        found = self._found(self.folder(project), [ticket["summary"], _wish(row, ticket)])
         if not row.get("looked"):
-            asked = "" if len(row.get("asked", ())) >= QUESTIONS else _question(row, ticket, found)  # fmt: skip
+            asked = "" if len(row.get("asked", ())) >= QUESTIONS else _question(row, ticket, found)
             if asked is None and (tries := row.get("tries", 0) + 1) < LOOKS:
                 row["tries"] = tries
                 self.waits(key, "", 30)
@@ -591,7 +620,7 @@ class Starts:
         return True
 
     def _has(self, known: Facts, lead: bool) -> ticket_shows.Who | None:
-        its = [one for one in known.who if one.state and one.state != ticket_shows.ELSEWHERE]  # fmt: skip
+        its = [one for one in known.who if one.state and one.state != ticket_shows.ELSEWHERE]
         return next((one for one in its if not lead or one.state in desk.WORKS), None)
 
     def _found(self, folder: Path | None, wishes: Sequence[str]) -> str:
@@ -604,21 +633,17 @@ class Starts:
     def _asks(self, key: str, row: Row, question: str) -> None:
         row["asked"] = [*row.get("asked", ()), question]
         self.to(key, ASKS)
-        colophon_tickets.call(["decision", "request", key, "--question", question, "--json"])  # fmt: skip
+        colophon_tickets.call(["decision", "request", key, "--question", question, "--json"])
 
-    def _claims(self, key: str, row: Row, its: Rules, ticket: Row, found: str, repos: Sequence[str]) -> None:  # fmt: skip
+    def _claims(self, key: str, row: Row, its: Rules, ticket: Row, found: str, repos: Sequence[str]) -> None:
         lead = leads_of(self.world, repos)
         model = self._model(its, lead)
         number = f"{key}:{int(row['marked'])}"
         title = f"{key} · {threads.one_line(ticket['summary'], 100)}"
-        owner = (
-            (who_hears.for_ticket(self.world, lead, repos, key) or lead)
-            if lead
-            else None
-        )
-        text = first_words(key, row, ticket, found, self.world.titles.get(owner, ("", 0.0))[0] if owner else "")  # fmt: skip
+        owner = (who_hears.for_ticket(self.world, lead, repos, key) or lead) if lead else None
+        text = first_words(key, row, ticket, found, self.world.titles.get(owner, ("", 0.0))[0] if owner else "")
         try:
-            call, why = self._place(lead, repos, model, number, title, text, pinned=bool(its.model))  # fmt: skip
+            call, why = self._place(lead, repos, model, number, title, text, pinned=bool(its.model))
         except handed.No as no:
             self.cannot(key, no.said.rstrip("."))
             return
@@ -637,11 +662,11 @@ class Starts:
             branch=_branch(key, ticket["summary"], row.get("nth", 1)),
         )
         machine = call.get("environmentId") or self.world.here
-        place = "" if machine == self.world.here else kept_messages.places(self.state).get(machine)  # fmt: skip
+        place = "" if machine == self.world.here else kept_messages.places(self.state).get(machine)
         if place is None:
-            self.waits(key, "There is no way from here to the machine that has its program.", 600)  # fmt: skip
+            self.waits(key, "There is no way from here to the machine that has its program.", 600)
             return
-        self.to(key, STARTS, thread=new.thread, machine=machine, place=place, new=new._asdict(), leads=[*owner] if owner else [])  # fmt: skip
+        self.to(key, STARTS, thread=new.thread, machine=machine, place=place, new=new._asdict(), leads=[*owner] if owner else [])
         self._launches(key, self.rows[key])
 
     def _model(self, its: Rules, lead: Address | None) -> Row:
@@ -655,21 +680,21 @@ class Starts:
         found = [model for who in near[:5] if (model := threads.about(who[1])[1])]
         return found[0] if found else {}
 
-    def _place(self, lead: Address | None, repos: Sequence[str], model: Row, number: str, title: str, text: str, *, pinned: bool = False) -> tuple[Row, str]:  # fmt: skip
+    def _place(self, lead: Address | None, repos: Sequence[str], model: Row, number: str, title: str, text: str, *, pinned: bool = False) -> tuple[Row, str]:
         all_, here = self.offers(), self.world.here
         on = [here, *([lead[0]] if lead else ()), *sorted(all_.offers)]
-        found = {m: one for m in dict.fromkeys(on) if (one := self.project(m, repos)[0])}  # fmt: skip
+        found = {m: one for m in dict.fromkeys(on) if (one := self.project(m, repos)[0])}
         wish = start_provider.read(self.config, self.now)
         provider = wish.provider if not pinned and wish.covers(repos) else ""
         if provider:
             found = {m: p for m, p in found.items() if wish.covers(p["repos"])}
         if not found or not (model or provider):
-            why = "nobody knows with which model" if found else "no machine has a project in T3 with exactly its repositories"  # fmt: skip
+            why = "nobody knows with which model" if found else "no machine has a project in T3 with exactly its repositories"
             raise handed.No("starts_nowhere", why)
         try:
             machine = here
             if here not in found:
-                machine, model = places.remote_project(self.config, all_, here, found, model, self.now, provider)  # fmt: skip
+                machine, model = places.remote_project(self.config, all_, here, found, model, self.now, provider)
         except (places_files.Stays, *neighbours.broken()) as exc:
             return {}, f"No confirmed place for its agent. {_reason(exc)}"
         project = found[machine]
@@ -678,7 +703,7 @@ class Starts:
             **{"projectId": project["id"], "title": title, "message": text, "modelSelection": model},
             **{"environmentId": machines.AUTO if machine == here else machine, "clientRequestId": number},
             "workspaceStrategy": {"type": "worktree", "baseRef": f"origin/{base}" if server else base, "startFromOrigin": server},
-        }  # fmt: skip
+        }
         if machine == here:
             payload: Row = {"tool_name": places.LAUNCH, "tool_input": call}
             said = places.decide(
@@ -691,15 +716,13 @@ class Starts:
             inside = _table(_table(said).get("hookSpecificOutput"))
             call = _table(inside.get("updatedInput"))
             if not call or call.get("environmentId") == machines.AUTO:
-                return {}, inside.get(
-                    "additionalContext"
-                ) or "No confirmed place for its agent. It will try again."
+                return {}, inside.get("additionalContext") or "No confirmed place for its agent. It will try again."
             call.setdefault("environmentId", here)
         if not call.get("modelSelection"):
             return {}, "No eligible writer is available for this ticket."
         chosen = call["modelSelection"]
         if isinstance(chosen.get("options"), dict):
-            call["modelSelection"] = chosen | {"options": [{"id": k, "value": v} for k, v in chosen["options"].items()]}  # fmt: skip
+            call["modelSelection"] = chosen | {"options": [{"id": k, "value": v} for k, v in chosen["options"].items()]}
         return call, ""
 
     def _launches(self, key: str, row: Row) -> None:
@@ -715,8 +738,8 @@ class Starts:
         elif said["how"] == "later":
             long = self.now - row["since"] > STILL_S
             if long and not row.get("told"):
-                row["told"] = self.asks_lead(key, f"{key} is marked for an agent, and for an hour the machine that is to run it hasn't answered: {said['why']}")  # fmt: skip
-            self.waits(key, "Its machine doesn't answer yet, and it is asked again.", AGAIN_S if long else 20)  # fmt: skip
+                row["told"] = self.asks_lead(key, f"{key} is marked for an agent, and for an hour the machine that is to run it hasn't answered: {said['why']}")
+            self.waits(key, "Its machine doesn't answer yet, and it is asked again.", AGAIN_S if long else 20)
         else:
             if row.get("told"):
                 self.asks_lead(key, "")
@@ -729,13 +752,13 @@ class Starts:
             )
 
     def _plans(self, key: str, row: Row) -> bool:
-        text = next((told.get("orders", {}).get(row["thread"], "") for _, told in self.world.tickets.values() if row["thread"] in told.get("orders", {})), "")  # fmt: skip
+        text = next((told.get("orders", {}).get(row["thread"], "") for _, told in self.world.tickets.values() if row["thread"] in told.get("orders", {})), "")
         if not text:
             return False
         if neighbours_list.digest([text]) == row.get("order"):
             who = _address(row)
             last = self.world.last.get(who, 0)
-            if row["stage"] == PLANS and self._rests(row) and row["since"] < last < self.now - RESTS_S:  # fmt: skip
+            if row["stage"] == PLANS and self._rests(row) and row["since"] < last < self.now - RESTS_S:
                 self.to(key, SAYS, same=True)
             return False
         ticket: Row = colophon_tickets.call(["issue", "view", key, "--json"])
@@ -749,9 +772,9 @@ class Starts:
         self.keep()
         new = ticket_shows.together(theirs, row["block"])
         if new != ticket.get("description"):
-            colophon_tickets.call(["issue", "edit", key, "--set", f"description={new}", "--if-version", str(ticket["version"]), "--json"])  # fmt: skip
-        head = next((line.strip("# ") for line in text.splitlines() if line.strip("# ")), key)  # fmt: skip
-        row |= {"order": neighbours_list.digest([text]), "head": threads.one_line(head, 160)}  # fmt: skip
+            colophon_tickets.call(["issue", "edit", key, "--set", f"description={new}", "--if-version", str(ticket["version"]), "--json"])
+        head = next((line.strip("# ") for line in text.splitlines() if line.strip("# ")), key)
+        row |= {"order": neighbours_list.digest([text]), "head": threads.one_line(head, 160)}
         if row["stage"] == BUILDS:
             self.keep()
         else:
@@ -760,8 +783,8 @@ class Starts:
 
     def _heard(self, key: str, row: Row) -> tuple[list[desk.Ask], str, Address]:
         sender = self.world.here, _part(key)
-        asks = [one for one in self.world.asks if one.sender == sender and not one.over and one.at >= row["since"]]  # fmt: skip
-        said, lead = next(((said, one.lead) for one in asks if (said := self.world.mark(one.id).said)), ("", desk.NOBODY))  # fmt: skip
+        asks = [one for one in self.world.asks if one.sender == sender and not one.over and one.at >= row["since"]]
+        said, lead = next(((said, one.lead) for one in asks if (said := self.world.mark(one.id).said)), ("", desk.NOBODY))
         return asks, said, lead
 
     def _anew(self, key: str, row: Row, its: Rules) -> None:
@@ -772,11 +795,11 @@ class Starts:
         self.keep()
         if _YES.match(said):
             more = _YES.sub("", said, count=1).strip(_LOOSE)
-            self.marks(key, its, "Whoever leads the project", self.now, lead=lead, text=more)  # fmt: skip
+            self.marks(key, its, "Whoever leads the project", self.now, lead=lead, text=more)
 
     def _until(self, key: str, row: Row, its: Rules) -> float:
         project = key.rpartition("-")[0]
-        agreed = sum(bool(one.get("agreed")) for k, one in self.rows.items() if k.rpartition("-")[0] == project)  # fmt: skip
+        agreed = sum(bool(one.get("agreed")) for k, one in self.rows.items() if k.rpartition("-")[0] == project)
         return row["since"] + 60 * its.minutes if agreed >= its.first else 0
 
     def _waits_for_yes(self, key: str, row: Row, its: Rules) -> None:
@@ -789,8 +812,8 @@ class Starts:
             self.agrees(key, "Nobody has said no")
             return
         if not asks:
-            after = f"Without a word it is built from {clock(until)} on" if until else "Yes, or what has to be different?"  # fmt: skip
-            told = self.asks_lead(key, f"The order for {key} is written: {row['head'].rstrip('.')}. It stands in {ticket_back.address(key)}. {after}")  # fmt: skip
+            after = f"Without a word it is built from {clock(until)} on" if until else "Yes, or what has to be different?"
+            told = self.asks_lead(key, f"The order for {key} is written: {row['head'].rstrip('.')}. It stands in {ticket_back.address(key)}. {after}")
             if told != row.get("told"):
                 row["told"] = told
                 self.keep()
@@ -803,16 +826,16 @@ class Starts:
         self.keep()
         names = ", ".join(on)
         with suppress(HarnessError, *neighbours_list.ODD):
-            found: list[Row] = colophon_tickets.call(["issue", "list", f"project IN ({names}) AND status = {STEP}", "--limit", "100", "--json"])  # fmt: skip
+            found: list[Row] = colophon_tickets.call(["issue", "list", f"project IN ({names}) AND status = {STEP}", "--limit", "100", "--json"])
             for one in found:
-                if (key := one["key"]) in self.rows and self.rows[key]["stage"] != STOPPED:  # fmt: skip
+                if (key := one["key"]) in self.rows and self.rows[key]["stage"] != STOPPED:
                     continue
-                past: list[Row] = colophon_tickets.call(["issue", "history", key, "--limit", "50", "--json"])  # fmt: skip
-                if last := next((c for c in past if c["kind"] == "transitioned" and c["changes"]["status"]["to"] == STEP), None):  # fmt: skip
+                past: list[Row] = colophon_tickets.call(["issue", "history", key, "--limit", "50", "--json"])
+                if last := next((c for c in past if c["kind"] == "transitioned" and c["changes"]["status"]["to"] == STEP), None):
                     self.hears({**last, "issue": one, "project": one["project"]})
 
     def shows(self, facts: Mapping[str, Facts]) -> dict[str, Want]:
-        return {key: want for key, row in self.rows.items() if (want := self._says(key, row, facts.get(key)))}  # fmt: skip
+        return {key: want for key, row in self.rows.items() if (want := self._says(key, row, facts.get(key)))}
 
     def _says(self, key: str, row: Row, known: Facts | None) -> Want | None:
         stage, since, holds, next_ = row["stage"], clock(row["since"]), "", ""
@@ -822,35 +845,50 @@ class Starts:
         if stage == PLANS and known and ticket_shows.stands(known, self.now):
             return None
         if stage == MARKED:
-            first = f"Marked for an agent since {clock(row['marked'])}. {row.get('why') or 'Somebody begins in a moment.'}"  # fmt: skip
+            first = f"Marked for an agent since {clock(row['marked'])}. {row.get('why') or 'Somebody begins in a moment.'}"
         elif stage == ASKS:
             first = "Before an agent begins, one question has to be answered."
-            holds = f"{row['asked'][-1]}\nThe answer goes under the question, or into a comment."  # fmt: skip
+            holds = f"{row['asked'][-1]}\nThe answer goes under the question, or into a comment."
         elif stage == STARTS:
             first = f"An agent begins. {row.get('why', '')}".strip()
         elif stage == PLANS:
-            first = f"An agent works on it since {clock(row['begun'])}. It reads the program and writes down what exactly will be built."  # fmt: skip
+            first = f"An agent works on it since {clock(row['begun'])}. It reads the program and writes down what exactly will be built."
             next_ = "The whole order then stands below the text of this ticket."
             holds = "\n".join(ticket_shows.holds(known)) if known else ""
         elif stage == SAYS:
             until = self._until(key, row, its)
-            first = f"The order is written since {since}. It stands below the text of this ticket."  # fmt: skip
+            first = f"The order is written since {since}. It stands below the text of this ticket."
             if row.get("same"):
-                first = f"Its agent has read what you wrote, and leaves the order as it stands since {since}."  # fmt: skip
-            holds = "It waits for a yes, or for what has to be different. A comment here is enough." + " Whoever leads the project has it on their desk." * bool(row.get("told"))  # fmt: skip
+                first = f"Its agent has read what you wrote, and leaves the order as it stands since {since}."
+            holds = (
+                "It waits for a yes, or for what has to be different. A comment here is enough."
+                + " Whoever leads the project has it on their desk." * bool(row.get("told"))
+            )
             before = self._before(key, its) if until and until <= self.now else ""
-            holds += f" Nobody has said no, so it is built as soon as {before} is finished." if before else f" If nobody says anything until {clock(until)}, it is built." if until else ""  # fmt: skip
+            holds += (
+                f" Nobody has said no, so it is built as soon as {before} is finished."
+                if before
+                else f" If nobody says anything until {clock(until)}, it is built."
+                if until
+                else ""
+            )
             next_ = "The same agent builds it."
         elif stage == STOPPED:
             first = f"Stopped since {since}: {row['reason']}."
-            next_ = "What was done until then is kept. Marked again, it goes on." if row.get("thread") else "Marked again, an agent begins."  # fmt: skip
+            next_ = "What was done until then is kept. Marked again, it goes on." if row.get("thread") else "Marked again, an agent begins."
         else:
             first = f"No agent has begun: {row['reason']}."
-            holds = f"Whoever leads the project said: {row['answer']}" if row.get("answer") else "Whoever leads the project has it on their desk." if row.get("told") else ""  # fmt: skip
-        fields = {**dict.fromkeys(ticket_shows.FIELDS, ""), "update": first, "blockers": holds, "next_action": next_}  # fmt: skip
+            holds = (
+                f"Whoever leads the project said: {row['answer']}"
+                if row.get("answer")
+                else "Whoever leads the project has it on their desk."
+                if row.get("told")
+                else ""
+            )
+        fields = {**dict.fromkeys(ticket_shows.FIELDS, ""), "update": first, "blockers": holds, "next_action": next_}
         worker = _address(row) if stage in _HAS_THREAD else None
         shown = f"start:{stage}" if stage in _HAS_THREAD else ticket_shows.MARKED
-        return Want(shown, row["since"], fields, [], worker, first, "")  # fmt: skip
+        return Want(shown, row["since"], fields, [], worker, first, "")
 
 
 def _table(said: object) -> Row:
@@ -868,9 +906,7 @@ def _reason(exc: Exception) -> str:
 
 
 def leads_of(world: desk.World, repos: Collection[str]) -> Address | None:
-    return (
-        who_hears.hears(world, who_hears.belongs(world, repos)).whom if repos else None
-    )
+    return who_hears.hears(world, who_hears.belongs(world, repos)).whom if repos else None
 
 
 def _address(row: Row) -> Address:
@@ -883,9 +919,7 @@ def _part(key: str) -> str:
 
 def _branch(key: str, title: str, nth: int) -> str:
     words = "-".join(re.findall(r"[a-z0-9]+", title.lower())[:6])
-    return (
-        f"t3/{key.lower()}-{words[:40].strip('-') or 'ticket'}{f'-{nth}' * (nth > 1)}"
-    )
+    return f"t3/{key.lower()}-{words[:40].strip('-') or 'ticket'}{f'-{nth}' * (nth > 1)}"
 
 
 def heard(state: Path, said: Row) -> Row:
@@ -895,20 +929,24 @@ def heard(state: Path, said: Row) -> Row:
         key, by = str(said["key"]), str(said["by"])
         project, who = key.rpartition("-")[0], [str(one) for one in said["from"]]
         if said["what"] in ("hold", "go"):
-            if who and said["what"] == "go" and who_hears.leads(starts.world, desk.address(*who)):  # fmt: skip
-                raise handed.No("starts_not_lead", "Whoever leads a project says that, or a person. Until then no agent begins with a ticket.")  # fmt: skip
-            starts.place["held"] = {"at": starts.now, "why": str(said["text"])} if said["what"] == "hold" else None  # fmt: skip
+            if who and said["what"] == "go" and who_hears.leads(starts.world, desk.address(*who)):
+                raise handed.No("starts_not_lead", "Whoever leads a project says that, or a person. Until then no agent begins with a ticket.")
+            starts.place["held"] = {"at": starts.now, "why": str(said["text"])} if said["what"] == "hold" else None
             starts.keep()
-            return "No agent begins with a ticket until `harness tickets go`. Those that have begun go on." if said["what"] == "hold" else "Marked tickets get their agents again."  # fmt: skip
+            return (
+                "No agent begins with a ticket until `harness tickets go`. Those that have begun go on."
+                if said["what"] == "hold"
+                else "Marked tickets get their agents again."
+            )
         if who and not starts.leads(project, desk.address(*who)):
-            raise handed.No("starts_not_lead", f"Whoever leads {project} says that. Nothing that an agent sets on {key} starts anybody.")  # fmt: skip
+            raise handed.No("starts_not_lead", f"Whoever leads {project} says that. Nothing that an agent sets on {key} starts anybody.")
         if not (its := starts.rules(key)):
-            raise handed.No("starts_off", f"Agents don't begin by themselves with tickets of {project}. `harness tickets starts {project}` puts that on.")  # fmt: skip
+            raise handed.No("starts_off", f"Agents don't begin by themselves with tickets of {project}. `harness tickets starts {project}` puts that on.")
         if said["what"] == "start":
             lead = who or ["", ""]
-            return starts.marks(key, its, by or "Your user", starts.now, user=not by, lead=lead, text=str(said["text"]))  # fmt: skip
+            return starts.marks(key, its, by or "Your user", starts.now, user=not by, lead=lead, text=str(said["text"]))
         if key not in starts.rows or starts.rows[key].get("over"):
-            raise handed.No("starts_nothing", f"No agent has begun with {key} by itself.")  # fmt: skip
+            raise handed.No("starts_nothing", f"No agent has begun with {key} by itself.")
         why = f": {said['text']}" if said["text"] else ""
         starts.stops(key, f"{by or 'Your user'} has stopped it{why}")
         return f"{key} is stopped. What was done until now is kept."
@@ -922,7 +960,4 @@ def leaves(kept: Mapping[str, Row]) -> dict[str, list[str]]:
         if ticket_of.KEY.fullmatch(key):
             for repo in one.get("repos", ()):
                 found.setdefault(key.rpartition("-")[0], Counter())[str(repo)] += 1
-    return {
-        project: [repo for repo, _ in its.most_common()]
-        for project, its in found.items()
-    }
+    return {project: [repo for repo, _ in its.most_common()] for project, its in found.items()}

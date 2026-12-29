@@ -84,9 +84,7 @@ class Visit:
         try:
             limit = tree.allowance(row.path for row in expected) if bounded else None
             actual = (
-                tree.inventory(path, checkout=self.checkout, limit=limit)
-                if at is None
-                else tree.inventory(path, checkout=self.checkout, limit=limit, at=at)
+                tree.inventory(path, checkout=self.checkout, limit=limit) if at is None else tree.inventory(path, checkout=self.checkout, limit=limit, at=at)
             )
             if any(row.path not in actual for row in expected):
                 return "skill_file_missing"
@@ -97,16 +95,10 @@ class Visit:
                 file = path / row.path
                 if info.st_size != row.bytes:
                     return "skill_file_size"
-                if self.snapshot and self.snapshot.reusable(
-                    file, info, pin, read_ns(clock=self.clock)
-                ):
+                if self.snapshot and self.snapshot.reusable(file, info, pin, read_ns(clock=self.clock)):
                     continue
                 self.hashed_files += 1
-                found = (
-                    tree.read(file, info, digest=True)
-                    if at is None
-                    else tree.read(Path(row.path), info, digest=True, at=at)
-                )
+                found = tree.read(file, info, digest=True) if at is None else tree.read(Path(row.path), info, digest=True, at=at)
                 if found.hex() != row.sha256:
                     return "skill_file_changed"
                 if self.snapshot:

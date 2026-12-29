@@ -9,9 +9,7 @@ from typing import Any, Final, LiteralString, cast
 HIDDEN: Final = "(a name that can hold a secret)"
 MOST: Final = 1000
 
-_CODE: Final = re.compile(
-    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b[\]PX^_]|[\x9d\x90\x98\x9e\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|\x1b[ -/]*[0-~]"
-)
+_CODE: Final = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b[\]PX^_]|[\x9d\x90\x98\x9e\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|\x1b[ -/]*[0-~]")
 _LONG_GAP: Final = re.compile(r"[^\S\n]{2,}")
 _QUOTES: Final = str.maketrans('`"', "''")
 
@@ -47,11 +45,7 @@ def _clean(text: str) -> str:
     from harness_core.history_known import Redactor
 
     said = Redactor()(text)
-    sure = (
-        [one for one in copies_allowed.in_words(said) if one.sure]
-        if "_" in said
-        else []
-    )
+    sure = [one for one in copies_allowed.in_words(said) if one.sure] if "_" in said else []
     return credential_text.without(said, credential_text.joined(sure))
 
 
@@ -70,9 +64,7 @@ def line(text: object, most: int = 300) -> str:
 @lru_cache(1 << 14)
 def _line(text: str, most: int) -> str:
     said = _without_secrets(text)
-    signs = (
-        c for c in _CODE.sub("", said) if c.isprintable() or c.isspace() or _half(c)
-    )
+    signs = (c for c in _CODE.sub("", said) if c.isprintable() or c.isspace() or _half(c))
     flat = " ".join("".join(" " if c.isspace() else c for c in signs).split())
     if flat != said:
         said = _without_secrets(flat)
@@ -82,7 +74,7 @@ def _line(text: str, most: int) -> str:
 
 def rows(text: str) -> list[str]:
     plain = _CODE.sub("", text).expandtabs().strip("\r\n")
-    return ["".join(filter(str.isprintable, one)).rstrip() for one in plain.splitlines()]  # fmt: skip
+    return ["".join(filter(str.isprintable, one)).rstrip() for one in plain.splitlines()]
 
 
 def _secret(text: str) -> bool:

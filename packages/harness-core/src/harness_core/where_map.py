@@ -37,9 +37,7 @@ CREATE VIRTUAL TABLE told USING fts5(said, content='', tokenize='porter unicode6
 """
 
 _THROUGH: Final = re.compile(r"(?<![\w$])(?=([\w$]+)\s*\??\.\s*([\w$]+))")
-_PLAINLY: Final = re.compile(
-    r"(?<![\w$.\x01])([A-Za-z_$][\w$]{3,63}+)(?![\w$])(?!\s*(?::(?!:)|=(?![=>])))"
-)
+_PLAINLY: Final = re.compile(r"(?<![\w$.\x01])([A-Za-z_$][\w$]{3,63}+)(?![\w$])(?!\s*(?::(?!:)|=(?![=>])))")
 _SHORT: Final = re.compile(r"(?<![\w$.\x01])([A-Za-z_$][\w$]{0,2})(?=\()")
 _BY_NAME: Final = re.compile(r"\bgetattr\(\s*([\w$]+)\s*,\s*[\"'](\w+)[\"']")
 _CAMEL: Final = re.compile(r"([a-z0-9])([A-Z])")
@@ -48,9 +46,7 @@ _REMARK: Final = ("#", "//", "*", "/*")
 _DOC_PYTHON: Final = re.compile(r'\s*[rR]?"""(.*?)(?:"""|\n\s*\n)', re.S)
 _FIRST: Final = (
     re.compile(r'\A(?:#!.*\n)?\s*[rR]?"""(.*?)(?:\n\s*\n|""")', re.S),
-    re.compile(
-        r"\A(?:\s*['\"]use \w+['\"];?)?\s*/\*\*?\s*(.*?)(?:\*/|\n\s*\*?\s*\n)", re.S
-    ),
+    re.compile(r"\A(?:\s*['\"]use \w+['\"];?)?\s*/\*\*?\s*(.*?)(?:\*/|\n\s*\*?\s*\n)", re.S),
     re.compile(r"\A(?:#!.*\n)?\s*(?://|#)\s*(.*)"),
 )
 
@@ -89,9 +85,7 @@ def says(text: str) -> str:
     return " ".join(found[1].replace("*", " ").split())[:200] if found else ""
 
 
-def description(
-    path: str, lines: Sequence[str], plain: Sequence[str], a: int, b: int
-) -> str:
+def description(path: str, lines: Sequence[str], plain: Sequence[str], a: int, b: int) -> str:
     below = _below(lines, plain, a, b) if path.endswith((".py", ".pyi")) else ""
     return " ".join(f"{_above(lines, a)} {below}".split())
 
@@ -103,9 +97,7 @@ def reads(path: str, text: str) -> set[int]:
 
 
 def _name(db: sqlite3.Connection, names: Iterable[str]) -> dict[str, int]:
-    db.execute(
-        "CREATE TEMP TABLE IF NOT EXISTS asked(name TEXT PRIMARY KEY) WITHOUT ROWID"
-    )
+    db.execute("CREATE TEMP TABLE IF NOT EXISTS asked(name TEXT PRIMARY KEY) WITHOUT ROWID")
     rows = [(name,) for name in dict.fromkeys(names)]
     db.executemany("INSERT OR IGNORE INTO names(name) VALUES(?)", rows)
     db.executemany("INSERT OR IGNORE INTO asked VALUES(?)", rows)
@@ -130,7 +122,7 @@ def replace(
     db.execute("CREATE TEMP TABLE IF NOT EXISTS gone(place INTEGER PRIMARY KEY)")
     db.execute("DELETE FROM gone")
     rows = [(path,) for path in gone]
-    db.executemany("INSERT INTO gone SELECT p.id FROM files f JOIN places p ON p.file = f.id WHERE f.path = ?", rows)  # fmt: skip
+    db.executemany("INSERT INTO gone SELECT p.id FROM files f JOIN places p ON p.file = f.id WHERE f.path = ?", rows)
     had = db.execute(
         "SELECT n.name FROM names n WHERE n.id IN (SELECT name FROM uses WHERE place IN (SELECT place FROM gone)"
         " UNION SELECT last FROM places WHERE id IN (SELECT place FROM gone))"
@@ -142,8 +134,8 @@ def replace(
     db.execute("DELETE FROM weak WHERE place IN (SELECT place FROM gone)")
     db.execute("DELETE FROM does WHERE place IN (SELECT place FROM gone)")
     db.execute("DELETE FROM places WHERE id IN (SELECT place FROM gone)")
-    db.executemany("DELETE FROM does WHERE place = (SELECT -id FROM files WHERE path = ?)", rows)  # fmt: skip
-    db.executemany("DELETE FROM brings WHERE file = (SELECT id FROM files WHERE path = ?)", rows)  # fmt: skip
+    db.executemany("DELETE FROM does WHERE place = (SELECT -id FROM files WHERE path = ?)", rows)
+    db.executemany("DELETE FROM brings WHERE file = (SELECT id FROM files WHERE path = ?)", rows)
     db.executemany("DELETE FROM files WHERE path = ?", rows)
     many = _take(db, files, checkout)
     _count(db)
@@ -187,17 +179,17 @@ def _parse(path: str, text: str) -> _File:
         left.difference_update(*(range(n, m + 1) for n, m in at))
         body = "\n".join("\n".join(lines[n - 1 : m]) for n, m in at)
         said = description(path, lines, whole.lines, a, b)
-        goes = {(n, of) for m, n in _THROUGH.findall(body) if n in one.names or len(n) < 4 for of in stands.get(m, ()) if of}  # fmt: skip
+        goes = {(n, of) for m, n in _THROUGH.findall(body) if n in one.names or len(n) < 4 for of in stands.get(m, ()) if of}
         if "getattr(" in body:
-            goes |= {(n, of) for m, n in _BY_NAME.findall(body) for of in stands.get(m, ()) if of}  # fmt: skip
+            goes |= {(n, of) for m, n in _BY_NAME.findall(body) for of in stands.get(m, ()) if of}
         if short:
-            called = _SHORT.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at))  # fmt: skip
-            goes |= {(n, of) for n in short.intersection(called) for of in ((reach.module(path),) if n in own else stands[n]) if of and n != one.name}  # fmt: skip
+            called = _SHORT.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at))
+            goes |= {(n, of) for n in short.intersection(called) for of in ((reach.module(path),) if n in own else stands[n]) if of and n != one.name}
         weak: frozenset[str] = frozenset()
         if maybe := one.names & mine - {n for n, _ in goes}:
-            plain = set(_PLAINLY.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at)))  # fmt: skip
+            plain = set(_PLAINLY.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at)))
             weak = frozenset(maybe - plain)
-        places.append(_Place(one.name, a, b, said[:2000], one.names, frozenset(goes), weak, where_facts.of(path, body, some), apart(body[:60_000])))  # fmt: skip
+        places.append(_Place(one.name, a, b, said[:2000], one.names, frozenset(goes), weak, where_facts.of(path, body, some), apart(body[:60_000])))
     alone = where_facts.alone(path, "\n".join(lines[n - 1] for n in sorted(left)))
     return _File(len(lines), says(text), some, tuple(places), alone)
 
@@ -248,7 +240,7 @@ def _take(
             parsed, size = cached
         else:
             parsed = _parse(path, text)
-            size = _bytes((key, (parsed, 0))) if checkout and len(text) <= left else left + 1  # fmt: skip
+            size = _bytes((key, (parsed, 0))) if checkout and len(text) <= left else left + 1
         if size <= left:
             keep[key] = parsed, size
             left -= size
@@ -266,16 +258,25 @@ def _take(
         does += [(-file, fact.what, fact.name, fact.more) for fact in parsed.alone]
     if checkout:
         _previous.checkout, _previous.parsed = checkout, keep
-    ids = _name(db, (*(n for _, names in uses for n in names), *(n for _, some in brings for both in some for n in both if n), *(n for _, *both in through for n in both), *(row[2].rpartition(".")[2] for row in rows), *(row[2] for row in known)))  # fmt: skip
-    db.executemany("INSERT INTO files VALUES(?,?,?,?,?,?)", [(i, path, ids[module], *rest) for i, path, module, *rest in known])  # fmt: skip
-    db.executemany("INSERT INTO brings VALUES(?,?,?)", [(i, ids[n], ids[of] if of else 0) for i, some in brings for n, of in some])  # fmt: skip
-    named = [(i, f, name, ids[name.rpartition(".")[2]], a, b, doc) for i, f, name, a, b, doc in rows]  # fmt: skip
+    ids = _name(
+        db,
+        (
+            *(n for _, names in uses for n in names),
+            *(n for _, some in brings for both in some for n in both if n),
+            *(n for _, *both in through for n in both),
+            *(row[2].rpartition(".")[2] for row in rows),
+            *(row[2] for row in known),
+        ),
+    )
+    db.executemany("INSERT INTO files VALUES(?,?,?,?,?,?)", [(i, path, ids[module], *rest) for i, path, module, *rest in known])
+    db.executemany("INSERT INTO brings VALUES(?,?,?)", [(i, ids[n], ids[of] if of else 0) for i, some in brings for n, of in some])
+    named = [(i, f, name, ids[name.rpartition(".")[2]], a, b, doc) for i, f, name, a, b, doc in rows]
     db.executemany("INSERT INTO places VALUES(?,?,?,?,?,?,?)", named)
-    db.executemany("INSERT INTO uses VALUES(?,?)", sorted((ids[n], i) for i, names in uses for n in names))  # fmt: skip
-    db.executemany("INSERT INTO through VALUES(?,?,?)", [(i, ids[n], ids[of]) for i, n, of in through])  # fmt: skip
+    db.executemany("INSERT INTO uses VALUES(?,?)", sorted((ids[n], i) for i, names in uses for n in names))
+    db.executemany("INSERT INTO through VALUES(?,?,?)", [(i, ids[n], ids[of]) for i, n, of in through])
     db.executemany("INSERT INTO weak VALUES(?,?)", [(i, ids[n]) for i, n in weak])
     db.executemany("INSERT INTO does VALUES(?,?,?,?)", does)
-    db.executemany("INSERT INTO words(rowid, name, path, doc, body) VALUES(?,?,?,?,?)", words)  # fmt: skip
+    db.executemany("INSERT INTO words(rowid, name, path, doc, body) VALUES(?,?,?,?,?)", words)
     return len(rows)
 
 
@@ -316,7 +317,7 @@ def make(db: sqlite3.Connection, repo: Path, commit: str) -> None:
     now = dict(reach.programs(repo, commit))
     fresh = [(path, blob) for path, blob in now.items() if had.get(path) != blob]
     gone = [path for path, blob in had.items() if now.get(path) != blob]
-    ever = _about(db, "ever") + replace(db, gone, ((path, now[path], text) for path, text in reach.texts(repo, fresh)))  # fmt: skip
+    ever = _about(db, "ever") + replace(db, gone, ((path, now[path], text) for path, text in reach.texts(repo, fresh)))
     _past(db, repo, commit)
     about = {"form": FORM, "commit": commit, "read": len(fresh), "ever": ever}
     db.executemany("INSERT OR REPLACE INTO about VALUES(?,?)", about.items())
@@ -350,9 +351,13 @@ def between_files(db: sqlite3.Connection) -> dict[tuple[str, str], float]:
 def known(db: sqlite3.Connection) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
     defines: dict[str, list[str]] = {}
     uses: dict[str, list[str]] = {}
-    for name, path in db.execute("SELECT DISTINCT n.name, f.path FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file WHERE n.defined <= 4 AND length(n.name) > 5"):  # fmt: skip
+    for name, path in db.execute(
+        "SELECT DISTINCT n.name, f.path FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file WHERE n.defined <= 4 AND length(n.name) > 5"
+    ):
         defines.setdefault(name, []).append(path)
-    for name, path in db.execute("SELECT DISTINCT n.name, f.path FROM names n JOIN uses u ON u.name = n.id JOIN places p ON p.id = u.place JOIN files f ON f.id = p.file WHERE n.defined = 0 AND n.used <= 40 AND length(n.name) > 5"):  # fmt: skip
+    for name, path in db.execute(
+        "SELECT DISTINCT n.name, f.path FROM names n JOIN uses u ON u.name = n.id JOIN places p ON p.id = u.place JOIN files f ON f.id = p.file WHERE n.defined = 0 AND n.used <= 40 AND length(n.name) > 5"
+    ):
         uses.setdefault(name, []).append(path)
     return defines, uses
 

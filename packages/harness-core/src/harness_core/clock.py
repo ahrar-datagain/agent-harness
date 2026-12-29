@@ -28,9 +28,7 @@ __all__ = [
 ]
 
 _NS: Final = 1_000_000_000
-_STAMP_RE: Final = re.compile(
-    r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{3})Z"
-)
+_STAMP_RE: Final = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{3})Z")
 
 
 class Clock(Protocol):
@@ -137,9 +135,7 @@ def _zone_from_timezone_file(path: str) -> zoneinfo.ZoneInfo:
     return _zone_by_key(key)
 
 
-def zone(
-    name: str | None = None, *, env: Mapping[str, str] | None = None
-) -> zoneinfo.ZoneInfo:
+def zone(name: str | None = None, *, env: Mapping[str, str] | None = None) -> zoneinfo.ZoneInfo:
     if name is None:
         return system_zone(env)
     return _zone_by_key(name)
@@ -173,17 +169,12 @@ def parse_utc_stamp(text: str) -> int:
     match = _STAMP_RE.fullmatch(text) if type(text) is str else None
     if match is None:
         raise HarnessError("clock_stamp_invalid")
-    year, month, day, hour, minute, second, millis = (
-        int(part) for part in match.groups()
-    )
+    year, month, day, hour, minute, second, millis = (int(part) for part in match.groups())
     try:
         dt.datetime(year, month, day, hour, minute, second)
     except ValueError:
         raise HarnessError("clock_stamp_invalid") from None
-    return (
-        calendar.timegm((year, month, day, hour, minute, second, 0, 0, 0)) * _NS
-        + millis * 1_000_000
-    )
+    return calendar.timegm((year, month, day, hour, minute, second, 0, 0, 0)) * _NS + millis * 1_000_000
 
 
 def format_line(epoch_s: int, tz: dt.tzinfo) -> str:
@@ -207,22 +198,14 @@ class _ClockParser(argparse.ArgumentParser):
 
 
 def _main() -> int:
-    parser = _ClockParser(
-        prog="python -m harness_core.clock", description="Print the clock line."
-    )
-    parser.add_argument(
-        "--epoch", type=int, default=None, help="seconds since the epoch (default: now)"
-    )
-    parser.add_argument(
-        "--zone", default=None, help="IANA zone name (default: the system zone)"
-    )
+    parser = _ClockParser(prog="python -m harness_core.clock", description="Print the clock line.")
+    parser.add_argument("--epoch", type=int, default=None, help="seconds since the epoch (default: now)")
+    parser.add_argument("--zone", default=None, help="IANA zone name (default: the system zone)")
     options = parser.parse_args()
     epoch: int | None = options.epoch
     name: str | None = options.zone
     tz = zone(name)
-    sys.stdout.write(
-        (format_line(epoch, tz) if epoch is not None else line(tz=tz)) + "\n"
-    )
+    sys.stdout.write((format_line(epoch, tz) if epoch is not None else line(tz=tz)) + "\n")
     return 0
 
 

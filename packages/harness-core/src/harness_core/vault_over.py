@@ -33,7 +33,7 @@ def _folder(conf: paths.HarnessPaths) -> Path:
 
 
 def there(conf: paths.HarnessPaths) -> list[Path]:
-    return [one for box in _BOXES for one in sorted(_folder(conf).glob(f"{box}.sqlite3*"))]  # fmt: skip
+    return [one for box in _BOXES for one in sorted(_folder(conf).glob(f"{box}.sqlite3*"))]
 
 
 def _rows(conf: paths.HarnessPaths, box: str, ask: str) -> list[Row]:
@@ -53,7 +53,7 @@ def _opened(conf: paths.HarnessPaths, box: str) -> dict[str, Row]:
     master, values = (conf.keys_dir / "vault.key"), dict[str, Row]()
     for row in _rows(conf, box, "SELECT id, data FROM sealed"):
         id_, mark, body = str(row["id"]), row["data"][:32], row["data"][32:]
-        seal, sign = (hmac.digest(master.read_bytes(), f"{one} {id_}".encode(), "sha256") for one in ("seal", "mark"))  # fmt: skip
+        seal, sign = (hmac.digest(master.read_bytes(), f"{one} {id_}".encode(), "sha256") for one in ("seal", "mark"))
         if hmac.compare_digest(hmac.digest(sign, body, "sha256"), mark):
             values[id_] = json.loads(_plain(body, seal))
     return values
@@ -64,8 +64,8 @@ def _plain(body: bytes, key: bytes) -> bytes:
     try:
         with open(give, "wb") as pipe:
             pipe.write(key.hex().encode() + b"\n")
-        call = ["openssl", "enc", "-aes-256-cbc", "-md", "sha256", "-pass", f"fd:{take}", "-d"]  # fmt: skip
-        return subprocess.run(call, input=body, capture_output=True, pass_fds=(take,), timeout=30, check=True).stdout  # fmt: skip
+        call = ["openssl", "enc", "-aes-256-cbc", "-md", "sha256", "-pass", f"fd:{take}", "-d"]
+        return subprocess.run(call, input=body, capture_output=True, pass_fds=(take,), timeout=30, check=True).stdout
     except FileNotFoundError:
         raise HarnessError("sealed_no_openssl") from None
     finally:
@@ -86,13 +86,13 @@ def bring(conf: paths.HarnessPaths) -> Over:
     with Server(conf, who(conf)) as v:
         out = {id_ for one in v.out() for id_ in one.get("ids", [])}
         for entry in entries:
-            all_ = [row for row in given if row["name"] == entry["name"] and not 0 < row["until"] <= now]  # fmt: skip
+            all_ = [row for row in given if row["name"] == entry["name"] and not 0 < row["until"] <= now]
             good = [row for row in all_ if row["id"] in values]
             if len(good) < len(all_) or not good or good[-1]["until"]:
                 over.lost.append(entry["name"])
             if not good:
                 continue
-            old = [_held(v, entry, row, sites.get(entry["name"], {}), values[row["id"]]) for row in good]  # fmt: skip
+            old = [_held(v, entry, row, sites.get(entry["name"], {}), values[row["id"]]) for row in good]
             came = before.get(good[-1]["id"])
             name = came["name"] if came else entry["name"]
             n += 1
@@ -110,7 +110,7 @@ def bring(conf: paths.HarnessPaths) -> Over:
                 continue
             typed += 1
             own = {"id": _own(id_)}
-            if own["id"] in out or came and _is_there(v, came["name"], [said["fields"]]):  # fmt: skip
+            if own["id"] in out or came and _is_there(v, came["name"], [said["fields"]]):
                 continue
             name = _typed(v, conf, said | own, by, at)
             over.brought.append(name)
@@ -119,7 +119,7 @@ def bring(conf: paths.HarnessPaths) -> Over:
 
 
 def _is_there(v: Server, name: str, all_: list[Row]) -> bool:
-    held = next((one for one in v.all() if one.about and name in (one.name, *one.about["was"])), None)  # fmt: skip
+    held = next((one for one in v.all() if one.about and name in (one.name, *one.about["was"])), None)
     if held is None:
         return False
     left = [{*one.values()} for one in all_]
@@ -132,12 +132,12 @@ def _is_there(v: Server, name: str, all_: list[Row]) -> bool:
 
 
 def _own(id_: str) -> str:
-    return id_[10:] if _ID.fullmatch(id_[10:]) else hashlib.sha256(id_.encode()).hexdigest()[:24]  # fmt: skip
+    return id_[10:] if _ID.fullmatch(id_[10:]) else hashlib.sha256(id_.encode()).hexdigest()[:24]
 
 
 def _held(v: Server, entry: Row, row: Row, site: Row, values: Row) -> Held:
     fields, page = cast(dict[str, bool], json.loads(row["fields"])), str(row["page"])
-    more = [one for one in json.loads(site.get("more", "[]")) if one != vault_list.origin(page)]  # fmt: skip
+    more = [one for one in json.loads(site.get("more", "[]")) if one != vault_list.origin(page)]
     shown = {one for one, hidden in fields.items() if not hidden}
     about: Row = {
         **{"kind": entry["kind"], "what": entry["what"], "projects": json.loads(entry["projects"])},
@@ -145,14 +145,14 @@ def _held(v: Server, entry: Row, row: Row, site: Row, values: Row) -> Held:
         **{"trusts": bool(site.get("trusts")), "id": _own(row["id"]), "refused": bool(row["broken_at"]), "at": row["at"], "chat": bool(row["chat"])},
         "by": [row["agent"], row["thread"], row["machine"]],
         "mark": v.mark(values, shown),
-    }  # fmt: skip
+    }
     return Held(entry["name"], 0, about, values, {})
 
 
 def _came(conf: paths.HarnessPaths, id_: str, name: str) -> None:
-    with closing(files.open_sqlite(_folder(conf) / "here.sqlite3", write=True, timeout=20)) as db:  # fmt: skip
-        db.execute("CREATE TABLE IF NOT EXISTS came(id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) STRICT")  # fmt: skip
-        db.execute("INSERT OR REPLACE INTO came(id, name, at) VALUES(?, ?, ?)", (id_, name, int(time.time())))  # fmt: skip
+    with closing(files.open_sqlite(_folder(conf) / "here.sqlite3", write=True, timeout=20)) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS came(id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) STRICT")
+        db.execute("INSERT OR REPLACE INTO came(id, name, at) VALUES(?, ?, ?)", (id_, name, int(time.time())))
         db.commit()
 
 
@@ -174,17 +174,17 @@ def _entry(v: Server, old: list[Held]) -> str:
 
 def _waiting(conf: paths.HarnessPaths) -> Iterable[tuple[str, Row | None, Who, str]]:
     values = _opened(conf, "copies")
-    for row in _rows(conf, "here", "SELECT row FROM later WHERE what = 'take' ORDER BY id"):  # fmt: skip
+    for row in _rows(conf, "here", "SELECT row FROM later WHERE what = 'take' ORDER BY id"):
         id_, by, at = cast(list[Any], json.loads(row["row"]))[:3]
         yield id_, values.get(id_), Who(*by), at
 
 
 def _typed(v: Server, conf: paths.HarnessPaths, said: Row, by: Who, at: str) -> str:
     said = said | {"named": said.get("named", not at)}
-    name = vault_list.changed(v, lambda: vault_list.take(v, by, said, trusts=False))["name"]  # fmt: skip
+    name = vault_list.changed(v, lambda: vault_list.take(v, by, said, trusts=False))["name"]
     if at:
-        with closing(files.open_sqlite(_folder(conf) / "here.sqlite3", write=True, timeout=20)) as db:  # fmt: skip
-            db.execute("INSERT OR IGNORE INTO typed(thread, at, name) VALUES(?, ?, ?)", (by.thread, at, name))  # fmt: skip
+        with closing(files.open_sqlite(_folder(conf) / "here.sqlite3", write=True, timeout=20)) as db:
+            db.execute("INSERT OR IGNORE INTO typed(thread, at, name) VALUES(?, ?, ?)", (by.thread, at, name))
             db.commit()
     return name
 
@@ -194,7 +194,7 @@ _OURS_HERE: Final = ("later", "copies", "copy_for", "seen", "came")
 
 
 def _what_lies(conf: paths.HarnessPaths) -> list[list[Row]]:
-    store = [_rows(conf, "vault", f"SELECT * FROM {one}") for one in ("entries", "given")]  # fmt: skip
+    store = [_rows(conf, "vault", f"SELECT * FROM {one}") for one in ("entries", "given")]
     sealed = [_rows(conf, box, "SELECT id FROM sealed") for box in ("values", "copies")]
     return [*store, *sealed, _rows(conf, "here", "SELECT row FROM later")]
 
@@ -215,8 +215,8 @@ def _emptied(conf: paths.HarnessPaths, before: list[list[Row]]) -> bool:
         for box in (*_BOXES, "here"):
             tables = _OURS_HERE if box == "here" else ()
             if (file := _folder(conf) / f"{box}.sqlite3").exists():
-                db = open_.enter_context(closing(files.open_sqlite(file, write=True, timeout=20, isolation_level=None)))  # fmt: skip
-                boxes.append((db, [one for one in _locked(db) if one in tables or not tables]))  # fmt: skip
+                db = open_.enter_context(closing(files.open_sqlite(file, write=True, timeout=20, isolation_level=None)))
+                boxes.append((db, [one for one in _locked(db) if one in tables or not tables]))
         if _what_lies(conf) != before:
             return False
         for db, tables in boxes:

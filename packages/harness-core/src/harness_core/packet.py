@@ -25,7 +25,7 @@ _FEW: Final = 700
 def gives_piece(text: str) -> bool:
     top = _plain(text)[:_FEW]
     its = _GIVES.search(top)
-    return bool(its and not _LATER.search(_paragraph(top, its)) and not readings.marked(top[: its.end()]))  # fmt: skip
+    return bool(its and not _LATER.search(_paragraph(top, its)) and not readings.marked(top[: its.end()]))
 
 
 def _paragraph(text: str, at: re.Match[str]) -> str:
@@ -45,9 +45,7 @@ _LONG: Final = re.compile(r" <!-- the message below has (\d+) letters -->$")
 _BELOW: Final = "\n\n---\n\n"
 _HEADS: Final = "What a person has said about it|The files and lines|What has been decided|How you handed it in|The piece before|The first order in this thread|The checkout|How it was checked last"
 _PACKETS: Final = (
-    re.compile(
-        rf"{_BELOW}(?:## (?:{_HEADS}|Your order for this piece)|Not shown here\. )"
-    ),
+    re.compile(rf"{_BELOW}(?:## (?:{_HEADS}|Your order for this piece)|Not shown here\. )"),
     re.compile(rf"{_BELOW}## (?:{_HEADS})"),
 )
 
@@ -80,7 +78,7 @@ def new_piece(message: str) -> tuple[str, str]:
 def new_ticket(text: str, keys: Collection[str]) -> str:
     rest, told = _called(_plain(text))
     for part in (told, rest):
-        named = [one for one in dict.fromkeys(ticket_of.KEY.findall(part)) if one.rpartition("-")[0] in keys]  # fmt: skip
+        named = [one for one in dict.fromkeys(ticket_of.KEY.findall(part)) if one.rpartition("-")[0] in keys]
         if named and (part is told or len(named) == 1):
             return named[0]
     return ""
@@ -91,9 +89,7 @@ _STANDING: Final = re.compile(
     r"|keep the earlier one and tell me)\b[^.\n]*\.?\s*)+",
     re.I,
 )
-_T3_OWN: Final = re.compile(
-    r"<t3_code_instructions>.*?</t3_code_instructions>\s*", re.S
-)
+_T3_OWN: Final = re.compile(r"<t3_code_instructions>.*?</t3_code_instructions>\s*", re.S)
 _LINK: Final = re.compile(r"\[([^\]\n]{1,300})\]\((?:t3-thread|file)://[^)\s]+\)")
 
 
@@ -114,10 +110,8 @@ _SHAPE: Final[Mapping[str, Mapping[str, str]]] = {
     _T3 + "provider_turns": dict.fromkeys(("thread_id", "started_at", "payload_json"), "TEXT"),
     _T3 + "subagents": dict.fromkeys(("thread_id", "status"), "TEXT"),
     _T3 + "turn_items": {**dict.fromkeys(("thread_id", "type", "payload_json"), "TEXT"), "ordinal": "INTEGER"},
-}  # fmt: skip
-_BY: Final = {
-    _T3 + "turn_items_thread_ordinal_idx": ("thread_id", "ordinal", "turn_item_id")
 }
+_BY: Final = {_T3 + "turn_items_thread_ordinal_idx": ("thread_id", "ordinal", "turn_item_id")}
 _WORKS: Final = "('pending', 'queued', 'preparing', 'starting', 'running', 'waiting')"
 _STANDS: Final = f"""
     SELECT coalesce(json_extract(t.payload_json, '$.worktreePath'), (SELECT workspace_root FROM projection_projects p WHERE p.project_id = t.project_id), '/'),
@@ -140,35 +134,37 @@ _OPENED: Final = f"""
       FROM {_T3}turn_items i INDEXED BY {_T3}turn_items_thread_ordinal_idx
      WHERE i.thread_id = ? AND i.type IN ('command_execution', 'file_change', 'dynamic_tool') ORDER BY i.ordinal DESC LIMIT 1000
 """
-_FILE: Final = re.compile(r"(?<![\w/.@+-])(?:~?/)?(?:[\w.@+-]+/)*[\w.@+-]+\.[A-Za-z]\w{0,7}\b")  # fmt: skip
+_FILE: Final = re.compile(r"(?<![\w/.@+-])(?:~?/)?(?:[\w.@+-]+/)*[\w.@+-]+\.[A-Za-z]\w{0,7}\b")
 _GOES: Final = re.compile(r"\bcd\s+[\"']?([^\s\"';&]+)")
 
 
 def along(thread: str, handed: float = 0, record: str = "") -> str:
     try:
-        with t3_runs.table_reader(_SHAPE, _BY, functions=("coalesce", "json_array_length", "json_extract", "max", "substr")) as db:  # fmt: skip
-            folder, tokens, busy, ended, last = db.execute(_STANDS, (thread,)).fetchone() or ("", 0, 0, "", "")  # fmt: skip
-            came = db.execute(_CAME, (thread,)).fetchall() if tokens > LONG and not busy else []  # fmt: skip
+        with t3_runs.table_reader(_SHAPE, _BY, functions=("coalesce", "json_array_length", "json_extract", "max", "substr")) as db:
+            folder, tokens, busy, ended, last = db.execute(_STANDS, (thread,)).fetchone() or ("", 0, 0, "", "")
+            came = db.execute(_CAME, (thread,)).fetchall() if tokens > LONG and not busy else []
             opened = db.execute(_OPENED, (thread,)).fetchall() if came else []
     except OSError, sqlite3.Error, HarnessError:
         return ""
     if not came or any(by == "user" and source != "mcp" for _, _, source, by in came):
         return ""
-    others = [(at, text) for at, text, source, _ in came[1:] if source == "mcp" and not text.startswith(who_hears.OURS)]  # fmt: skip
-    since = [at for at, text, _, _ in came if not text.startswith(who_hears.OURS) and readings.seconds(at) > handed]  # fmt: skip
+    others = [(at, text) for at, text, source, _ in came[1:] if source == "mcp" and not text.startswith(who_hears.OURS)]
+    since = [at for at, text, _, _ in came if not text.startswith(who_hears.OURS) and readings.seconds(at) > handed]
     if handed and (since or readings.seconds(ended) > handed + _ENDS_S):
         return ""
     often = Counter(name for (text,) in opened for name in _names(str(text), folder))
-    there = itertools.islice((name for name, _ in often.most_common() if os.path.isfile(name)), _FILES)  # fmt: skip
+    there = itertools.islice((name for name, _ in often.most_common() if os.path.isfile(name)), _FILES)
     parts = {
         "Your first order": _cut(came[0][1], _ORDER),
-        "What others have written to you since, the last of it": "\n\n".join(f"{at[11:16]} UTC: {_cut(text, _WORDS)}" for at, text in others[-5:]) if handed else "",
+        "What others have written to you since, the last of it": "\n\n".join(f"{at[11:16]} UTC: {_cut(text, _WORDS)}" for at, text in others[-5:])
+        if handed
+        else "",
         "Your last answer": _cut(last or "", -_ORDER),
         "The files that you had open most": "\n".join(f"- {name.removeprefix(f'{folder}/')}" for name in there),
         "Your record": record,
-    }  # fmt: skip
+    }
     head = f'You begin anew with this: your conversation had {tokens:,} tokens. It is still this same thread, so read there what is missing here: `t3_thread_read(threadId="{thread}")`.'
-    return readings.told_of("\n\n".join([head, *(f"## {name}\n\n{text}" for name, text in parts.items() if text)]))  # fmt: skip
+    return readings.told_of("\n\n".join([head, *(f"## {name}\n\n{text}" for name, text in parts.items() if text)]))
 
 
 def _cut(text: str, letters: int) -> str:
@@ -179,5 +175,5 @@ def _cut(text: str, letters: int) -> str:
 
 
 def _names(text: str, folder: str) -> set[str]:
-    places = [folder, *(os.path.join(folder, os.path.expanduser(one)) for one in _GOES.findall(text))]  # fmt: skip
-    return {os.path.normpath(os.path.join(at, os.path.expanduser(one))) for one in {*_FILE.findall(text)} for at in places}  # fmt: skip
+    places = [folder, *(os.path.join(folder, os.path.expanduser(one)) for one in _GOES.findall(text))]
+    return {os.path.normpath(os.path.join(at, os.path.expanduser(one))) for one in {*_FILE.findall(text)} for at in places}

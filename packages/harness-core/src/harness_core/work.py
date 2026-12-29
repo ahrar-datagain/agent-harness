@@ -32,9 +32,7 @@ def _reading(path: Path) -> Generator[Any]:
         conn.close()
 
 
-def items_around(
-    config: paths.HarnessPaths, workspace: Path, limit: int = -1
-) -> tuple[Path, list[sqlite3.Row]]:
+def items_around(config: paths.HarnessPaths, workspace: Path, limit: int = -1) -> tuple[Path, list[sqlite3.Row]]:
     there = radar.around(workspace)
     if there is None or not there.shared:
         return workspace, []
@@ -55,17 +53,12 @@ def _read_meta(conn: sqlite3.Connection | None) -> dict[str, str]:
     if conn is None:
         return {}
     try:
-        return {
-            str(r["key"]): str(r["value"])
-            for r in conn.execute("SELECT key, value FROM meta")
-        }
+        return {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM meta")}
     except sqlite3.Error:
         return {}
 
 
-def saved_project(
-    config: paths.HarnessPaths, workspace: Path, *, strict: bool = False
-) -> str:
+def saved_project(config: paths.HarnessPaths, workspace: Path, *, strict: bool = False) -> str:
     try:
         if strict:
             with suppress(FileNotFoundError):
@@ -103,9 +96,7 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": str(row["id"]),
         "colophon_key": str(row["colophon_key"]),
-        "colophon_workspace_id": (
-            str(row["colophon_workspace_id"]) if "colophon_workspace_id" in keys else ""
-        ),
+        "colophon_workspace_id": (str(row["colophon_workspace_id"]) if "colophon_workspace_id" in keys else ""),
         "project_key": str(row["project_key"]),
         "title": str(row["title"]),
         "status": str(row["status"]),
@@ -118,38 +109,23 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
         "branch": str(row["branch"]),
         "repo": str(row["repo"]),
         "files": [str(f) for f in _load_list(row["files_json"])],
-        "scope": work_scope.decode(str(row["scope_json"]))
-        if "scope_json" in keys
-        else {},
-        "landed_on": json.loads(row["landed_on_json"])
-        if "landed_on_json" in keys
-        else {},
+        "scope": work_scope.decode(str(row["scope_json"])) if "scope_json" in keys else {},
+        "landed_on": json.loads(row["landed_on_json"]) if "landed_on_json" in keys else {},
         "last_receipt_id": str(row["last_receipt_id"]),
         "last_tree_sha": str(row["last_tree_sha"]),
         "last_review_ref": str(row["last_review_ref"]),
         "landed_sha": str(row["landed_sha"]),
         "synced": bool(row["synced"]),
-        "pending_sync": [
-            _shown(cast(dict[str, Any], op)) if isinstance(op, dict) else op
-            for op in _load_list(row["pending_sync_json"])
-        ],
+        "pending_sync": [_shown(cast(dict[str, Any], op)) if isinstance(op, dict) else op for op in _load_list(row["pending_sync_json"])],
         "version": int(row["version"]) if "version" in row.keys() else 1,
-        "verify_start_digest": row["verify_start_digest"]
-        if "verify_start_digest" in keys
-        else None,
+        "verify_start_digest": row["verify_start_digest"] if "verify_start_digest" in keys else None,
         "created_at": int(row["created_at"]),
         "updated_at": int(row["updated_at"]),
     }
 
 
-def _ticket_failure(
-    call: str, exc: HarnessError, ruleset: leak.Ruleset | None = None, **scope: str
-) -> dict[str, str]:
-    reason = (
-        colophon_tickets.ticket_reason(exc.uncut, ruleset)
-        if isinstance(exc, colophon_tickets.TicketCallError)
-        else ""
-    )
+def _ticket_failure(call: str, exc: HarnessError, ruleset: leak.Ruleset | None = None, **scope: str) -> dict[str, str]:
+    reason = colophon_tickets.ticket_reason(exc.uncut, ruleset) if isinstance(exc, colophon_tickets.TicketCallError) else ""
     return {"call": call, **scope, "code": exc.code, "reason": reason}
 
 
@@ -173,8 +149,7 @@ def status_work(
             meta = _read_meta(conn)
             saved_proj = meta.get("project_key", "")
             rows = conn.execute(
-                "SELECT * FROM work_items WHERE status NOT IN ('done', 'landed', 'closed_unverified') "
-                "ORDER BY updated_at DESC, id DESC LIMIT ?",
+                "SELECT * FROM work_items WHERE status NOT IN ('done', 'landed', 'closed_unverified') ORDER BY updated_at DESC, id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
             local_items = [_row_to_item(r) for r in rows]
@@ -211,21 +186,15 @@ def status_work(
             projects = colophon_tickets.list_projects(binary=colophon_bin)
         except colophon_tickets.TicketCallError as exc:
             ticket_warnings.append(_ticket_failure("project_list", exc, ruleset))
-    resolved_proj, proj_source = colophon_tickets.discover_project(
-        ws, explicit=project_key, saved=saved_proj, projects=projects
-    )
+    resolved_proj, proj_source = colophon_tickets.discover_project(ws, explicit=project_key, saved=saved_proj, projects=projects)
 
     remote_issues: list[dict[str, Any]] = []
     if include_remote and online and resolved_proj:
         raw_issues: list[dict[str, Any]] = []
         try:
-            raw_issues = colophon_tickets.list_issues(
-                resolved_proj, limit=limit, binary=colophon_bin
-            )
+            raw_issues = colophon_tickets.list_issues(resolved_proj, limit=limit, binary=colophon_bin)
         except colophon_tickets.TicketCallError as exc:
-            ticket_warnings.append(
-                _ticket_failure("issue_list", exc, ruleset, project=resolved_proj)
-            )
+            ticket_warnings.append(_ticket_failure("issue_list", exc, ruleset, project=resolved_proj))
         for iss in raw_issues:
             cat = str(iss.get("status_category", "")).lower()
             if cat == "done":
@@ -258,8 +227,6 @@ def status_work(
 
 
 class LocalRefusal(HarnessError):
-    def __init__(
-        self, code: str, said: str, *, detail: Mapping[str, object] | None = None
-    ) -> None:
+    def __init__(self, code: str, said: str, *, detail: Mapping[str, object] | None = None) -> None:
         super().__init__(code, detail=detail)
         self.said = said

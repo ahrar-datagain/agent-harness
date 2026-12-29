@@ -15,9 +15,7 @@ type _Pair = tuple[Mapping[str, Any], dict[str, Any]]
 _FAILS: Final = (No, HarnessError, OSError, sqlite3.Error)
 
 
-def about(
-    config: paths.HarnessPaths, moved: Sequence[Mapping[str, Any]]
-) -> dict[str, str]:
+def about(config: paths.HarnessPaths, moved: Sequence[Mapping[str, Any]]) -> dict[str, str]:
     said: dict[str, str] = {}
     until = time.monotonic() + _SECONDS
     asks: dict[str, list[_Pair]] = defaultdict(list)
@@ -49,9 +47,7 @@ def about(
     return said
 
 
-def _over_there(
-    config: paths.HarnessPaths, name: str, those: Sequence[_Pair]
-) -> dict[str, str]:
+def _over_there(config: paths.HarnessPaths, name: str, those: Sequence[_Pair]) -> dict[str, str]:
     job = {"do": "spoken", "seconds": _SECONDS}
     job |= {"threads": [one["there"] for one, _ in those]}
     try:
@@ -60,16 +56,11 @@ def _over_there(
     except _FAILS as error:
         why = move.reason(error)
         there = {one["there"]: {"why": why} for one, _ in those}
-    return {
-        one["move"]: _compared(name, here, there[one["there"]]) for one, here in those
-    }
+    return {one["move"]: _compared(name, here, there[one["there"]]) for one, here in those}
 
 
 def _unknown(why: str) -> str:
-    return (
-        f"Nobody knows whether the old entry in T3 can be deleted: {why.removesuffix('.')}. Keep it for now, `harness move` "
-        "compares again."
-    )
+    return f"Nobody knows whether the old entry in T3 can be deleted: {why.removesuffix('.')}. Keep it for now, `harness move` compares again."
 
 
 def _compared(name: str, here: Mapping[str, Any], there: Mapping[str, Any]) -> str:
@@ -81,11 +72,7 @@ def _compared(name: str, here: Mapping[str, Any], there: Mapping[str, Any]) -> s
     ours: Counter[str] = Counter(here["said"])
     if not (total := ours.total()):
         return _unknown("T3 shows no message of it here")
-    only = [
-        f"{many:,} of {total:,} messages"
-        for many in [(ours - Counter(there["said"])).total()]
-        if many
-    ]
+    only = [f"{many:,} of {total:,} messages" for many in [(ours - Counter(there["said"])).total()] if many]
     if here["pictures"]:
         only.append(f"{here['pictures']:,} picture(s) or other files")
     if only:

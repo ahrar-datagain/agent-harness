@@ -61,10 +61,8 @@ _OF_TASKS: Final[dict[str, Mapping[str, str]]] = {
     _RUNS: _COLUMNS[_RUNS],
     _MESSAGES: dict.fromkeys(("message_id", "thread_id", "run_id", "role", "updated_at", "payload_json"), "TEXT"),
     _TASKS: dict.fromkeys(("subagent_id", "thread_id", "child_thread_id", "status", "started_at", "completed_at", "payload_json"), "TEXT"),
-}  # fmt: skip
-_BY_TASK: Final = {
-    _MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id")
 }
+_BY_TASK: Final = {_MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id")}
 _FUNCTIONS: Final = (
     *("json_extract", "json_valid", "json_array", "json_array_length", "json_type"),
     *("length", "substr", "instr"),
@@ -219,12 +217,12 @@ def _seconds(text: object) -> float:
 
 
 def _queue(db: Any, thread: str) -> tuple[list[One], str]:
-    if not db.execute(f"SELECT 1 FROM {_RUNS} INDEXED BY {_RUNS}_thread_status_idx WHERE thread_id=? AND status='queued' LIMIT 1", (thread,)).fetchone():  # fmt: skip
+    if not db.execute(f"SELECT 1 FROM {_RUNS} INDEXED BY {_RUNS}_thread_status_idx WHERE thread_id=? AND status='queued' LIMIT 1", (thread,)).fetchone():
         return [], ""
     active, *goes = db.execute(_ACTIVE, (thread,)).fetchone() or ("", None, None)
     found: list[One] = []
     for run, at, message, about in db.execute(_QUEUE, (thread,)).fetchall():
-        held, later, ready, by, sender, machine, there, its, *alone, with_, first, changed = json.loads(about)  # fmt: skip
+        held, later, ready, by, sender, machine, there, its, *alone, with_, first, changed = json.loads(about)
         found.append(
             One(
                 *(run, _seconds(at), str(message or ""), bool(held), bool(later)),
@@ -270,12 +268,10 @@ def _looked(state: Path, me: str) -> tuple[float, bool]:
 def unheard(state: Path) -> set[str]:
     of = dict.fromkeys(("run_id", "type", "status", "updated_at"), "TEXT")
     columns = {_RUNS: _COLUMNS[_RUNS], _ITEMS: {**of, "ordinal": "INTEGER"}}
-    indexes = {_RUNS + "_recovery_idx": ("status", "thread_id"), _ITEMS + "_run_ordinal_idx": ("run_id", "ordinal")}  # fmt: skip
+    indexes = {_RUNS + "_recovery_idx": ("status", "thread_id"), _ITEMS + "_run_ordinal_idx": ("run_id", "ordinal")}
     with t3_runs.table_reader(columns, indexes, functions=_FUNCTIONS) as db:
         return {
-            str(provider)
-            for thread, provider, began, last in db.execute(_WORKS)
-            if _seconds(last) - max(_looked(state, thread)[0], _seconds(began)) > OLD_S
+            str(provider) for thread, provider, began, last in db.execute(_WORKS) if _seconds(last) - max(_looked(state, thread)[0], _seconds(began)) > OLD_S
         }
 
 
@@ -320,7 +316,7 @@ def _tidy(state: Path, now: float) -> None:
             with suppress(FileNotFoundError):
                 its_ = one.stat().st_mtime, one.path
                 of.setdefault(one.name.rpartition(".")[0], []).append(its_)
-    for path in (at for its in of.values() if now - max(its)[0] > KEPT_S for _, at in its):  # fmt: skip
+    for path in (at for its in of.values() if now - max(its)[0] > KEPT_S for _, at in its):
         Path(path).unlink(missing_ok=True)
 
 
@@ -404,11 +400,8 @@ def _ways(one: One, active: str) -> str:
         drop = f"Don't drop it: it has {many}, and only T3 can give you {'that' if one.with_ == 1 else 'those'}."
     if active and one.left:
         whose, stays = _whose(one.left), one.by == "user" or one.with_
-        then = f"and leave it there. {drop}" if stays else f"and drop it only once that is done: {_call('cancel', queuedRunId=one.run)}."  # fmt: skip
-        return (
-            f"{maybe}Don't take it into this turn: it came when you worked with {whose}, and T3 would take you back to that. "
-            f"Do what it says, {then}"
-        )
+        then = f"and leave it there. {drop}" if stays else f"and drop it only once that is done: {_call('cancel', queuedRunId=one.run)}."
+        return f"{maybe}Don't take it into this turn: it came when you worked with {whose}, and T3 would take you back to that. Do what it says, {then}"
     if not active:
         return maybe + drop
     take = _call("promote_to_steer", queuedRunId=one.run, targetRunId=active)
@@ -442,14 +435,12 @@ def _show(
     new = [one for one in queue if _unread(one, shown)]
     out: list[str] = []
     if first := new[:MOST]:
-        texts = dict(
-            db.execute(_TEXTS, (json.dumps([one.message for one in first]),)).fetchall()
-        )
+        texts = dict(db.execute(_TEXTS, (json.dumps([one.message for one in first]),)).fetchall())
         senders = sorted({one.sender for one in first if one.sender})
         titles = dict(db.execute(_TITLES, (json.dumps(senders),)).fetchall())
-        known: Mapping[str, str] = _names(state) if any(one.there for one in first) else {}  # fmt: skip
+        known: Mapping[str, str] = _names(state) if any(one.there for one in first) else {}
         for one in first:
-            text = said_once.foreign(str(texts.get(one.message) or "")) or "(without a text)"  # fmt: skip
+            text = said_once.foreign(str(texts.get(one.message) or "")) or "(without a text)"
             later = ", sent for a later turn on purpose" if one.later else ""
             later += ", and changed since you read it" if one.run in shown else ""
             head = f"From {_who(one, titles, known)}, {since(now - one.at)} ago{later}:"
@@ -466,10 +457,8 @@ def _show(
     return out, len(new) > len(out)
 
 
-def _again(
-    queue: list[One], active: str, shown: dict[str, list[float]], now: float
-) -> list[str]:
-    still = [one for one in queue if one.run in shown and (not one.alone or _now(one))]  # fmt: skip
+def _again(queue: list[One], active: str, shown: dict[str, list[float]], now: float) -> list[str]:
+    still = [one for one in queue if one.run in shown and (not one.alone or _now(one))]
     if not still or now - max(shown[one.run][1] for one in still) < AGAIN_S:
         return []
     for one in still:
@@ -489,21 +478,19 @@ _CALLED_S: Final = 3600
 
 def _called(db: Any, me: str, since_: float) -> set[str]:
     at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since_))
-    return {
-        str(id_) for (ids,) in db.execute(_CALLED, (me, at)) for id_ in json.loads(ids)
-    }
+    return {str(id_) for (ids,) in db.execute(_CALLED, (me, at)) for id_ in json.loads(ids)}
 
 
 def _just_called(me: str, before: float) -> bool:
-    with suppress(ValueError, sqlite3.Error, HarnessError), t3_runs.table_reader(_OF_TASKS, _BY_TASK, functions=_FUNCTIONS) as db:  # fmt: skip
+    with suppress(ValueError, sqlite3.Error, HarnessError), t3_runs.table_reader(_OF_TASKS, _BY_TASK, functions=_FUNCTIONS) as db:
         return bool(_called(db, me, before))
     return False
 
 
-def _works_on(state: Path, me: str, kept: Row, before: float, now: float, room: int) -> list[str]:  # fmt: skip
-    told, open_ = ({id_: when for id_, when in kept.get(part, {}).items() if now - when < 2 * _CALLED_S} for part in ("works", "open"))  # fmt: skip
-    with t3_runs.table_reader(_OF_TASKS, {**_BY_TASK, _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal")}, functions=_FUNCTIONS) as db:  # fmt: skip
-        new = (_called(db, me, max(before - 60, now - _CALLED_S)) | open_.keys()) - told.keys()  # fmt: skip
+def _works_on(state: Path, me: str, kept: Row, before: float, now: float, room: int) -> list[str]:
+    told, open_ = ({id_: when for id_, when in kept.get(part, {}).items() if now - when < 2 * _CALLED_S} for part in ("works", "open"))
+    with t3_runs.table_reader(_OF_TASKS, {**_BY_TASK, _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal")}, functions=_FUNCTIONS) as db:
+        new = (_called(db, me, max(before - 60, now - _CALLED_S)) | open_.keys()) - told.keys()
         rows = db.execute(_NEVER, (json.dumps(sorted(new)),)).fetchall() if new else []
     here, its = threads.machine(), dict[tuple[str, ...], list[tuple[float, str, str]]]()
     world = desk.glimpse(state, here) if any(row[1] for row in rows) else None
@@ -514,13 +501,13 @@ def _works_on(state: Path, me: str, kept: Row, before: float, now: float, room: 
                 later.add(id_)
                 continue
             is_ = desk.state_of(world, (machine, thread))
-        goes = "works on" if is_ in _WORKS_ON else "was not stopped" if is_ in ("waiting", "completed") else ""  # fmt: skip
-        how = "taken" if taken else "read" if not machine and message in _kept_of(state, thread, "read") else ""  # fmt: skip
+        goes = "works on" if is_ in _WORKS_ON else "was not stopped" if is_ in ("waiting", "completed") else ""
+        how = "taken" if taken else "read" if not machine and message in _kept_of(state, thread, "read") else ""
         if goes:
-            its.setdefault((machine, thread, goes, how, "your" if mine else "the"), []).append((_seconds(sent), str(title or thread), id_))  # fmt: skip
+            its.setdefault((machine, thread, goes, how, "your" if mine else "the"), []).append((_seconds(sent), str(title or thread), id_))
     out: list[str] = []
     for (_, _, goes, how, whose), sent_ in its.items():
-        one, at = len(sent_) == 1, [*dict.fromkeys(desk.clock(at) for at, _, _ in sorted(sent_))]  # fmt: skip
+        one, at = len(sent_) == 1, [*dict.fromkeys(desk.clock(at) for at, _, _ in sorted(sent_))]
         when = " and ".join(at) if len(at) < 3 else f"{at[0]} to {at[-1]}"
         what = f"{whose} {'message' if one else f'{len(sent_)} messages'} of {when}"
         did = {
@@ -528,13 +515,13 @@ def _works_on(state: Path, me: str, kept: Row, before: float, now: float, room: 
             "read": f"It has read {what} and taken {'it' if one else 'them'} out of its queue",
             "": f"Only {what} {'has' if one else 'have'} left its queue",
         }[how]
-        line = f'"{threads.one_line(sent_[0][1], 90)}" {goes}. {did}, and T3 calls that "cancelled".'  # fmt: skip
+        line = f'"{threads.one_line(sent_[0][1], 90)}" {goes}. {did}, and T3 calls that "cancelled".'
         if out and sum(map(len, [*out, line])) > room:
             later |= {id_ for *_, id_ in sent_}
         else:
             out.append(line)
     kept["works"] = told | dict.fromkeys(new - later, now)
-    kept["open"] = {id_: when for id_ in later if now - (when := open_.get(id_, now)) < _CALLED_S}  # fmt: skip
+    kept["open"] = {id_: when for id_ in later if now - (when := open_.get(id_, now)) < _CALLED_S}
     return out
 
 
@@ -542,7 +529,7 @@ def _anew(state: Path, me: str, run: str) -> str:
     now, shown = time.time(), dict[str, list[float]]()
     with _kept(state, me) as kept, _reader() as db:
         queue, active = _queue(db, me)
-        out, _ = _show(db, [one for one in queue if one.run == run], active, shown, ROOM[""], now, state)  # fmt: skip
+        out, _ = _show(db, [one for one in queue if one.run == run], active, shown, ROOM[""], now, state)
         if kept is not None:
             kept["shown"] = {**kept.get("shown", {}), **shown}
     return "\n".join(out)
@@ -552,7 +539,7 @@ def drop(run: str) -> tuple[bool, str]:
     from harness_core import move_t3, paths
 
     if not (me := os.environ.get("T3CODE_THREAD_ID", "")):
-        return False, "Only the thread for which a message waits can drop it, and nothing here says which thread this is."  # fmt: skip
+        return False, "Only the thread for which a message waits can drop it, and nothing here says which thread this is."
     columns = {**_OF_TASKS, _MESSAGES: _COLUMNS[_MESSAGES]}
     state = paths.resolve().state
     seen = _seen(_kept_of(state, me, "shown").get(run))
@@ -565,7 +552,7 @@ def drop(run: str) -> tuple[bool, str]:
             return (*its, _seconds(changed) > seen, str(text or ""))
 
     def may(what: Literal["go", "hush"]) -> bool:
-        return bool(row := stands()) and row[1] == ("queued" if what == "go" else "cancelled") and not row[6] and (what == "go" or row[5] == 1)  # fmt: skip
+        return bool(row := stands()) and row[1] == ("queued" if what == "go" else "cancelled") and not row[6] and (what == "go" or row[5] == 1)
 
     no = f"T3 can't be asked for that right now. Drop it with {_call('cancel', queuedRunId=run)}."
     try:
@@ -581,13 +568,16 @@ def drop(run: str) -> tuple[bool, str]:
                 move_t3.drop(thread, run, parent, task, may)
             row = stands() or row
         if row[1] == "queued" and row[6]:
-            return False, f"Its sender has changed it, so it stays. This is how it stands now:\n\n{_anew(state, me, run)}"  # fmt: skip
+            return False, f"Its sender has changed it, so it stays. This is how it stands now:\n\n{_anew(state, me, run)}"
     except sqlite3.Error, HarnessError:
         return False, no
     _, status, *_, changed, text = row
     if status == "cancelled":
         if changed:
-            return False, f"It is out of the queue, but its sender had just changed it, and nobody else brings you that. If a file belongs to it, ask them for it. It says now:\n{said_once.foreign(text)}"  # fmt: skip
+            return (
+                False,
+                f"It is out of the queue, but its sender had just changed it, and nobody else brings you that. If a file belongs to it, ask them for it. It says now:\n{said_once.foreign(text)}",
+            )
         return True, "It is out of the queue."
     if status != "queued":
         return False, "It has a turn of its own already. Do there what it asks for."
@@ -644,7 +634,17 @@ BESIDE: Final[Mapping[str, Callable[[Path, str, float, bool, int], str]]] = {
 AFTER_S: Final = 4
 
 
-def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool, told: list[str], later: list[Callable[[], str]] | None = None, cut: Callable[[str], object] = str) -> str:  # fmt: skip
+def _look(
+    state: Path,
+    me: str,
+    room: int,
+    now: float,
+    always: bool,
+    first: bool,
+    told: list[str],
+    later: list[Callable[[], str]] | None = None,
+    cut: Callable[[str], object] = str,
+) -> str:
     began = time.monotonic()
     before, _ = _looked(state, me)
     if not first and 0 <= now - before < EVERY_S and not _just_called(me, before):
@@ -663,21 +663,17 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
             queue, active = _queue(db, me)
             queue = [one for one in queue if not one.ready]
             waits = {one.run for one in queue}
-            shown: dict[str, list[float]] = {
-                run: at for run, at in kept.get("shown", {}).items() if run in waits
-            }
+            shown: dict[str, list[float]] = {run: at for run, at in kept.get("shown", {}).items() if run in waits}
             alive, theirs = _others(me, before) if queue else (False, set[str]())
             shown |= {run: [0.0, now] for run in theirs & waits - shown.keys()}
             if queue and not alive:
-                out, more = _show(db, queue, active, shown, room - sum(len(text) + 2 for text in said), now, state)  # fmt: skip
+                out, more = _show(db, queue, active, shown, room - sum(len(text) + 2 for text in said), now, state)
                 if more:
                     _next(state, me, now, always)
                     left = sum(_unread(one, shown) for one in queue)
-                    out.append(
-                        f"{left} more come{'s' if left == 1 else ''} at your next step."
-                    )
+                    out.append(f"{left} more come{'s' if left == 1 else ''} at your next step.")
                 around = said_once.once(HEAD), said_once.once(TAIL)
-                out = [around[0], *out, around[1]] if out else _again(queue, active, shown, now)  # fmt: skip
+                out = [around[0], *out, around[1]] if out else _again(queue, active, shown, now)
             if queue and now - queue[0].at > OLD_S / 2:
                 with suppress(OSError, HarnessError):
                     if neighbours.wants(state, str(Path.home()), now):
@@ -704,14 +700,14 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
         left = room - sum(len(text) + 2 for text in [*said, *out])
 
         def notices(kept: Row, ends: float) -> str:
-            missed, ran = [one for one in kept.pop("missed", []) if one in BESIDE], "messages"  # fmt: skip
+            missed, ran = [one for one in kept.pop("missed", []) if one in BESIDE], "messages"
             order = [*missed, *(one for one in BESIDE if one not in missed)]
             try:
                 while order and time.monotonic() < ends:
                     ran = order[0]
                     with unsaid.noted(ran):
                         space = left - sum(len(text) + 2 for text in told)
-                        if space > 0 and (text := BESIDE[ran](state, me, now, first, space)):  # fmt: skip
+                        if space > 0 and (text := BESIDE[ran](state, me, now, first, space)):
                             told.append(text)
                     del order[0]
             except migration_view.Late:
@@ -727,7 +723,7 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
 
             def after() -> str:
                 with _kept(state, me) as locked:
-                    return "" if locked is None else notices(locked, time.monotonic() + AFTER_S / 2)  # fmt: skip
+                    return "" if locked is None else notices(locked, time.monotonic() + AFTER_S / 2)
 
             later.append(lambda: _in_time(after, AFTER_S))
     return "\n\n".join([*said, *out])
@@ -746,9 +742,7 @@ def _in_time(ask: Callable[[], str], limit_s: float = migration_view.LIMIT_S) ->
 
 def _helper(payload: Mapping[str, Any]) -> bool:
     root = payload.get("rootConversationId")
-    return bool(
-        payload.get("agent_id") or (root and root != payload.get("conversationId"))
-    )
+    return bool(payload.get("agent_id") or (root and root != payload.get("conversationId")))
 
 
 def at_event(
@@ -769,7 +763,7 @@ def at_event(
         mine, told = "", list[str]()
         try:
             with unsaid.noted("messages"):
-                mine = _look(state, me, room, time.time(), always, begins, told, later, cut)  # fmt: skip
+                mine = _look(state, me, room, time.time(), always, begins, told, later, cut)
                 _sets(payload, state, me, event)
         except migration_view.Late:
             cut("messages")
@@ -797,17 +791,12 @@ def _sets(payload: Mapping[str, Any], state: Path, me: str, event: str) -> None:
             to.append(who)
         if event in (STEP, "PostToolBatch") and name.endswith("t3_queue") and who != me:
             result = [call.get("tool_response"), call.get("result")]
-            if args.get("action") == "cancel" and _answer(
-                result, has=frozenset({"sequence"})
-            ):
+            if args.get("action") == "cancel" and _answer(result, has=frozenset({"sequence"})):
                 taken[desk.key(args["queuedRunId"], me)] = args
     if taken:
         desk.note(state, taken, now, desk.HOOK_S)
         here = threads.machine()
-        for who in {
-            a["threadId"] if a.get("environmentId") in (None, here) else ""
-            for a in taken.values()
-        }:
+        for who in {a["threadId"] if a.get("environmentId") in (None, here) else "" for a in taken.values()}:
             if not who:
                 desk.spread(state, now)
             elif folder(state).is_dir():
@@ -817,7 +806,7 @@ def _sets(payload: Mapping[str, Any], state: Path, me: str, event: str) -> None:
     with _kept(state, me) as kept:
         if kept is not None:
             before: dict[str, float] = kept.get("set", {})
-            kept["set"] = {id_: at for id_, at in before.items() if now - at < OLD_S} | dict.fromkeys(to, now)  # fmt: skip
+            kept["set"] = {id_: at for id_, at in before.items() if now - at < OLD_S} | dict.fromkeys(to, now)
 
 
 _SENT: Final = frozenset({"delivery", "threadId"})
@@ -866,9 +855,7 @@ def _apart(args: Row, got: Row) -> str:
     return _TASK if got.get("taskId") else ""
 
 
-_HAND_IN: Final = re.compile(
-    r"\b(?:hand(?:ed)?[ -]in|ready|done|finished|completed)\b", re.I
-)
+_HAND_IN: Final = re.compile(r"\b(?:hand(?:ed)?[ -]in|ready|done|finished|completed)\b", re.I)
 _COMMIT: Final = re.compile(r"\b[0-9a-f]{7,40}\b", re.I)
 _URGENT: Final = re.compile(
     r"[?？]|\b(?:stuck|blocked|failed|failure|error|wrong|stop|hold|don['’]t|do not|must not|cannot|"
@@ -895,11 +882,7 @@ def _report(state: Path, me: str, to: threads.Address, text: str, now: float) ->
         if not lead or world.now(lead) != threads.follow(world.moves, to):
             return ""
         words = threads.one_line(text, desk.LETTERS + 1)
-        call = (
-            screen.command("harness desk say {}", words)
-            if len(words) <= desk.LETTERS
-            else ""
-        )
+        call = screen.command("harness desk say {}", words) if len(words) <= desk.LETTERS else ""
         call = call or 'harness desk say "What changed in one line"'
         if _HAND_IN.search(text):
             call += ' --ready --asked "..." --seen "..." --not-done "..." --different "..." --people "..."'
@@ -931,7 +914,7 @@ def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
         said = "\n".join(filter(None, [said, _stands(state, me, now, args, got)]))
         text, alone = args.get("message"), _apart(args, got) or args.get("attachments")
         if isinstance(text, str) and not alone and not _helper(payload):
-            to = str(args.get("environmentId") or threads.machine()), str(got["threadId"])  # fmt: skip
+            to = str(args.get("environmentId") or threads.machine()), str(got["threadId"])
             hint = _report(state, me, to, text, now)
             said = "\n".join(filter(None, [said, hint, _theirs(state, me, now)]))
     return said
@@ -944,8 +927,8 @@ def _stands(state: Path, me: str, now: float, args: Row, got: Row) -> str:
 
     here = threads.machine()
     world = desk.glimpse(state, here)
-    to = threads.follow(world.moves, (str(args.get("environmentId") or here), str(got["threadId"])))  # fmt: skip
-    ask = next((one for one in world.asks if one.kind == desk.LIMIT and world.open(one) and threads.follow(world.moves, one.sender) == to), None)  # fmt: skip
+    to = threads.follow(world.moves, (str(args.get("environmentId") or here), str(got["threadId"])))
+    ask = next((one for one in world.asks if one.kind == desk.LIMIT and world.open(one) and threads.follow(world.moves, one.sender) == to), None)
     if not ask or ask.meanwhile == desk.AGAIN:
         return ""
     with _kept(state, me) as kept:
@@ -955,11 +938,11 @@ def _stands(state: Path, me: str, now: float, args: Row, got: Row) -> str:
     if to[0] == here:
         with _reader() as db:
             run = str(got.get("runId"))
-            works = got["delivery"] == "queued" and db.execute(_ACTIVE, (to[1],)).fetchone()  # fmt: skip
+            works = got["delivery"] == "queued" and db.execute(_ACTIVE, (to[1],)).fetchone()
             if works or (db.execute(_CHANGED, (run,)).fetchone() or [0])[0]:
                 return ""
     else:
-        said = f", as its machine has said {since(max(0.0, now - world.listed.get(to[0], now)))} ago"  # fmt: skip
+        said = f", as its machine has said {since(max(0.0, now - world.listed.get(to[0], now)))} ago"
     out = (
         f'"{ask.unit}" stands still since {desk.clock(ask.at)}{said}: {ask.text}. Your message is kept, and it reads that as soon as it goes on.'
         " So don't wait for it now, and send no second one."
@@ -969,7 +952,7 @@ def _stands(state: Path, me: str, now: float, args: Row, got: Row) -> str:
         return f"{out} You lead it."
     if lead:
         title = threads.one_line(world.titles.get(lead, ("", 0))[0], 90)
-        out += f' If it can\'t wait, write to its lead "{title}": {neighbours.send(*lead, world.states.get(lead, ""))}.'  # fmt: skip
+        out += f' If it can\'t wait, write to its lead "{title}": {neighbours.send(*lead, world.states.get(lead, ""))}.'
     return out
 
 
@@ -989,8 +972,8 @@ def _queued(state: Path, args: Row, got: Row) -> str:
         if alone:
             return f"Thread {to} gets your message {_own(alone)}. {_NOTHING}"
         if _elsewhere(state, machine, to):
-            return f"Thread {to} reads your message at one of its next steps. {_NOTHING}"  # fmt: skip
-        way = _call("promote_to_steer", environmentId=machine, threadId=to, queuedRunId=run, targetRunId="ACTIVE")  # fmt: skip
+            return f"Thread {to} reads your message at one of its next steps. {_NOTHING}"
+        way = _call("promote_to_steer", environmentId=machine, threadId=to, queuedRunId=run, targetRunId="ACTIVE")
         ask = f'`t3_thread_read(environmentId="{machine}", threadId="{to}", limit=1)`'
         return f"Thread {to} gets your message when its present turn ends. {_NOTHING} If it can't wait: {way}, with the `activeRunId` of {ask}."
     with _reader() as db:
@@ -1002,19 +985,19 @@ def _queued(state: Path, args: Row, got: Row) -> str:
     name = f'"{threads.one_line(titles.get(to, ""), 90)}"'
     alone = alone or (its.alone if its.alone in (_FRESH, _DATA, _TASK) else "")
     if any(one.held for one in queue):
-        return f"{name} was stopped, and nobody reads your message until somebody lets it go on."  # fmt: skip
+        return f"{name} was stopped, and nobody reads your message until somebody lets it go on."
     if not active:
-        return f"No turn runs in {name}, so nobody reads your message now. It waits in T3's queue."  # fmt: skip
+        return f"No turn runs in {name}, so nobody reads your message now. It waits in T3's queue."
     if alone:
         return f"{name} gets your message {_own(alone)}. {_NOTHING}"
     sees = _looked(state, to)[1]
     older = sum(one.run != run and not one.ready for one in queue)
     after = f", after {older} that came before it" if older else ""
-    when = "reads your message at one of its next steps" if sees else f"gets your message when its present turn ends{after}"  # fmt: skip
+    when = "reads your message at one of its next steps" if sees else f"gets your message when its present turn ends{after}"
     if its.left:
         return f"{name} {when}. {_NOTHING} Leave it in the queue: `promote_to_steer` would take that thread back to {_whose(its.left)}."
     way = _call("promote_to_steer", threadId=to, queuedRunId=run, targetRunId=active)
-    return f"{name} {when}. {_NOTHING}" + ("" if sees else f" If it can't wait: {way}.")  # fmt: skip
+    return f"{name} {when}. {_NOTHING}" + ("" if sees else f" If it can't wait: {way}.")
 
 
 def _elsewhere(state: Path, machine: str, thread: str) -> bool:
@@ -1029,7 +1012,7 @@ def _elsewhere(state: Path, machine: str, thread: str) -> bool:
 
 def after_sent(payload: Mapping[str, Any], state: Path) -> str:
     me = os.environ.get("T3CODE_THREAD_ID", "")
-    if not me or not asked(payload)[0].endswith(SENDS) or not neighbours.switched_on():  # fmt: skip
+    if not me or not asked(payload)[0].endswith(SENDS) or not neighbours.switched_on():
         return ""
     return _in_time(lambda: _sent(payload, state, me, time.time()))
 
@@ -1051,7 +1034,7 @@ def everywhere(state: Path) -> Row:
     with _reader() as db:
         rows = db.execute(_ALL).fetchall()
     held = {id_ for id_, _, _, blocked, idle, _ in rows if blocked or idle}
-    seen = {id_: {} if id_ in held else _kept_of(state, id_, "shown") for id_ in {row[0] for row in rows}}  # fmt: skip
+    seen = {id_: {} if id_ in held else _kept_of(state, id_, "shown") for id_ in {row[0] for row in rows}}
     unread: dict[str, list[float]] = {}
     for id_, run, at, _, _, _ in rows:
         if run not in seen[id_]:
@@ -1070,11 +1053,7 @@ def everywhere(state: Path) -> Row:
         with suppress(FileNotFoundError):
             os.utime(path, (now, now))
     return {
-        "of": {
-            id_: [len(at), min(at), int(id_ in held)]
-            for id_, at in unread.items()
-            if at
-        },
+        "of": {id_: [len(at), min(at), int(id_ in held)] for id_, at in unread.items() if at},
         "reads": sorted(reads),
         "held": sorted({row[0] for row in rows if row[3]}),
         "left": sorted({id_ for id_, *_, left in rows if left} & unread.keys()),
@@ -1086,7 +1065,7 @@ def _named(row: Row, now: float) -> str:
     late = f", as of {since(gone)} ago" if (gone := now - row["heard"]) > 600 else ""
     held = ". It was stopped, so nobody reads them" if row["held"] else ""
     many = "1 unread message waits" if n == 1 else f"{n} unread messages wait"
-    left = " Don't take them in with `promote_to_steer`: one of them would take the thread back to a provider it has left." if row.get("left") else ""  # fmt: skip
+    left = " Don't take them in with `promote_to_steer`: one of them would take the thread back to a provider it has left." if row.get("left") else ""
     return (
         f"{many} for {neighbours.called(row)} on {row['machine']}, the oldest for {since(now - row['at'])}{held}{late}.{left}"
         f" {_call('list', environmentId=row['environment'], threadId=row['thread'])}"
@@ -1094,9 +1073,7 @@ def _named(row: Row, now: float) -> str:
 
 
 def late(rows: Collection[Row], now: float) -> list[Row]:
-    return sorted(
-        (row for row in rows if now - row["at"] > OLD_S), key=lambda row: row["at"]
-    )
+    return sorted((row for row in rows if now - row["at"] > OLD_S), key=lambda row: row["at"])
 
 
 def render(rows: Collection[Row], now: float, most: int = 10) -> list[str]:
@@ -1113,9 +1090,7 @@ def brief(rows: Collection[Row], now: float, most: int = 3) -> list[str]:
     found = late(rows, now)
     out = [f"Waiting: {_named(row, now)}" for row in found[:most]]
     if len(found) > most:
-        out.append(
-            f"{len(found) - most} more threads have messages waiting: harness radar."
-        )
+        out.append(f"{len(found) - most} more threads have messages waiting: harness radar.")
     return out
 
 
@@ -1161,11 +1136,7 @@ def hook() -> None:
         said: object = json.load(sys.stdin.buffer)
         payload = cast(Row, said) if isinstance(said, dict) else {}
     me = os.environ.get("T3CODE_THREAD_ID", "")
-    if (
-        not me
-        and agent == "codex"
-        and isinstance(session := payload.get("session_id"), str)
-    ):
+    if not me and agent == "codex" and isinstance(session := payload.get("session_id"), str):
         me = _in_time(lambda: t3_runs.thread_of("codex", session))
     later = text = ""
     if event in ("PostToolBatch", STEP):
@@ -1183,7 +1154,7 @@ def hook() -> None:
         print("{}")
     elif text:
         name = "PostToolUse" if event == STEP else event
-        inbox.emit(inbox.context(name, False, said_once.plain(text)))  # fmt: skip
+        inbox.emit(inbox.context(name, False, said_once.plain(text)))
 
 
 def _card(args: Row, said: object, payload: Mapping[str, Any], agent: str) -> str:
@@ -1192,9 +1163,7 @@ def _card(args: Row, said: object, payload: Mapping[str, Any], agent: str) -> st
     folders = cast(list[object], payload.get("workspacePaths") or [""])
     for one in ("files", "file", "secretRef"):
         if got := _answer(said, has=frozenset({"status", one})):
-            return vault_take.card(
-                args, got, str(payload.get("cwd") or folders[0]), agent
-            )
+            return vault_take.card(args, got, str(payload.get("cwd") or folders[0]), agent)
     return ""
 
 

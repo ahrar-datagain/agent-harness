@@ -78,9 +78,7 @@ def _blob_path(conf: paths.HarnessPaths, name: str) -> Path:
 
 
 def _now_s(timer: clock.Clock | None = None) -> int:
-    return (
-        clock.read_ns(clock=clock.SYSTEM if timer is None else timer) // 1_000_000_000
-    )
+    return clock.read_ns(clock=clock.SYSTEM if timer is None else timer) // 1_000_000_000
 
 
 def _run_cmd(
@@ -100,9 +98,7 @@ def _run_cmd(
                 os.write(w_fd, pass_secret + b"\n")
             finally:
                 os.close(w_fd)
-            actual_argv = [
-                f"fd:{r_fd}" if part == "{PASS_FD}" else part for part in actual_argv
-            ]
+            actual_argv = [f"fd:{r_fd}" if part == "{PASS_FD}" else part for part in actual_argv]
             pass_fds = (r_fd,)
         with subprocess.Popen(
             actual_argv,
@@ -160,10 +156,7 @@ def _load_or_create_key(conf: paths.HarnessPaths) -> bytes:
         files.atomic_write(key_path, raw, mode=files.FILE_MODE, replace=False)
     info = key_path.lstat()
     _require(
-        stat.S_ISREG(info.st_mode)
-        and info.st_uid == os.geteuid()
-        and stat.S_IMODE(info.st_mode) == files.FILE_MODE
-        and info.st_nlink == 1,
+        stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == files.FILE_MODE and info.st_nlink == 1,
         "unsafe_key",
     )
     key = key_path.read_bytes()
@@ -172,12 +165,8 @@ def _load_or_create_key(conf: paths.HarnessPaths) -> bytes:
 
 
 def _derive_keys(master: bytes, salt: bytes, name: str) -> tuple[bytes, bytes]:
-    enc = hashlib.pbkdf2_hmac(
-        "sha256", master, b"enc:" + salt + name.encode(), 100_000, dklen=32
-    )
-    mac = hashlib.pbkdf2_hmac(
-        "sha256", master, b"mac:" + salt + name.encode(), 100_000, dklen=32
-    )
+    enc = hashlib.pbkdf2_hmac("sha256", master, b"enc:" + salt + name.encode(), 100_000, dklen=32)
+    mac = hashlib.pbkdf2_hmac("sha256", master, b"mac:" + salt + name.encode(), 100_000, dklen=32)
     return enc, mac
 
 
@@ -223,10 +212,7 @@ def _sealed_get(conf: paths.HarnessPaths, name: str) -> bytes:
     _require(os.path.lexists(blob), "not_found")
     info = blob.lstat()
     _require(
-        stat.S_ISREG(info.st_mode)
-        and info.st_uid == os.geteuid()
-        and stat.S_IMODE(info.st_mode) == files.FILE_MODE
-        and info.st_nlink == 1,
+        stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == files.FILE_MODE and info.st_nlink == 1,
         "unsafe_vault",
     )
     raw_data: object = json.loads(blob.read_bytes().decode("utf-8"))
@@ -238,11 +224,7 @@ def _sealed_get(conf: paths.HarnessPaths, name: str) -> bytes:
     salt_raw = data.get("salt")
     ct_raw = data.get("ct")
     mac_raw = data.get("mac")
-    if not (
-        isinstance(salt_raw, str)
-        and isinstance(ct_raw, str)
-        and isinstance(mac_raw, str)
-    ):
+    if not (isinstance(salt_raw, str) and isinstance(ct_raw, str) and isinstance(mac_raw, str)):
         raise HarnessError("creds_corrupt")
     salt = bytes.fromhex(salt_raw)
     ct = base64.b64decode(ct_raw)
@@ -281,17 +263,12 @@ def shred(path: Path, *, root: Path) -> None:
             parent.remove_file(path.name, info)
 
 
-def _backend_put(
-    conf: paths.HarnessPaths, backend: str, name: str, secret: bytes
-) -> None:
+def _backend_put(conf: paths.HarnessPaths, backend: str, name: str, secret: bytes) -> None:
     if backend == "openssl-sealed":
         _sealed_put(conf, name, secret)
     elif backend == "macos-keychain":
         encoded = base64.b64encode(secret).decode("ascii")
-        cmd_line = (
-            f"add-generic-password -U -s {shlex.quote(SERVICE)} "
-            f"-a {shlex.quote(name)} -w {shlex.quote(encoded)}\n"
-        )
+        cmd_line = f"add-generic-password -U -s {shlex.quote(SERVICE)} -a {shlex.quote(name)} -w {shlex.quote(encoded)}\n"
         res = _run_cmd(["security", "-i"], input_bytes=cmd_line.encode("utf-8"))
         _require(res.returncode == 0, "vault_write_failed")
     elif backend == "secret-service":
@@ -317,15 +294,11 @@ def _backend_get(conf: paths.HarnessPaths, backend: str, name: str) -> bytes:
     if backend == "openssl-sealed":
         return _sealed_get(conf, name)
     if backend == "macos-keychain":
-        res = _run_cmd(
-            ["security", "find-generic-password", "-s", SERVICE, "-a", name, "-w"]
-        )
+        res = _run_cmd(["security", "find-generic-password", "-s", SERVICE, "-a", name, "-w"])
         _require(res.returncode == 0, "not_found")
         return base64.b64decode(res.stdout.strip())
     if backend == "secret-service":
-        res = _run_cmd(
-            ["secret-tool", "lookup", "application", SERVICE, "harness_cred", name]
-        )
+        res = _run_cmd(["secret-tool", "lookup", "application", SERVICE, "harness_cred", name])
         _require(res.returncode == 0 and bool(res.stdout), "not_found")
         return res.stdout
     raise HarnessError("creds_backend")
@@ -349,9 +322,7 @@ def _normalize_index(raw: files.JSON) -> dict[str, Doc]:
     return {str(k): cast(Doc, v) for k, v in items.items() if isinstance(v, dict)}
 
 
-def prune_expired(
-    conf: paths.HarnessPaths, *, timer: clock.Clock | None = None
-) -> list[str]:
+def prune_expired(conf: paths.HarnessPaths, *, timer: clock.Clock | None = None) -> list[str]:
     sweep(conf)
     index_file = _index_path(conf)
     if not os.path.lexists(index_file):
@@ -479,17 +450,11 @@ def list_all(
     pruned = prune_expired(conf, timer=timer)
     now = _now_s(timer)
     items = _normalize_index(files.read_state(_index_path(conf)))
-    out = [
-        _public_meta(name, entry, now)
-        for name, entry in sorted(items.items())
-        if scope is None or entry.get("scope") == scope
-    ]
+    out = [_public_meta(name, entry, now) for name, entry in sorted(items.items()) if scope is None or entry.get("scope") == scope]
     return {"credentials": out, "pruned_expired": pruned}
 
 
-def delete(
-    conf: paths.HarnessPaths, name: str, *, timer: clock.Clock | None = None
-) -> Doc:
+def delete(conf: paths.HarnessPaths, name: str, *, timer: clock.Clock | None = None) -> Doc:
     _valid_name(name)
     prune_expired(conf, timer=timer)
     removed_backend: list[str] = []
@@ -508,9 +473,7 @@ def delete(
     return {"deleted": bool(removed_backend), "name": name}
 
 
-def reveal(
-    conf: paths.HarnessPaths, name: str, *, timer: clock.Clock | None = None
-) -> bytes:
+def reveal(conf: paths.HarnessPaths, name: str, *, timer: clock.Clock | None = None) -> bytes:
     _valid_name(name)
     prune_expired(conf, timer=timer)
     now = _now_s(timer)

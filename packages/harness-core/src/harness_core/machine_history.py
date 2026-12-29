@@ -53,17 +53,8 @@ def _save(folder: Path, now: float, cpu: float, memory: int, *, run: bool) -> bo
         os.close(fd)
 
 
-def record_run(
-    folder: Path, now: float, cpu_us: int | None, ran_s: float, peak_bytes: int | None
-) -> bool:
-    if (
-        type(cpu_us) is not int
-        or cpu_us <= 0
-        or type(peak_bytes) is not int
-        or peak_bytes <= 0
-        or type(ran_s) not in (int, float)
-        or not 0 < ran_s < math.inf
-    ):
+def record_run(folder: Path, now: float, cpu_us: int | None, ran_s: float, peak_bytes: int | None) -> bool:
+    if type(cpu_us) is not int or cpu_us <= 0 or type(peak_bytes) is not int or peak_bytes <= 0 or type(ran_s) not in (int, float) or not 0 < ran_s < math.inf:
         return False
     try:
         cpu = cpu_us / (ran_s * 1_000_000)
@@ -81,11 +72,7 @@ _DAY: Final = 24 * 3600 // INTERVAL * _SLOT.size
 
 @lru_cache(maxsize=2 * ((_SIZE + _DAY - 1) // _DAY))
 def _checked(page: bytes) -> list[tuple[float, float, float, int, float]]:
-    return [
-        _DATA.unpack(data)
-        for data, check in _SLOT.iter_unpack(page)
-        if data != _EMPTY and crc32(data) == check
-    ]
+    return [_DATA.unpack(data) for data, check in _SLOT.iter_unpack(page) if data != _EMPTY and crc32(data) == check]
 
 
 def _evidence(raw: bytes, now: float, runs: bool) -> Evidence:
@@ -96,9 +83,7 @@ def _evidence(raw: bytes, now: float, runs: bool) -> Evidence:
     ratios: list[float] = []
     end = len(raw) - len(raw) % _SLOT.size
     for offset in range(0, end, _DAY):
-        for lo, hi, cpu, memory, ratio in _checked(
-            raw[offset : min(offset + _DAY, end)]
-        ):
+        for lo, hi, cpu, memory, ratio in _checked(raw[offset : min(offset + _DAY, end)]):
             if not (start < lo <= hi <= now and 0 < cpu < math.inf and memory > 0):
                 continue
             if runs and not 0 < ratio < math.inf:

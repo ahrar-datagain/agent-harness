@@ -14,9 +14,7 @@ MAX_BUILTIN_WIDTH: Final = 8 << 10
 
 MIN_ENTRY_CHARS: Final = 3
 
-TOKEN_RE: Final = re.compile(
-    r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+|[^\W_\x00-\x7f]+"
-)
+TOKEN_RE: Final = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+|[^\W_\x00-\x7f]+")
 
 _ASCII_KEEP_LINES: Final = b"abcdefghijklmnopqrstuvwxyz0123456789\n"
 _ASCII_DROP_LINES: Final = bytes(b for b in range(128) if b not in _ASCII_KEEP_LINES)
@@ -76,12 +74,7 @@ def _source_columns(raw: str, normalized: str) -> Iterator[tuple[int, int]]:
 
 def glue(text: str) -> str:
     if text.isascii():
-        return (
-            text.lower()
-            .encode("ascii")
-            .translate(None, _ASCII_DROP_LINES)
-            .decode("ascii")
-        )
+        return text.lower().encode("ascii").translate(None, _ASCII_DROP_LINES).decode("ascii")
     return _DROP_LINES.sub("", _normalize(text).casefold())
 
 
@@ -102,11 +95,7 @@ _QUOTES: Final = str.maketrans(
 
 
 def _punctuation(gap: str) -> str:
-    return "".join(
-        "-" if c == "−" or unicodedata.category(c) == "Pd" else c
-        for c in gap.translate(_QUOTES)
-        if not c.isspace()
-    )
+    return "".join("-" if c == "−" or unicodedata.category(c) == "Pd" else c for c in gap.translate(_QUOTES) if not c.isspace())
 
 
 _UNSPACED: Final = (
@@ -126,25 +115,18 @@ _UNSPACED: Final = (
 
 
 def _unspaced(c: str) -> bool:
-    return (
-        not c.isascii() and c.isalpha() and unicodedata.block(c).startswith(_UNSPACED)
-    )
+    return not c.isascii() and c.isalpha() and unicodedata.block(c).startswith(_UNSPACED)
 
 
 def _word_edge(line: str, i: int, previous: str, gap: list[str]) -> bool:
-    if not previous or (
-        gap and any(not unicodedata.category(mark).startswith("M") for mark in gap)
-    ):
+    if not previous or (gap and any(not unicodedata.category(mark).startswith("M") for mark in gap)):
         return True
     c = line[i]
     if previous.isdigit() != c.isdigit() or _unspaced(previous) or _unspaced(c):
         return True
     if previous in "nrt" and i >= 2 and line[i - 2] == "\\":
         return True
-    return c.isupper() and (
-        previous.islower()
-        or (previous.isupper() and i + 1 < len(line) and line[i + 1].islower())
-    )
+    return c.isupper() and (previous.islower() or (previous.isupper() and i + 1 < len(line) and line[i + 1].islower()))
 
 
 type Profile = frozenset[str]
@@ -166,9 +148,7 @@ class GluedLine:
     ends: frozenset[int]
 
     @classmethod
-    def build(
-        cls, line: str, *, capture: set[str] | None = None, product: bool = False
-    ) -> Self:
+    def build(cls, line: str, *, capture: set[str] | None = None, product: bool = False) -> Self:
         raw = line
         line = _normalize(raw)
         first: set[int] = set()
@@ -211,9 +191,7 @@ class GluedLine:
                     if gap and not j:
                         joined = "".join(gap)
                         blank = joined.isspace()
-                        if not blank and (
-                            capture is not None or joined not in JOIN_SEPARATORS
-                        ):
+                        if not blank and (capture is not None or joined not in JOIN_SEPARATORS):
                             blank = any(c.isspace() for c in joined)
                             punctuation = _punctuation(joined)
                             if capture is not None:
@@ -244,9 +222,7 @@ class GluedLine:
     def token_bounds(self, a: int, b: int, *, substring: bool) -> bool:
         if b > len(self.text) or a >= b:
             return False
-        return (substring and self.spaces[b - 1] == self.spaces[a]) or (
-            a in self.starts and b in self.ends
-        )
+        return (substring and self.spaces[b - 1] == self.spaces[a]) or (a in self.starts and b in self.ends)
 
     def required(self, a: int, b: int) -> Iterator[str]:
         for n in range(self.bad[a], self.bad[b - 1]):

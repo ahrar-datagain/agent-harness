@@ -26,16 +26,12 @@ def rules(config: paths.HarnessPaths) -> leak.Ruleset | None:
     return leak.Ruleset.local(private)
 
 
-def hits(
-    ruleset: leak.Ruleset, rel: str, data: bytes, note: notes.Note
-) -> list[leak.Hit]:
+def hits(ruleset: leak.Ruleset, rel: str, data: bytes, note: notes.Note) -> list[leak.Hit]:
     from harness_core import leak
 
     named = rel.encode("utf-8", "surrogateescape") + b"\n"
     shown = f"\n{note.name}\n{note.description}\n{note.heading}"
-    return list(
-        leak.scan_text(ruleset, named + data + shown.encode(), path="note").hits
-    )
+    return list(leak.scan_text(ruleset, named + data + shown.encode(), path="note").hits)
 
 
 def named(ruleset: leak.Ruleset, text: str) -> bool:

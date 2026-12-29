@@ -42,9 +42,7 @@ class Entry:
         }
 
     def names(self, path: Path, found: Identity | None) -> bool:
-        return found == self.object and (
-            self.proof is None or proof(path, self.object) == self.proof
-        )
+        return found == self.object and (self.proof is None or proof(path, self.object) == self.proof)
 
 
 def area(dest: Destination, *, cross: bool) -> Path:
@@ -188,11 +186,7 @@ def _begun(
 ) -> Begun:
     last = listed[-1] if listed else None
     wanted = (home / record.skill for home in homes)
-    path = (
-        last.path
-        if last
-        else next((at for at in wanted if ownership.key(at) == private.name), None)
-    )
+    path = last.path if last else next((at for at in wanted if ownership.key(at) == private.name), None)
     folder = private / AREA
     if plan.cross and path is not None:
         folder = path.parent.parent / (BESIDE + private.name)
@@ -232,15 +226,11 @@ def look(state: Path, homes: Collection[Path], older: Collection[Path] = ()) -> 
             record = open_ones.get(key)
             if record is not None and record.pending is not None:
                 busy.add((key, record.pending.stage))
-                result.unfinished.append(
-                    _begun(private, record, record.pending, good, homes)
-                )
+                result.unfinished.append(_begun(private, record, record.pending, good, homes))
     beside = {place.parent for place in known if place.parent.name.startswith(BESIDE)}
     for parent in {home.parent for home in homes}:
         try:
-            beside.update(
-                parent / name for name in os.listdir(parent) if name.startswith(BESIDE)
-            )
+            beside.update(parent / name for name in os.listdir(parent) if name.startswith(BESIDE))
         except FileNotFoundError:
             continue
         except OSError:

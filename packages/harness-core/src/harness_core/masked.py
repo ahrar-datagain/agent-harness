@@ -58,12 +58,8 @@ _SAFE: Final = (
     "*",
     "()*~",
 )
-_IN_HTML: Final = tuple(
-    product(
-        ("'", "&#39;", "&#039;", "&#x27;", "&apos;"), ('"', "&#34;", "&#x22;", "&quot;")
-    )
-)
-_NUMBERS: Final = ("&#{};", "&#x{:x};", "&#x{:X};", "&#X{:X};", "&#x{:04x};", "&#x{:04X};")  # fmt: skip
+_IN_HTML: Final = tuple(product(("'", "&#39;", "&#039;", "&#x27;", "&apos;"), ('"', "&#34;", "&#x22;", "&quot;")))
+_NUMBERS: Final = ("&#{};", "&#x{:x};", "&#x{:X};", "&#X{:X};", "&#x{:04x};", "&#x{:04X};")
 _IN_HTML_TOO: Final = ("/", "/`=", "+", "+=@`")
 _IN_SCRIPT: Final = (
     "&<>",
@@ -96,12 +92,7 @@ def _in_html(one: str) -> Iterable[str]:
 
 def _in_script(one: str) -> Iterable[str]:
     for signs, shape, plain in product(_IN_SCRIPT, _IN_SCRIPT_TOO, (True, False)):
-        text = [
-            shape.format(ord(sign))
-            if sign in signs
-            else json.dumps(sign, ensure_ascii=plain)[1:-1]
-            for sign in one
-        ]
+        text = [shape.format(ord(sign)) if sign in signs else json.dumps(sign, ensure_ascii=plain)[1:-1] for sign in one]
         yield "".join(text)
         yield "".join('"' if it == '\\"' else it for it in text)
 
@@ -279,10 +270,7 @@ def run(
         raise HarnessError("command_not_allowed") from None
     with process:
         assert process.stdout is not None and process.stderr is not None
-        readers = [
-            threading.Thread(target=_pass_on, args=(pipe, to, Mask(values)))
-            for pipe, to in ((process.stdout, 1), (process.stderr, 2))
-        ]
+        readers = [threading.Thread(target=_pass_on, args=(pipe, to, Mask(values))) for pipe, to in ((process.stdout, 1), (process.stderr, 2))]
         for reader in readers:
             reader.start()
         try:

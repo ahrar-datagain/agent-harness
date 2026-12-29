@@ -14,9 +14,7 @@ from harness_core.leak.repository import OID, git
 from harness_core.skills import tree
 
 LISTED: Final = "ls-files", "-v", "--stage", "-z"
-NOT_COMPARED: Final = (
-    "Git could not compare it. Check file access and any required filter"
-)
+NOT_COMPARED: Final = "Git could not compare it. Check file access and any required filter"
 
 
 class Marked(NamedTuple):
@@ -82,9 +80,7 @@ def _location(at: Path) -> tuple[Path, tuple[int, ...]]:
     return root, alias
 
 
-def index_stamp(
-    at: Path, *, main: Path | None = None, moving: bool = False
-) -> IndexStamp:
+def index_stamp(at: Path, *, main: Path | None = None, moving: bool = False) -> IndexStamp:
     keys: list[tuple[int, ...]] = []
     root, alias = _location(at) if main or moving else (parity.checked_path(at), ())
     directory = tree.key(root.lstat())
@@ -105,9 +101,7 @@ def index_stamp(
         target, link = _location(folder / back.parent)
         registered = Path(os.path.abspath(folder / back.parent))
         listed = registered if back.is_absolute() else root
-        if back.name != ".git" or at not in (
-            (registered, root) if moving else (listed,)
-        ):
+        if back.name != ".git" or at not in ((registered, root) if moving else (listed,)):
             raise parity.UnsafeCheckout(back)
         if target != root or (alias and alias != link):
             raise parity.UnsafeCheckout(registered)
@@ -158,9 +152,7 @@ def submodules(at: Path, paths: Iterable[str]) -> tuple[dict[str, str], set[str]
                 if next(entries, None) is None:
                     continue
             index_stamp(sub)
-            raw = parity.read(
-                sub, "rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}"
-            )
+            raw = parity.read(sub, "rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}")
             root, _, head = os.fsdecode(raw).removesuffix("\n").rpartition("\n")
             if root == str(sub) and OID.fullmatch(head):
                 heads[path] = head
@@ -222,9 +214,7 @@ def ask(
                         changed.add(path)
                         if mode != staged:
                             different_mode.add(path)
-            changed.difference_update(
-                set(these.skipped + these.assumed) - different_mode
-            )
+            changed.difference_update(set(these.skipped + these.assumed) - different_mode)
             if not changed or not (check := _filtered(at, changed, env)):
                 return raw, these.unreadable
             unknown = these.unreadable | (check & different_mode)
@@ -239,9 +229,7 @@ def ask(
                         raise
             return raw, check | these.unreadable
 
-    with shown(
-        at, these, keep=unknown | these.unreadable, hide=unknown | (skip or set())
-    ) as env:
+    with shown(at, these, keep=unknown | these.unreadable, hide=unknown | (skip or set())) as env:
         raw = own_changes.ask(at, *args, env=env, warned=warned)
     return raw, unknown | these.unreadable
 
@@ -295,10 +283,7 @@ def shown(
         if keep:
             wanted.difference_update(map(os.fsencode, keep))
         empty = number(b"", kind == "sha256").encode()
-        reset = [
-            b"160000 " + oid.encode() + b" 0\t" + os.fsencode(path) + b"\0"
-            for path, oid in (these.removed or {}).items()
-        ]
+        reset = [b"160000 " + oid.encode() + b" 0\t" + os.fsencode(path) + b"\0" for path, oid in (these.removed or {}).items()]
         for row in git(Path(folder), "ls-files", "--stage", "-z", env=own).split(b"\0"):
             about, _, path = row.partition(b"\t")
             if path in wanted and about.endswith(b" 0") and about.split()[1] != empty:
@@ -336,9 +321,7 @@ def _apart(at: Path, kind: str, real: Path) -> dict[str, str]:
     for name in ("objects", "refs"):
         (at / name).mkdir(parents=True)
     (at / "HEAD").write_text("ref: refs/heads/none\n")
-    settings = (
-        f"[core]\nrepositoryformatversion = 1\n[extensions]\nobjectFormat = {kind}\n"
-    )
+    settings = f"[core]\nrepositoryformatversion = 1\n[extensions]\nobjectFormat = {kind}\n"
     (at / "config").write_text(settings)
     # The second part of the index, if it has one: https://git-scm.com/docs/git-update-index#_split_index
     for one in real.glob("sharedindex.*"):

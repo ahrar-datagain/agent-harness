@@ -81,7 +81,7 @@ class Chosen(Meant):
     pass
 
 
-_KINDS: Final = {"later": Later, "away": Away, "again": Again, "meant": Meant, "chosen": Chosen}  # fmt: skip
+_KINDS: Final = {"later": Later, "away": Away, "again": Again, "meant": Meant, "chosen": Chosen}
 
 
 def refusal(no: No) -> Row:
@@ -203,17 +203,11 @@ def goal(config: paths.HarnessPaths) -> Place | None:
     return _at(config, machines.load(config), names[0])
 
 
-def _at(
-    config: paths.HarnessPaths, known: Mapping[str, Mapping[str, Any]], name: str
-) -> Place:
-    return Place(
-        name, machines.reach(known[name]), name == neighbours.name_here(config.state)
-    )
+def _at(config: paths.HarnessPaths, known: Mapping[str, Mapping[str, Any]], name: str) -> Place:
+    return Place(name, machines.reach(known[name]), name == neighbours.name_here(config.state))
 
 
-def begin(
-    there: Machine, word: str, errors: int = subprocess.DEVNULL, of: str = "commits"
-) -> subprocess.Popen[bytes]:
+def begin(there: Machine, word: str, errors: int = subprocess.DEVNULL, of: str = "commits") -> subprocess.Popen[bytes]:
     call = f'exec "$HOME/.local/bin/harness" {of} {word}; exit 127'
     line = subprocess.Popen(
         [*there.reach, there.shell or call],
@@ -306,13 +300,9 @@ def keep(config: paths.HarnessPaths, name: str, said: Row) -> None:
     files.atomic_write(file(config, name), json.dumps(said).encode())
 
 
-def change(
-    config: paths.HarnessPaths, name: str, fn: Callable[[Row], files.JSON]
-) -> None:
+def change(config: paths.HarnessPaths, name: str, fn: Callable[[Row], files.JSON]) -> None:
     files.ensure_private_dir(file(config, name).parent, base=config.state)
-    files.update_state(
-        file(config, name), lambda said: fn(said if isinstance(said, dict) else {})
-    )
+    files.update_state(file(config, name), lambda said: fn(said if isinstance(said, dict) else {}))
 
 
 @lru_cache(1)
@@ -321,9 +311,7 @@ def _boot() -> str:
         return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     with suppress(OSError, subprocess.SubprocessError):
         asked = ("/usr/sbin/sysctl", "-n", "kern.bootsessionuuid")
-        return subprocess.run(
-            asked, capture_output=True, text=True, timeout=ANSWER_S
-        ).stdout.strip()
+        return subprocess.run(asked, capture_output=True, text=True, timeout=ANSWER_S).stdout.strip()
     return ""
 
 
@@ -379,9 +367,7 @@ def _leave(config: paths.HarnessPaths, name: str, there: Machine) -> None:
             raise No("it did not keep the secret")
     except (No, OSError) as exc:
         why = broke(line, exc)
-        raise Away(
-            f"it can't sign in to {name} to see who that is ({why}), and tries again"
-        ) from None
+        raise Away(f"it can't sign in to {name} to see who that is ({why}), and tries again") from None
     finally:
         late.cancel()
         finish_group(line)
@@ -402,13 +388,8 @@ def _short(url: str) -> str:
 
 
 def addresses(repo: Path) -> list[tuple[str, str]]:
-    raw = parity.read(
-        repo, "config", "--get-regexp", r"^remote\..*\.url$", missing=True
-    )
-    return [
-        (key.removeprefix("remote.").removesuffix(".url"), url)
-        for key, _, url in (row.partition(" ") for row in os.fsdecode(raw).splitlines())
-    ]
+    raw = parity.read(repo, "config", "--get-regexp", r"^remote\..*\.url$", missing=True)
+    return [(key.removeprefix("remote.").removesuffix(".url"), url) for key, _, url in (row.partition(" ") for row in os.fsdecode(raw).splitlines())]
 
 
 def about(repo: Path, urls: list[tuple[str, str]] | None = None) -> Row:
@@ -417,9 +398,7 @@ def about(repo: Path, urls: list[tuple[str, str]] | None = None) -> Row:
         raise Meant(f"{name} has no commit yet")
     if parity.history_cut(repo):
         raise Meant(f"{name} has only a part of its history (a shallow clone)")
-    remotes = sorted(
-        {_short(url) for _, url in (addresses(repo) if urls is None else urls)}
-    )
+    remotes = sorted({_short(url) for _, url in (addresses(repo) if urls is None else urls)})
     return {"first": first, "name": name, "remotes": remotes}
 
 
@@ -453,20 +432,13 @@ def line_names(repo: Path) -> set[str]:
         other = parity.line_override(parity.policy(repo), repo.name)
         if other:
             names.add(parity.REMOTE + other.removeprefix(parity.REMOTE))
-    return {
-        ref for ref in names if not ref.endswith("/HEAD") and goes("refs/heads/" + ref)
-    }
+    return {ref for ref in names if not ref.endswith("/HEAD") and goes("refs/heads/" + ref)}
 
 
 def tracking(repo: Path, *patterns: str) -> dict[str, str]:
     how = "--format=%(refname) %(objectname) %(symref)"
     rows = parity.read(repo, "for-each-ref", how, *patterns)
-    return {
-        name: "" if sym else oid
-        for name, oid, sym in (
-            os.fsdecode(row).split(" ", 2) for row in rows.splitlines()
-        )
-    }
+    return {name: "" if sym else oid for name, oid, sym in (os.fsdecode(row).split(" ", 2) for row in rows.splitlines())}
 
 
 def copied_lines(
@@ -488,20 +460,14 @@ def copied_lines(
             continue
         prefix = os.fsencode(f"{url}\0{ref}\0")
         with suppress(FileNotFoundError, NotADirectoryError):
-            fd = os.open(
-                store / "logs" / ref, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            )
+            fd = os.open(store / "logs" / ref, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as log:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     raise No("the log of a published name is not a file")
                 entries = deque(log, maxlen=1) if match is None else log
                 for entry in entries:
                     fields = entry.split(b" ", 2)
-                    if (
-                        len(fields) != 3
-                        or fields[1] != tip.encode()
-                        or not entry.endswith(b"\n")
-                    ):
+                    if len(fields) != 3 or fields[1] != tip.encode() or not entry.endswith(b"\n"):
                         continue
                     mark = hashlib.sha256(prefix + entry).hexdigest()
                     if match is None or mark == match[ref]:
@@ -516,14 +482,8 @@ def distances(repo: Path, other: Mapping[str, str]) -> dict[str, tuple[str, int,
     columns = " ".join(f"%(ahead-behind:{oid})" for oid in other.values())
     form = f"--format=%(refname) %(objectname) {columns}"
     raw = parity.read(repo, "for-each-ref", form, *other)
-    rows = {
-        name: (oid, counts)
-        for name, oid, *counts in (r.split() for r in os.fsdecode(raw).splitlines())
-    }
-    return {
-        name: (rows[name][0], int(rows[name][1][2 * i]), int(rows[name][1][2 * i + 1]))
-        for i, name in enumerate(other)
-    }
+    rows = {name: (oid, counts) for name, oid, *counts in (r.split() for r in os.fsdecode(raw).splitlines())}
+    return {name: (rows[name][0], int(rows[name][1][2 * i]), int(rows[name][1][2 * i + 1])) for i, name in enumerate(other)}
 
 
 def repositories(config: paths.HarnessPaths) -> dict[Path, Path]:
@@ -582,12 +542,7 @@ def find(
 ) -> Path:
     first, name = asked.get("first"), asked.get("name")
     remotes = asked.get("remotes")
-    if (
-        not isinstance(first, str)
-        or not OID.fullmatch(first)
-        or not isinstance(name, str)
-        or not isinstance(remotes, list)
-    ):
+    if not isinstance(first, str) or not OID.fullmatch(first) or not isinstance(name, str) or not isinstance(remotes, list):
         raise No("the question can't be read")
     theirs = {one for one in cast(list[object], remotes) if isinstance(one, str)}
     same = (index(config, {first}) if here is None else here).get(first)
@@ -609,10 +564,7 @@ def find(
     best = max(marks.values())
     chosen = [main for main, mark in marks.items() if mark == best]
     if not any(best):
-        raise No(
-            f"{plain(name)} has the same first commit as {chosen[0].name} there, and neither its name nor its "
-            "address"
-        )
+        raise No(f"{plain(name)} has the same first commit as {chosen[0].name} there, and neither its name nor its address")
     if len(chosen) > 1:
         both = " and ".join(str(main) for main in sorted(chosen)[:2])
         raise No(f"{plain(name)} lies there more than once: {both}")

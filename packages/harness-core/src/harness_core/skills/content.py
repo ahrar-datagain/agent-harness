@@ -37,9 +37,7 @@ _FAMILIES = (
     "device_",
     "t3_environment_",
 )
-_VERB = (
-    r"(?:Agent|Read|Write|Bash|Task|Edit|Glob|Grep|Skill|Shell|Fetch|Delegate|Search)"
-)
+_VERB = r"(?:Agent|Read|Write|Bash|Task|Edit|Glob|Grep|Skill|Shell|Fetch|Delegate|Search)"
 _CONTEXT = re.compile(
     rf"\b{_VERB}\b\s*(?:\(|[Tt]ool\b)|\b(?:[Tt]ool\s*[:=]?|[Ii]nvoke|[Cc]all|[Vv]ia)\s+{_VERB}\b"
     rf"|\|\s*\**{_VERB}\**\s*\||\b(?:functions|tools|claude|codex)\.{_VERB}\b"
@@ -47,9 +45,7 @@ _CONTEXT = re.compile(
 _CODE = re.compile(rf"\b{_VERB}\b")
 
 
-def tool_positions(
-    text: str, extra: Collection[str], regions: tuple[markdown.Span, ...]
-) -> Iterator[int]:
+def tool_positions(text: str, extra: Collection[str], regions: tuple[markdown.Span, ...]) -> Iterator[int]:
     previous = None
     for match in _TOKEN.finditer(text):
         token = match[0]
@@ -79,9 +75,7 @@ class _HTML(HTMLParser):
                 self.destinations.append((value, self.getpos()[0]))
 
 
-def _check_destination(
-    value: str, path: str, files: Collection[str], folders: Collection[str]
-) -> None:
+def _check_destination(value: str, path: str, files: Collection[str], folders: Collection[str]) -> None:
     try:
         if not value.isprintable():
             raise ValueError
@@ -89,13 +83,7 @@ def _check_destination(
         if url.scheme in ("https", "http", "mailto"):
             return
         target = unquote(url.path, errors="strict")
-        if (
-            url.scheme
-            or url.netloc
-            or target.startswith("/")
-            or "\\" in target
-            or not target.isprintable()
-        ):
+        if url.scheme or url.netloc or target.startswith("/") or "\\" in target or not target.isprintable():
             raise ValueError
         if not target:
             return
@@ -127,9 +115,7 @@ def check_text(
     folders: Collection[str] | None = None,
 ) -> list[TextIssue]:
     if folders is None:
-        folders = {
-            str(parent) for rel in files for parent in PurePosixPath(rel).parents
-        }
+        folders = {str(parent) for rel in files for parent in PurePosixPath(rel).parents}
     regions = markdown.spans(text)
     newlines = [m.start() for m in re.finditer("\n", text)]
     issues: list[TextIssue] = []
@@ -144,10 +130,7 @@ def check_text(
             issues.append(TextIssue(failure.code, number))
 
     if not path.startswith("references/hosts/"):
-        issues.extend(
-            TextIssue("skill_tool_reference", line(pos))
-            for pos in set(tool_positions(text, extra, regions))
-        )
+        issues.extend(TextIssue("skill_tool_reference", line(pos)) for pos in set(tool_positions(text, extra, regions)))
     for span in regions:
         if span.kind == "link":
             value = markdown.unescape(text[span.start : span.end])

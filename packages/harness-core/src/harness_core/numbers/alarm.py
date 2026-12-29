@@ -40,17 +40,17 @@ class Ring(NamedTuple):
 def worse(project: table.Project, key: str, until: str = "") -> Ring | None:
     kind = table.KINDS[key]
     end = later(until or project.until, -kind.lag)
-    rows = [row for row in project.cases(key, end, _BEFORE + 2) if kind.many([row[1]]) >= _ENOUGH]  # fmt: skip
+    rows = [row for row in project.cases(key, end, _BEFORE + 2) if kind.many([row[1]]) >= _ENOUGH]
     before, two = [case for _, case in rows[:-2]], [case for _, case in rows[-2:]]
     if len(two) < 2 or rows[-2][0] <= later(end, -_OLD):
         return None
     was, now = kind.value(before), kind.value(two)
-    if was is None or now is None or not kind.alike(was, now) or not all((kind.value([case]) or 0) > was for case in two):  # fmt: skip
+    if was is None or now is None or not kind.alike(was, now) or not all((kind.value([case]) or 0) > was for case in two):
         return None
     chance = sure.shuffled(before, two, kind.value)
     if chance is None or not 0 < chance <= table.CHANCE:
         return None
-    if kind.share and sure.share(round(sum(case[0] for case in two)), kind.many(two))[0] * kind.times <= was:  # fmt: skip
+    if kind.share and sure.share(round(sum(case[0] for case in two)), kind.many(two))[0] * kind.times <= was:
         return None
     return Ring(project, key, rows[-2][0], rows[-1][0], was, now)
 
@@ -62,7 +62,7 @@ def rings(said: table.Said) -> list[Ring]:
             if key == "objections" and project.name != table.ALL:
                 continue
             one = worse(project, key) if ends[key] > project.until else None
-            acted = max((days.part(m.said, "acted").get(key, [0])[0] for m in said.values()), default=0)  # fmt: skip
+            acted = max((days.part(m.said, "acted").get(key, [0])[0] for m in said.values()), default=0)
             if one and days.day_of(acted) < one.first:
                 found.append(one)
     return sorted(found, key=lambda one: -(one.now / max(one.before, 1e-9)))
@@ -82,7 +82,7 @@ def versions(config: paths.HarnessPaths, one: Ring) -> list[tuple[float, str, st
         raw = calm_git.look(at, "log", "--first-parent", "--format=%H %s", range_)
     except HarnessError:
         return []
-    said = dict(row.split(" ", 1) for row in raw.decode(errors="replace").splitlines() if " " in row)  # fmt: skip
+    said = dict(row.split(" ", 1) for row in raw.decode(errors="replace").splitlines() if " " in row)
     return [(when, commit, said.get(commit, "")) for when, commit in out]
 
 
@@ -97,14 +97,14 @@ def look(config: paths.HarnessPaths, now: float) -> list[Ring]:
     if not found or not {*names} <= {*rung.get("of", ())}:
         rung = {"of": names, "text": _text(config, found) if found else ""}
     who_hears.matter(config.state, _PART, "THE NUMBERS", str(rung["text"]))
-    who_hears.matter(config.state, f"{_PART}-go", "THE NUMBERS", _goes(said, days.day_of(now)))  # fmt: skip
+    who_hears.matter(config.state, f"{_PART}-go", "THE NUMBERS", _goes(said, days.day_of(now)))
     who_hears.matter(config.state, f"{_PART}-stopped", "THE NUMBERS", _stopped(said))
     files.update_state(note, lambda _: cast(Any, rung))
     return found
 
 
 def _goes(said: table.Said, today: str) -> str:
-    ends = {key: day for key, day in table.gone(said).items() if today < day <= later(today, 7)}  # fmt: skip
+    ends = {key: day for key, day in table.gone(said).items() if today < day <= later(today, 7)}
     if not ends:
         return ""
     when = table.date(min(ends.values()))
@@ -117,8 +117,8 @@ def _stopped(said: table.Said) -> str:
         out |= project.stopped
     if not out:
         return ""
-    named = ", ".join(f"{screen.name(name)} (since {table.date(day)})" for name, day in sorted(out.items()))  # fmt: skip
-    return f"Counts no longer although it is there, so its work is in no number: {named}. There: harness numbers count"[: desk.LETTERS]  # fmt: skip
+    named = ", ".join(f"{screen.name(name)} (since {table.date(day)})" for name, day in sorted(out.items()))
+    return f"Counts no longer although it is there, so its work is in no number: {named}. There: harness numbers count"[: desk.LETTERS]
 
 
 def _text(config: paths.HarnessPaths, found: list[Ring]) -> str:
@@ -132,7 +132,7 @@ def _text(config: paths.HarnessPaths, found: list[Ring]) -> str:
     many, what = "", ""
     if out:
         _, commit, what = out[-1]
-        many = f" {len(out)} versions can be the cause, the last {commit[:9]}" if len(out) > 1 else f" Since version {commit[:9]}"  # fmt: skip
+        many = f" {len(out)} versions can be the cause, the last {commit[:9]}" if len(out) > 1 else f" Since version {commit[:9]}"
     end = " What was in them, and three examples: harness numbers why"
     room = desk.LETTERS - len(said) - len(also) - len(many) - len(end) - 4
     title = f' "{screen.line(what)[:room]}"' if what and room > 20 else ""
@@ -141,32 +141,34 @@ def _text(config: paths.HarnessPaths, found: list[Ring]) -> str:
 
 def why(config: paths.HarnessPaths, one: Ring) -> str:
     kind = table.KINDS[one.key]
-    said = [f"{screen.name(one.project.name)}: {kind.title}, {table.amount(one.now)} on {table.date(one.first)} and {table.date(one.last)} instead of {table.amount(one.before)} in the two weeks before."]  # fmt: skip
+    said = [
+        f"{screen.name(one.project.name)}: {kind.title}, {table.amount(one.now)} on {table.date(one.first)} and {table.date(one.last)} instead of {table.amount(one.before)} in the two weeks before."
+    ]
     said.append("\nThree examples:")
     said += [f"  {line}" for line in examples(one)[:3]] or ["  none left"]
     if out := versions(config, one):
-        said.append(f"\n{len(out)} versions went out from {table.date(later(one.first, -1))} until the end of {table.date(one.first)} (UTC), the newest first:")  # fmt: skip
-        said += [f"  {commit[:9]}  {screen.line(what)}" for _, commit, what in out[: -_LISTED - 1 : -1]]  # fmt: skip
+        said.append(f"\n{len(out)} versions went out from {table.date(later(one.first, -1))} until the end of {table.date(one.first)} (UTC), the newest first:")
+        said += [f"  {commit[:9]}  {screen.line(what)}" for _, commit, what in out[: -_LISTED - 1 : -1]]
         if len(out) > _LISTED:
             said.append(f"  and {len(out) - _LISTED} more, down to {out[0][1][:9]}")
     else:
-        said.append("\nNo version of the harness is known here that went out shortly before.")  # fmt: skip
-    said.append(f"\nWhen something was done about it: harness numbers did {one.key} WHAT")  # fmt: skip
+        said.append("\nNo version of the harness is known here that went out shortly before.")
+    said.append(f"\nWhen something was done about it: harness numbers did {one.key} WHAT")
     return "\n".join(said)
 
 
 def examples(one: Ring) -> list[str]:
     found = dict[str, tuple[str, str, str]]()
     for machine, day, some in one.project.examples:
-        for first, second in some.get(one.key, ()) if day in (one.first, one.last) else ():  # fmt: skip
+        for first, second in some.get(one.key, ()) if day in (one.first, one.last) else ():
             match one.key:
                 case "objections":
-                    text = f"the answer at {days.clock(float(second))} in {move_t3.link(machine, first)}"  # fmt: skip
+                    text = f"the answer at {days.clock(float(second))} in {move_t3.link(machine, first)}"
                 case "tokens":
-                    text = f"one of those that used most: {move_t3.link(machine, first)}"  # fmt: skip
+                    text = f"one of those that used most: {move_t3.link(machine, first)}"
                 case "repaired":
-                    text = f"`git show {first[:12]}` was mended by `git show {second[:12]}`"  # fmt: skip
+                    text = f"`git show {first[:12]}` was mended by `git show {second[:12]}`"
                 case _:
-                    text = f"one of those that waited longest: `git show {first[:12]}`"  # fmt: skip
+                    text = f"one of those that waited longest: `git show {first[:12]}`"
             found[first] = max(found.get(first, ("", "", "")), (day, second, text))
-    return [f"{table.date(day)}, {text}" for day, _, text in sorted(found.values(), reverse=True)]  # fmt: skip
+    return [f"{table.date(day)}, {text}" for day, _, text in sorted(found.values(), reverse=True)]

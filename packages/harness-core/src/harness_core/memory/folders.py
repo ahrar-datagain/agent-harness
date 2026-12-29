@@ -63,9 +63,7 @@ def below(top: int, rel: str) -> Generator[int | None]:
     with contextlib.ExitStack() as stack:
         inside = None
         try:
-            inside = stack.enter_context(
-                _directories.steps(top, rel.split("/"), owner="user", missing="none")
-            )
+            inside = stack.enter_context(_directories.steps(top, rel.split("/"), owner="user", missing="none"))
         except _directories.Refused as refusal:
             if isinstance(refusal.error, PermissionError):
                 raise refusal.error from None
@@ -85,9 +83,7 @@ def marks(top: int) -> Generator[int]:
         yield where
 
 
-def listing(
-    top: int, closed: Callable[[str], bool] = notes.credential_named
-) -> Listing:
+def listing(top: int, closed: Callable[[str], bool] = notes.credential_named) -> Listing:
     found = Listing()
     pending = [""]
     while pending:

@@ -18,10 +18,7 @@ def _file(config: paths.HarnessPaths, repo: Path) -> Path:
 
 def _read(state: Any, path: Path) -> _Days:
     try:
-        return {
-            date.fromisoformat(day): {test: took(s) for test, s in those.items()}
-            for day, those in state.items()
-        }
+        return {date.fromisoformat(day): {test: took(s) for test, s in those.items()} for day, those in state.items()}
     except AttributeError, TypeError, ValueError:
         raise HarnessError("state_file_invalid", paths=[path]) from None
 
@@ -46,12 +43,8 @@ def learn(
         days = _read(state, path)
         before = {test: s for those in days.values() for test, s in those.items()}
         seen = {timed(name): s for name, s in measured.items()}
-        new = {test: round((before.get(test, s) + s) / 2, 3) for test, s in seen.items()}  # fmt: skip
-        kept = {
-            day: {test: s for test, s in those.items() if test not in new}
-            for day, those in days.items()
-            if now - day < KEPT
-        }
+        new = {test: round((before.get(test, s) + s) / 2, 3) for test, s in seen.items()}
+        kept = {day: {test: s for test, s in those.items() if test not in new} for day, those in days.items() if now - day < KEPT}
         kept[now] = kept.get(now, {}) | new
         return {day.isoformat(): those for day, those in kept.items() if those}
 

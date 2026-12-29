@@ -46,10 +46,7 @@ def _ticks(pid: int, started: int) -> int | None:
 
 
 def _agent(session: str) -> tuple[int, int] | None:
-    root = (
-        Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-        / "sessions"
-    )
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
     key = root, session
     if known := _known.get(key):
         return known
@@ -78,9 +75,7 @@ def _run(cwd: str, settings: Mapping[str, Any]) -> str:
     config = paths.resolve()
     here = Path(cwd).resolve()
     root = radar.canonical_workspace(radar.resolve_workspace(here))
-    by_root = {
-        host.place(config, name).resolve(): value for name, value in choices.items()
-    }
+    by_root = {host.place(config, name).resolve(): value for name, value in choices.items()}
     matches = [p for p in by_root if here.is_relative_to(p) or root.is_relative_to(p)]
     return by_root[max(matches, key=lambda p: len(p.parts))] if matches else ELSEWHERE
 
@@ -121,29 +116,15 @@ def record(
             "INSERT INTO spent(thread, seconds, at) VALUES(?,?,?)",
             (thread, seconds, now),
         )
-        if (
-            light
-            and seconds > HEAVY
-            and db.execute(
-                "INSERT OR IGNORE INTO advised(thread, at) VALUES(?,?)", (thread, now)
-            ).rowcount
-        ):
+        if light and seconds > HEAVY and db.execute("INSERT OR IGNORE INTO advised(thread, at) VALUES(?,?)", (thread, now)).rowcount:
             return seconds
     return 0
 
 
-def at_event(
-    state: Path, payload: Mapping[str, Any], event: str, settings: Mapping[str, Any]
-) -> str:
+def at_event(state: Path, payload: Mapping[str, Any], event: str, settings: Mapping[str, Any]) -> str:
     thread = os.environ.get("T3CODE_THREAD_ID", "")
     session = payload.get("session_id")
-    if (
-        sys.platform != "linux"
-        or not thread
-        or not isinstance(session, str)
-        or not session
-        or payload.get("agent_id")
-    ):
+    if sys.platform != "linux" or not thread or not isinstance(session, str) or not session or payload.get("agent_id"):
         return ""
     process = _agent(session)
     if not process:
@@ -170,9 +151,7 @@ def at_event(
     return f"This step used {seconds:.1f} CPU seconds. Keep this machine for light work. Run heavy commands elsewhere with `{run}`."
 
 
-def busiest(
-    state: Path, now: float, most: int, *, wait: float = 1
-) -> list[tuple[str, float]] | None:
+def busiest(state: Path, now: float, most: int, *, wait: float = 1) -> list[tuple[str, float]] | None:
     ask = """SELECT thread, sum(seconds) AS used FROM spent INDEXED BY by_time
              WHERE at > ? AND at <= ? GROUP BY thread ORDER BY used DESC, thread LIMIT ?"""
     file = listener_cost.folder(state) / "commands.sqlite3"

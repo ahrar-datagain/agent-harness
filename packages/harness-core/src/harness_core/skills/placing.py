@@ -58,9 +58,7 @@ def settle(dest: Destination, record: Receipt, timer: clock.Clock) -> Ended:
                 kept.strike(undone)
     if here is not None:
         kept.sync(dest.path.parent)
-    dest.save(
-        replace(record, pending=None) if placed else install.prior_receipt(record, plan)
-    )
+    dest.save(replace(record, pending=None) if placed else install.prior_receipt(record, plan))
     if entry is not None and entry.why == "unexpected":
         raise Unexpected(place)
     return Ended(placed, place if entry else None)
@@ -123,15 +121,7 @@ def place(
     except FileExistsError:
         raise HarnessError("skill_stage_occupied") from None
     made = _look(stage)
-    if (
-        made is None
-        or made.mode != dest.mode
-        or (
-            os.listdir(stage)
-            if made.mode == "copy"
-            else made.target != str(dest.source)
-        )
-    ):
+    if made is None or made.mode != dest.mode or (os.listdir(stage) if made.mode == "copy" else made.target != str(dest.source)):
         raise HarnessError("skill_stage_occupied")
     record = Receipt(
         dest.key,
@@ -174,17 +164,11 @@ def place(
 
 def is_ours(dest: Destination) -> bool:
     record, here = dest.read(), identify(dest.path)
-    if (
-        dest.releases_root is None
-        or record is None
-        or record.pending
-        or record.identity.mode != "copy"
-        or here != record.identity
-    ):
+    if dest.releases_root is None or record is None or record.pending or record.identity.mode != "copy" or here != record.identity:
         return False
     pin = record.release_id
     its = load(dest.releases_root / pin, pin).skills.get(dest.path.name)
-    return its is not None and Visit(None).compare(dest.path, pin, its, bounded=True) is None  # fmt: skip
+    return its is not None and Visit(None).compare(dest.path, pin, its, bounded=True) is None
 
 
 def was_moved(dest: Destination) -> bool:

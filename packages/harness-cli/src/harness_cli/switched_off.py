@@ -13,7 +13,7 @@ def wrong(root: Path, today: date) -> list[str]:
     for name, row in rows.items():
         if "decided" not in row:
             last = min(row["until"], row["entered"] + timedelta(days=3))
-            said += [f"{name} has to be on or gone since {last}"] if today > last else []  # fmt: skip
+            said += [f"{name} has to be on or gone since {last}"] if today > last else []
     return said
 
 

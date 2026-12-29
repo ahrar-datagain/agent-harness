@@ -36,7 +36,7 @@ def groups(near: Around, fine: float) -> list[set[str]]:
     names = list(near)
     group = {n: {name} for n, name in enumerate(names)}
     number = {name: n for n, name in enumerate(names)}
-    links = {number[one]: {number[other]: much for other, much in row.items()} for one, row in near.items()}  # fmt: skip
+    links = {number[one]: {number[other]: much for other, much in row.items()} for one, row in near.items()}
     inside = dict.fromkeys(links, 0.0)
     while True:
         weight = {n: sum(row.values()) + inside[n] for n, row in links.items()}
@@ -83,7 +83,7 @@ def groups(near: Around, fine: float) -> list[set[str]]:
 
 
 def _pull(near: Around, some: Collection[str], to: Collection[str]) -> float:
-    return sum(much for file in some for other, much in near[file].items() if other in to)  # fmt: skip
+    return sum(much for file in some for other, much in near[file].items() if other in to)
 
 
 @dataclass(eq=False)
@@ -93,11 +93,11 @@ class _Group:
     files: set[str]
 
 
-def _large(near: Around, size: Mapping[str, int], groups: list[set[str]], floor: float = 0) -> list[set[str]]:  # fmt: skip
+def _large(near: Around, size: Mapping[str, int], groups: list[set[str]], floor: float = 0) -> list[set[str]]:
     whole = sum(size.values())
     floor = floor or SMALLEST * whole
-    rows = [_Group(sum(size[file] for file in some), min(some), some) for some in groups]  # fmt: skip
-    rows = [row for row in rows if len(row.files) > 1 or near[row.first] or row.lines >= ALONE * whole]  # fmt: skip
+    rows = [_Group(sum(size[file] for file in some), min(some), some) for some in groups]
+    rows = [row for row in rows if len(row.files) > 1 or near[row.first] or row.lines >= ALONE * whole]
     of = {file: row for row in rows for file in row.files}
     done: list[_Group] = []
     while rows:
@@ -137,7 +137,7 @@ def group(near: Around, size: Mapping[str, int]) -> list[set[str]]:
     whole, held = sum(size.values()), {file for some in found for file in some}
     left = _folders(near.keys() - held, size)
     if sum(_lines(size, some) for some in left) > LARGE * whole:
-        found += [some for some in left if not found or _lines(size, some) >= SMALLEST * whole][: MOST - len(found)]  # fmt: skip
+        found += [some for some in left if not found or _lines(size, some) >= SMALLEST * whole][: MOST - len(found)]
     parts = divide(near, size, dict(enumerate(found)), len(found))
     return sorted(parts.values(), key=lambda some: (-_lines(size, some), min(some)))
 
@@ -147,7 +147,7 @@ def _lines(size: Mapping[str, int], some: Iterable[str]) -> int:
 
 
 def swallows(size: Mapping[str, int], parts: Iterable[Collection[str]]) -> bool:
-    return max((_lines(size, some) for some in parts), default=0) > LARGE * sum(size.values())  # fmt: skip
+    return max((_lines(size, some) for some in parts), default=0) > LARGE * sum(size.values())
 
 
 def divide(near: Around, size: Mapping[str, int], parts: Parts, next_: int) -> Parts:
@@ -158,17 +158,17 @@ def divide(near: Around, size: Mapping[str, int], parts: Parts, next_: int) -> P
             break
         found = subjects(near, size, {*parts[n]})
         of = {file: at for at, some in enumerate(found) for file in some}
-        hangs = [sum(much for file in some for other, much in near[file].items() if of.get(other, at) != at) for at, some in enumerate(found)]  # fmt: skip
+        hangs = [sum(much for file in some for other, much in near[file].items() if of.get(other, at) != at) for at, some in enumerate(found)]
         core = max(range(len(found)), key=lambda at: (hangs[at], -at), default=0)
-        out = [some for at, some in enumerate(found) if at != core and _lines(size, some) >= SMALLEST * whole]  # fmt: skip
+        out = [some for at, some in enumerate(found) if at != core and _lines(size, some) >= SMALLEST * whole]
         parts |= dict(enumerate(out[:room], next_))
         next_ += len(out[:room])
         parts[n] = parts[n].difference(*out[:room])
     return parts
 
 
-def subjects(near: Around, size: Mapping[str, int], some: Collection[str]) -> list[set[str]]:  # fmt: skip
-    inner = {file: {other: much for other, much in near[file].items() if other in some} for file in sorted(some)}  # fmt: skip
+def subjects(near: Around, size: Mapping[str, int], some: Collection[str]) -> list[set[str]]:
+    inner = {file: {other: much for other, much in near[file].items() if other in some} for file in sorted(some)}
     lines = {file: size[file] for file in inner}
     found = _large(inner, lines, groups(inner, 1.0), SMALLEST / 2 * sum(size.values()))
     found.sort(key=lambda one: (-_lines(size, one), min(one)))
@@ -229,7 +229,7 @@ def _belong(near: Around, parts: Parts) -> None:
                 pull[of[other_]] += much
         was = of[file]
         chance = weight[file] / whole
-        worth: dict[int, float] = {part: pull[part] - chance * (total[part] - weight[file] * (part == was)) for part in {*pull, was}}  # fmt: skip
+        worth: dict[int, float] = {part: pull[part] - chance * (total[part] - weight[file] * (part == was)) for part in {*pull, was}}
         to = min(worth.items(), key=lambda row: (-row[1], row[0]))[0]
         if worth[to] > worth[was] + CLEARLY * weight[file] and len(parts[was]) > 1:
             parts[was].remove(file)
@@ -241,20 +241,20 @@ def _belong(near: Around, parts: Parts) -> None:
 
 def quality(near: Around, parts: Iterable[Collection[str]]) -> float:
     whole = sum(much for row in near.values() for much in row.values()) or 1.0
-    return sum(_pull(near, some, some) / whole - (sum(sum(near[file].values()) for file in some) / whole) ** 2 for some in parts)  # fmt: skip
+    return sum(_pull(near, some, some) / whole - (sum(sum(near[file].values()) for file in some) / whole) ** 2 for some in parts)
 
 
 def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> Parts:
     floor = SMALLEST * sum(size.values())
 
     def remaining(parts: Parts) -> Parts:
-        return {n: some for n, some in parts.items() if some and _lines(size, some) >= floor / 4}  # fmt: skip
+        return {n: some for n, some in parts.items() if some and _lines(size, some) >= floor / 4}
 
     parts = remaining({n: some & near.keys() for n, some in before.items()})
     old = {file for some in parts.values() for file in some}
-    fresh = {file: {other: much for other, much in row.items() if other not in old} for file, row in near.items() if file not in old}  # fmt: skip
+    fresh = {file: {other: much for other, much in row.items() if other not in old} for file, row in near.items() if file not in old}
     for some in groups(fresh, 1.0) if fresh else []:
-        if len(parts) < MOST and sum(size[file] for file in some) >= floor and _pull(near, some, some) > _pull(near, some, old):  # fmt: skip
+        if len(parts) < MOST and sum(size[file] for file in some) >= floor and _pull(near, some, some) > _pull(near, some, old):
             parts[next_] = some
             next_ += 1
     settle(near, parts)
@@ -264,8 +264,8 @@ def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> P
         parts = left
         settle(near, parts)
     now = group(near, size)
-    no_room = len(parts) >= MOST and swallows(size, parts.values()) and not swallows(size, now)  # fmt: skip
-    if not parts or no_room or quality(near, parts.values()) < STILL_RIGHT * quality(near, now):  # fmt: skip
+    no_room = len(parts) >= MOST and swallows(size, parts.values()) and not swallows(size, now)
+    if not parts or no_room or quality(near, parts.values()) < STILL_RIGHT * quality(near, now):
         parts = match(parts, now, next_)
         settle(near, parts)
     return divide(near, size, parts, max([next_, *(n + 1 for n in parts)]))
@@ -278,10 +278,10 @@ def other(then: Collection[str], now: Collection[str]) -> float:
 
 def match(before: Parts, groups: Iterable[Collection[str]], next_: int) -> Parts:
     new = [set(some) for some in groups]
-    pairs = sorted((-len(some & was), part, n) for n, some in enumerate(new) for part, was in before.items() if some & was)  # fmt: skip
+    pairs = sorted((-len(some & was), part, n) for n, some in enumerate(new) for part, was in before.items() if some & was)
     found: dict[int, int] = {}
     for shared, part, n in pairs:
-        if n not in found and part not in found.values() and -shared * 2 > min(len(before[part]), len(new[n])):  # fmt: skip
+        if n not in found and part not in found.values() and -shared * 2 > min(len(before[part]), len(new[n])):
             found[n] = part
     for n in range(len(new)):
         if n not in found:

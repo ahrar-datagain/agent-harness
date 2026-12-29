@@ -14,9 +14,7 @@ def location() -> str:
     return base + "/agent-harness/leak-denylist.txt"
 
 
-def read(
-    explicit: Path | None = None, *, required: bool = False
-) -> tuple[leak.Denylist, str | None]:
+def read(explicit: Path | None = None, *, required: bool = False) -> tuple[leak.Denylist, str | None]:
     source = explicit or paths.resolve().leak_denylist
     if explicit is not None or required:
         return leak.Denylist.load(source), None

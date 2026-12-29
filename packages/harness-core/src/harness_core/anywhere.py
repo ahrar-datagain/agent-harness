@@ -110,9 +110,7 @@ def _recent(
     return said if fresh else None
 
 
-def _estimate(
-    hint: dict[str, Any], size: Size, needs: Sequence[str], can: Sequence[str]
-) -> Seen:
+def _estimate(hint: dict[str, Any], size: Size, needs: Sequence[str], can: Sequence[str]) -> Seen:
     reason = hint["obstacle"]
     if type(reason) is not str:
         raise ValueError
@@ -161,9 +159,7 @@ def _observe(path: Path, machine: Machine, stop: Stop) -> None:
                         started = time.monotonic()
                         at = time.time()
                         hint = ask()
-                        files.atomic_write(
-                            path, json.dumps([at, hint]).encode(), durable=False
-                        )
+                        files.atomic_write(path, json.dumps([at, hint]).encode(), durable=False)
                         if spare is None and machine.reach != ("sh", "-c"):
                             remote = replace(machine, observer=hint.get("observer", ""))
                             spare = threading.Thread(
@@ -175,9 +171,7 @@ def _observe(path: Path, machine: Machine, stop: Stop) -> None:
                         stop.wait(max(0.0, started + _POLL_S - time.monotonic()))
             except trip.Gone:
                 if not stop.is_set():
-                    files.atomic_write(
-                        path, json.dumps([time.time(), None]).encode(), durable=False
-                    )
+                    files.atomic_write(path, json.dumps([time.time(), None]).encode(), durable=False)
                 raise
             finally:
                 finish.set()
@@ -231,16 +225,12 @@ class Watch:
         new = {path: wanted[path] for path in wanted.keys() - self.active.keys()}
         for path, machine in trip.together(new).items():
             stop = Stop()
-            thread = threading.Thread(
-                target=_observe, args=(path, machine, stop), daemon=True
-            )
+            thread = threading.Thread(target=_observe, args=(path, machine, stop), daemon=True)
             thread.start()
             self.active[path] = thread, stop
 
 
-def _ask(
-    machine: Machine, size: Size, needs: Sequence[str], can: Sequence[str]
-) -> Seen:
+def _ask(machine: Machine, size: Size, needs: Sequence[str], can: Sequence[str]) -> Seen:
     try:
         view = trip.look(replace(machine, silence=ANSWER_S), size, needs, can)
         if "ceiling" not in view:
@@ -267,9 +257,7 @@ def look(
     if said is None:
         said = _direct(machines, size, needs, can)
     elif len(said) < len(machines):
-        missing = {
-            name: machine for name, machine in machines.items() if name not in said
-        }
+        missing = {name: machine for name, machine in machines.items() if name not in said}
         if all(one.why for one in said.values()):
             said |= _direct(missing, size, needs, can)
         else:
@@ -323,7 +311,7 @@ def travel(
 ) -> tuple[str, Arrival]:
     names = [name for name, one in seen.items() if one.possible]
     if not names:
-        return "", Arrival(nothing("no_room", next((one.why for one in seen.values()), "")))  # fmt: skip
+        return "", Arrival(nothing("no_room", next((one.why for one in seen.values()), "")))
     until = time.monotonic() + _ALONE_S
     lock = threading.Lock()
     won, ended = list[str](), dict[str, Arrival]()
@@ -366,10 +354,7 @@ def travel(
             if not won and index + 1 < len(names):
                 ready[index + 1].set()
 
-    threads = {
-        name: threading.Thread(target=run, args=(i, name), daemon=True)
-        for i, name in enumerate(names)
-    }
+    threads = {name: threading.Thread(target=run, args=(i, name), daemon=True) for i, name in enumerate(names)}
     for gate, (name, thread) in zip(ready, threads.items(), strict=True):
         stops[name].then(gate.set)
         stop.then(stops[name].set)
@@ -392,6 +377,4 @@ def travel(
 
 def went_away(arrival: Arrival) -> bool:
     done: Any = arrival.outcome
-    return done.outcome in ("lost", "not_started") and done.reason.startswith(
-        "connection_"
-    )
+    return done.outcome in ("lost", "not_started") and done.reason.startswith("connection_")

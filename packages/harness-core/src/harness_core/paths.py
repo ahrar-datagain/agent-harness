@@ -68,7 +68,7 @@ def t3_home(env: Mapping[str, str] | None = None, *, home: Path | None = None) -
     try:
         return move_there.t3_home(source.get("T3CODE_HOME", ""), mine)
     except move_there.No:
-        raise HarnessError("trial_reaches_real_t3", detail={"unset": "T3CODE_HOME"}) from None  # fmt: skip
+        raise HarnessError("trial_reaches_real_t3", detail={"unset": "T3CODE_HOME"}) from None
 
 
 def search_path(home: Path) -> str:
@@ -77,7 +77,7 @@ def search_path(home: Path) -> str:
 
 def look_as_an_agent() -> None:
     had = os.environ.get("PATH", "")
-    more = [one for one in search_path(_home(os.environ)).split(":") if one not in had.split(os.pathsep) and os.path.isdir(one)]  # fmt: skip
+    more = [one for one in search_path(_home(os.environ)).split(":") if one not in had.split(os.pathsep) and os.path.isdir(one)]
     if more:
         os.environ["PATH"] = os.pathsep.join([*filter(None, [had]), *more])
 
@@ -178,13 +178,8 @@ class HarnessPaths:
     def ensure_config_dir(self, path: Path) -> Path:
         return ensure_private_dir(path, base=self.config)
 
-    def roots(
-        self, projects: Mapping[str, str | os.PathLike[str]] | None = None
-    ) -> Roots:
-        named: list[tuple[str, str | os.PathLike[str]]] = [
-            (safe_name(key, what="project"), value)
-            for key, value in (projects or {}).items()
-        ]
+    def roots(self, projects: Mapping[str, str | os.PathLike[str]] | None = None) -> Roots:
+        named: list[tuple[str, str | os.PathLike[str]]] = [(safe_name(key, what="project"), value) for key, value in (projects or {}).items()]
         named += [
             ("$STATE", self.state),
             ("$CONFIG", self.config),
@@ -213,15 +208,11 @@ def resolve(
     environ: Mapping[str, str] = os.environ if env is None else env
     kind = current_platform(platform)
     home = _home(environ).resolve()
-    config = (
-        _required(_xdg(environ, "XDG_CONFIG_HOME", home / ".config")).resolve() / APP
-    )
+    config = _required(_xdg(environ, "XDG_CONFIG_HOME", home / ".config")).resolve() / APP
     if state_dir is not None:
         state = _state_override(state_dir, home)
     else:
-        state = (
-            _required(_xdg(environ, "XDG_STATE_HOME", home / ".local" / "state")) / APP
-        )
+        state = _required(_xdg(environ, "XDG_STATE_HOME", home / ".local" / "state")) / APP
     data = _required(_xdg(environ, "XDG_DATA_HOME", home / ".local" / "share")) / APP
     cache = _required(_xdg(environ, "XDG_CACHE_HOME", home / ".cache")) / APP
     runtime_base = _xdg(environ, "XDG_RUNTIME_DIR", None)

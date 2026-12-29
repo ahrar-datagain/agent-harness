@@ -49,11 +49,7 @@ def _tags(pid: int) -> Tags:
         return {}
     if b"CLAUDE_PID=" not in data or b"CLAUDE_CODE_SESSION_ID=" not in data:
         return {}
-    pairs = (
-        row.decode(errors="replace").partition("=")
-        for row in data.split(b"\0")
-        if row.startswith(b"CLAUDE_")
-    )
+    pairs = (row.decode(errors="replace").partition("=") for row in data.split(b"\0") if row.startswith(b"CLAUDE_"))
     return {name: value for name, _, value in pairs if name in _TAGS}
 
 
@@ -125,7 +121,7 @@ def after_step(session: str, agent: str, program: Sequence[str]) -> str:
         "session": session,
         "agent": agent,
     }
-    done = subprocess.run(program, input=json.dumps(asks), capture_output=True, text=True, timeout=9)  # fmt: skip
+    done = subprocess.run(program, input=json.dumps(asks), capture_output=True, text=True, timeout=9)
     if done.returncode:
         print(f"What stops leftovers ended with {done.returncode}.", file=sys.stderr)
         return ""
@@ -138,11 +134,11 @@ POLITE_S: Final = 10
 KEPT: Final = 50
 COMMAND: Final = 400
 STRANGE: Final = "nobody here knows the machine that it came from"
-_READERS: Final = frozenset(("grep", "egrep", "fgrep", "rg", "ugrep", "ug", "find", "bfs", "du", "journalctl"))  # fmt: skip
+_READERS: Final = frozenset(("grep", "egrep", "fgrep", "rg", "ugrep", "ug", "find", "bfs", "du", "journalctl"))
 _FILTERS: Final = frozenset(("head", "tail", "cut", "tr", "wc", "uniq", "sort", "cat"))
 _SMALL: Final = frozenset(("cd", "echo", "ls", "date", "pwd", "true", ":"))
 _SHELLS: Final = frozenset(("bash", "dash", "sh"))
-_FOLDERS: Final = frozenset(("", "/bin", "/usr/bin", "/usr/local/bin", "~/.local/bin", f"{Path.home()}/.local/bin"))  # fmt: skip
+_FOLDERS: Final = frozenset(("", "/bin", "/usr/bin", "/usr/local/bin", "~/.local/bin", f"{Path.home()}/.local/bin"))
 _OPTIONS: Final = {
     **dict.fromkeys(("find", "bfs"), re.compile(r"-(exec|ok|delete|rm|fprint|fls)")),
     "rg": re.compile(r"--(pre|hostname-bin)"),
@@ -155,9 +151,7 @@ _OPTIONS: Final = {
     "date": re.compile(r"--s|-[Ru]*s"),
 }
 _OPEN: Final = "\0"
-_TIMEOUT: Final = re.compile(
-    r"--(foreground|preserve-status|verbose|kill-after=.*|signal=.*)|-v"
-)
+_TIMEOUT: Final = re.compile(r"--(foreground|preserve-status|verbose|kill-after=.*|signal=.*)|-v")
 _SORTS: Final = re.compile(r"/sort\w{6}$")
 _LANGUAGE: Final = re.compile(r"(LC_[A-Z]+|LANG)=[\w.-]*")
 _TEXT: Final = re.compile(
@@ -199,7 +193,7 @@ def program(pid: int) -> Program | None:
         return None
     if fields[0] in (b"Z", b"X"):
         return None
-    return Program(pid, int(fields[19]), int(fields[1]), int(fields[3]), name, tuple(words))  # fmt: skip
+    return Program(pid, int(fields[19]), int(fields[1]), int(fields[3]), name, tuple(words))
 
 
 def _key(one: Program) -> str:
@@ -221,7 +215,7 @@ def forgotten() -> list[Program]:
     for pid in [pid for one in _managers() for pid in children(one)]:
         at = _PROC / str(pid)
         with suppress(OSError):
-            if at.stat().st_uid != os.getuid() or not stat.S_ISFIFO(os.stat(at / "fd/1").st_mode):  # fmt: skip
+            if at.stat().st_uid != os.getuid() or not stat.S_ISFIFO(os.stat(at / "fd/1").st_mode):
                 continue
             if not re.search(r"/session-[^/]+\.scope$", _group(pid)):
                 continue
@@ -234,8 +228,8 @@ def forgotten() -> list[Program]:
 
 def together(session: int) -> list[Program]:
     pids = [int(name) for name in os.listdir(_PROC) if name.isdigit()]
-    found = [program(pid) or Program(pid, _started(pid), 0, session, "?", ()) for pid in pids if _session(pid) == session]  # fmt: skip
-    return sorted((one for one in found if one.began), key=lambda one: one.name not in _SHELLS)  # fmt: skip
+    found = [program(pid) or Program(pid, _started(pid), 0, session, "?", ()) for pid in pids if _session(pid) == session]
+    return sorted((one for one in found if one.began), key=lambda one: one.name not in _SHELLS)
 
 
 def heard(all_: Sequence[Program], beside: Sequence[os.stat_result] = ()) -> bool:
@@ -248,9 +242,9 @@ def heard(all_: Sequence[Program], beside: Sequence[os.stat_result] = ()) -> boo
             for handle in os.listdir(folder / "fd"):
                 with suppress(FileNotFoundError):
                     what = os.stat(folder / "fd" / handle)
-                    flags = (folder / "fdinfo" / handle).read_text().split("flags:", 1)[1]  # fmt: skip
+                    flags = (folder / "fdinfo" / handle).read_text().split("flags:", 1)[1]
                     mode = int(flags.split()[0], 8) & os.O_ACCMODE
-                    if one.name == "sort" and _SORTS.search(os.readlink(folder / "fd" / handle)):  # fmt: skip
+                    if one.name == "sort" and _SORTS.search(os.readlink(folder / "fd" / handle)):
                         continue
                     if stat.S_ISFIFO(what.st_mode) and mode != os.O_WRONLY:
                         inside.add((what.st_dev, what.st_ino))
@@ -258,12 +252,12 @@ def heard(all_: Sequence[Program], beside: Sequence[os.stat_result] = ()) -> boo
                         ends.append((one, folder / "fd" / handle, what))
     for one, path, what in ends:
         kind = stat.S_IFMT(what.st_mode)
-        if not kind or kind == stat.S_IFREG and not what.st_nlink or any(os.path.samestat(what, each) for each in beside):  # fmt: skip
+        if not kind or kind == stat.S_IFREG and not what.st_nlink or any(os.path.samestat(what, each) for each in beside):
             continue
         if kind == stat.S_IFCHR and what.st_rdev == os.makedev(1, 3):
             continue
         with _while_there(one):
-            if kind != stat.S_IFIFO or not ((what.st_dev, what.st_ino) in inside or _unheard(path)):  # fmt: skip
+            if kind != stat.S_IFIFO or not ((what.st_dev, what.st_ino) in inside or _unheard(path)):
                 return True
     return False
 
@@ -333,14 +327,14 @@ def _reads(words: Sequence[str]) -> bool:
     if name not in _READERS | _FILTERS | _SMALL:
         return False
     refused = _OPTIONS.get(name)
-    if refused and any(refused.match(one) or one.startswith(_OPEN) or one.startswith("-") and _OPEN in one for one in rest):  # fmt: skip
+    if refused and any(refused.match(one) or one.startswith(_OPEN) or one.startswith("-") and _OPEN in one for one in rest):
         return False
-    several = "--" in rest or _OPEN in "".join(rest) or sum(one == "-" or not one.startswith("-") for one in rest) > 1  # fmt: skip
+    several = "--" in rest or _OPEN in "".join(rest) or sum(one == "-" or not one.startswith("-") for one in rest) > 1
     return name != "uniq" or not several
 
 
 def _text(one: Program) -> str:
-    given = one.name in _SHELLS and len(one.words) == 3 and one.words[1] in ("-c", "-lc")  # fmt: skip
+    given = one.name in _SHELLS and len(one.words) == 3 and one.words[1] in ("-c", "-lc")
     return one.words[2] if given else ""
 
 
@@ -392,14 +386,14 @@ def look(state: Path) -> None:
     if not _asked:
         _asked.update({"": 0, **dict.fromkeys(_named(state), NAMED_S)})
     waited = {key: now - _first.setdefault(key, now) for key in here}
-    due = {key: int(s // NAMED_S) * NAMED_S or WAITS_S for key, s in waited.items() if s >= WAITS_S}  # fmt: skip
+    due = {key: int(s // NAMED_S) * NAMED_S or WAITS_S for key, s in waited.items() if s >= WAITS_S}
     if new := [key for key, after in due.items() if _asked.get(key) != after]:
         named = _named(state)
         new = [key for key in new if key not in named and not _writes(here[key])]
-    over = [key for key, after in _asked.items() if after >= NAMED_S and key not in here]  # fmt: skip
+    over = [key for key, after in _asked.items() if after >= NAMED_S and key not in here]
     if new or over:
-        ask = json.dumps({"due": new, "named": [key for key in new if due[key] >= NAMED_S]})  # fmt: skip
-        migration_view.away("from harness_core.leftovers import ends; ends(*sys.argv[2:])", ask)  # fmt: skip
+        ask = json.dumps({"due": new, "named": [key for key in new if due[key] >= NAMED_S]})
+        migration_view.away("from harness_core.leftovers import ends; ends(*sys.argv[2:])", ask)
     for key in _asked.keys() - {"", *here}:
         del _asked[key]
     _asked.update({key: due[key] for key in new})
@@ -412,8 +406,8 @@ def ends(ask: str) -> None:
     config, asked = paths.resolve(), cast(dict[str, list[str]], json.loads(ask))
     config.ensure_state_dir(config.state)
     note = _note(config.state)
-    with suppress(HarnessError), files.exclusive_lock(note.with_suffix(".lock"), timeout_s=300):  # fmt: skip
-        kept = cast(dict[str, Any], files.read_state(note, default={"named": [], "ended": []}))  # fmt: skip
+    with suppress(HarnessError), files.exclusive_lock(note.with_suffix(".lock"), timeout_s=300):
+        kept = cast(dict[str, Any], files.read_state(note, default={"named": [], "ended": []}))
         before = json.dumps(kept)
         kept["named"] = [key for key in kept["named"] if not _over(config.state, key)]
         went: list[tuple[Program, str, str, str]] = []
@@ -438,7 +432,7 @@ def _add(kept: dict[str, Any], what: str, one: Program) -> None:
     from harness_core import screen
 
     command = screen.line(_text(one) or " ".join(one.words), COMMAND)
-    kept["ended"] = [*kept["ended"], {"what": what, "command": command, "at": time.time()}][-KEPT:]  # fmt: skip
+    kept["ended"] = [*kept["ended"], {"what": what, "command": command, "at": time.time()}][-KEPT:]
 
 
 def ended(state: Path, what: str, one: Program) -> None:
@@ -446,7 +440,7 @@ def ended(state: Path, what: str, one: Program) -> None:
 
     note = _note(state)
     with files.exclusive_lock(note.with_suffix(".lock"), timeout_s=300):
-        kept = cast(dict[str, Any], files.read_state(note, default={"named": [], "ended": []}))  # fmt: skip
+        kept = cast(dict[str, Any], files.read_state(note, default={"named": [], "ended": []}))
         _add(kept, what, one)
         files.atomic_write(note, json.dumps(kept).encode())
 
@@ -467,11 +461,9 @@ def _over(state: Path, key: str) -> bool:
 
 def _programs(one: Program) -> tuple[str, str]:
     names = dict.fromkeys(each.name for each in together(one.session))
-    what = ", ".join([name for name in names if name not in (*_SHELLS, "?")][:4]) or one.name  # fmt: skip
+    what = ", ".join([name for name in names if name not in (*_SHELLS, "?")][:4]) or one.name
     try:
-        around = (
-            (_PROC / str(one.pid) / "environ").read_bytes().decode(errors="replace")
-        )
+        around = (_PROC / str(one.pid) / "environ").read_bytes().decode(errors="replace")
     except OSError:
         around = ""
     came = re.search(r"(?:^|\0)SSH_CONNECTION=(\S+)", around)
@@ -482,7 +474,7 @@ def _what(state: Path, one: Program, programs: str, came: str) -> str:
     from harness_core import desk, neighbours, write_log
 
     where = f", from {neighbours.name_of(state, came)}" if came else ""
-    return f"`{programs}` (process {one.pid}{where}, since {desk.clock(write_log.began(one.began))})"  # fmt: skip
+    return f"`{programs}` (process {one.pid}{where}, since {desk.clock(write_log.began(one.began))})"
 
 
 def _names(state: Path, one: Program, what: str, why: str) -> bool:
@@ -492,8 +484,8 @@ def _names(state: Path, one: Program, what: str, why: str) -> bool:
     folder = None
     with suppress(OSError):
         folder = Path(os.readlink(_PROC / str(one.pid) / "cwd"))
-    text = f"On {at} {what} goes on, though the ssh that waited for it is gone. Not ended: {why}. What it is: `ps -ww -o args= -p {one.pid}`. If nobody needs it: `kill {one.pid}`."  # fmt: skip
-    return who_hears.matter(state, f"forgotten.{_key(one)}", "OUR MACHINES", text[: desk.LETTERS], about="machines", folder=folder)  # fmt: skip
+    text = f"On {at} {what} goes on, though the ssh that waited for it is gone. Not ended: {why}. What it is: `ps -ww -o args= -p {one.pid}`. If nobody needs it: `kill {one.pid}`."
+    return who_hears.matter(state, f"forgotten.{_key(one)}", "OUR MACHINES", text[: desk.LETTERS], about="machines", folder=folder)
 
 
 def _end(one: Program, ours: bool) -> str | None:
@@ -503,7 +495,7 @@ def _end(one: Program, ours: bool) -> str | None:
             with suppress(ProcessLookupError):
                 handles[_key(each)] = os.pidfd_open(each.pid)
         all_ = together(one.session)
-        if not _still(_key(one)) or not all_ or {_key(each) for each in all_} - handles.keys():  # fmt: skip
+        if not _still(_key(one)) or not all_ or {_key(each) for each in all_} - handles.keys():
             return "it was no longer the same when it was looked at again"
         if heard(all_):
             return None

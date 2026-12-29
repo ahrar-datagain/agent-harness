@@ -13,9 +13,18 @@ STATES: Final = ("empty", "partly", "full", "away")
 AGENT_BASIS: Final = "Linux Claude"
 _PERCENT: Final = ("cpu_pct", "cpu_wait", "memory_wait", "disk_wait")
 _AMOUNTS: Final = (
-    "idle_cores", "load", "memory_free_gb", "memory_total_gb", "disk_free_gb",
-    "disk_total_gb", "read_bps", "write_bps", "latency_ms", "receive_bps", "send_bps",
-)  # fmt: skip
+    "idle_cores",
+    "load",
+    "memory_free_gb",
+    "memory_total_gb",
+    "disk_free_gb",
+    "disk_total_gb",
+    "read_bps",
+    "write_bps",
+    "latency_ms",
+    "receive_bps",
+    "send_bps",
+)
 _LABEL: Final = {
     "cpu_pct": "CPU",
     "memory_free_gb": "RAM",
@@ -67,18 +76,13 @@ def sample(value: object) -> Row:
     if source.get("disk_backed") is True:
         out["disk_backed"] = True
     for key in (*_AMOUNTS, *_PERCENT, "cores"):
-        if (
-            n := number(source.get(key), 100 if key in _PERCENT else 1 << 62)
-        ) is not None:
+        if (n := number(source.get(key), 100 if key in _PERCENT else 1 << 62)) is not None:
             out[key] = n
     cutoffs: Row = {}
     for key in _LABEL:
         pair = fields(source.get("cutoffs")).get(key, ())
         if type(pair) in (list, tuple) and len(pair) == 2:
-            if all(
-                number(v, 1 << 62 if key.endswith("_gb") else 100) is not None
-                for v in pair
-            ):
+            if all(number(v, 1 << 62 if key.endswith("_gb") else 100) is not None for v in pair):
                 cutoffs[key] = list(pair)
     out["cutoffs"] = cutoffs
     if source.get("cutoff_error"):
@@ -91,10 +95,7 @@ def sample(value: object) -> Row:
 
 
 def _invalid_host(view: View) -> bool:
-    return (
-        view.get("obstacle") == "host_settings_invalid"
-        or fields(view.get("host")).get("host_error") == "host_settings_invalid"
-    )
+    return view.get("obstacle") == "host_settings_invalid" or fields(view.get("host")).get("host_error") == "host_settings_invalid"
 
 
 def _runs(view: View) -> str:
@@ -119,15 +120,9 @@ def _runs(view: View) -> str:
 
 
 def _capacity(row: Row, current: Sequence[View]) -> tuple[int, float, str]:
-    rates_only = row.get("disk_wait_supported") is False and all(
-        row[key] is not None for key in ("read_bps", "write_bps")
-    )
+    rates_only = row.get("disk_wait_supported") is False and all(row[key] is not None for key in ("read_bps", "write_bps"))
     missing = next(
-        (
-            f"{_LABEL[k]} unknown"
-            for k in _NEEDED
-            if row[k] is None and not (k == "disk_wait" and rates_only)
-        ),
+        (f"{_LABEL[k]} unknown" for k in _NEEDED if row[k] is None and not (k == "disk_wait" and rates_only)),
         "",
     )
     if row["cores"] is None:
@@ -195,9 +190,7 @@ def activity(logins: Mapping[str, View]) -> Row:
                 label = provider if len(logins) == 1 else f"{provider} ({name})"
                 providers[label] = report
     if "top" in result:
-        result["top"] = sorted(
-            result["top"], key=lambda item: -(item.get("seconds") or 0)
-        )[:3]
+        result["top"] = sorted(result["top"], key=lambda item: -(item.get("seconds") or 0))[:3]
     return result
 
 
@@ -224,7 +217,7 @@ def _one(
             statuses.append("?")
     if current:
         current.extend(siblings)
-    sample: View = max(current, key=lambda v: ("activity" in v or bool(v.get("t3")), v["host"]["at"]), default={"host": dict[str, Any]()})["host"]  # fmt: skip
+    sample: View = max(current, key=lambda v: ("activity" in v or bool(v.get("t3")), v["host"]["at"]), default={"host": dict[str, Any]()})["host"]
     cores = sample.get("cores")
     row: Row = {
         "name": aliases[0],
@@ -247,11 +240,7 @@ def _one(
         row["disk_wait_supported"] = False
     if row["disk_free_gb"] is None:
         disk: View = max(
-            (
-                v["host"]
-                for v in current
-                if number(v["host"].get("disk_free_gb")) is not None
-            ),
+            (v["host"] for v in current if number(v["host"].get("disk_free_gb")) is not None),
             key=lambda h: h["at"],
             default=dict[str, Any](),
         )
@@ -263,9 +252,7 @@ def _one(
             free = number(host.get("disk_free_gb"))
             if free is None or free < row["disk_free_gb"]:
                 row["disk_free_gb"] = free
-                row["disk_total_gb"] = (
-                    number(host.get("disk_total_gb")) if free is not None else None
-                )
+                row["disk_total_gb"] = number(host.get("disk_total_gb")) if free is not None else None
         report = fields(view.get("t3"))
         when = reading_time(report.get("t3_at"), now)
         if when and now - when <= listener_cost.T3_WINDOW:
@@ -284,9 +271,7 @@ def _one(
             if not reports or any(key not in _counts(v, "fits") for v in reports):
                 continue
             source = min(reports, key=lambda h: (h["fits"][key], -h["at"]))
-            row.setdefault("fits", {})[key] = (
-                0 if STATES[level] == "full" else source["fits"][key]
-            )
+            row.setdefault("fits", {})[key] = 0 if STATES[level] == "full" else source["fits"][key]
             if key == "agents":
                 row["agent_basis"] = AGENT_BASIS
             if key in (intervals := _counts(source, "intervals")):
@@ -303,11 +288,7 @@ def _rated(
     grouped: dict[tuple[str, str], list[str]] = defaultdict(list)
     for name, view in views.items():
         identity = fields(view.get("host")).get("id")
-        key = (
-            ("host", identity)
-            if isinstance(identity, str) and identity.strip()
-            else ("alias", name)
-        )
+        key = ("host", identity) if isinstance(identity, str) and identity.strip() else ("alias", name)
         grouped[key].append(name)
     return [
         _one(
@@ -329,29 +310,18 @@ def rows(
     if views is None:
         return []
     result = _rated(views, now, siblings=siblings)
-    result.sort(
-        key=lambda pair: (STATES.index(pair[1]["state"]), pair[0], pair[1]["name"])
-    )
+    result.sort(key=lambda pair: (STATES.index(pair[1]["state"]), pair[0], pair[1]["name"]))
     return [row for _, row in result]
 
 
 def by_destination(offers: Mapping[str, View], now: float) -> dict[str, Row]:
-    views = {
-        machine: {"host": offer.get("host", {}), "t3": offer}
-        for machine, offer in offers.items()
-    }
+    views = {machine: {"host": offer.get("host", {}), "t3": offer} for machine, offer in offers.items()}
     result: dict[str, Row] = {}
     for fraction, row in _rated(views, now):
         rating = row | {"tightness": fraction}
         if row["state"] == "empty":
-            limits = [
-                sample["cutoffs"]
-                for name in row["aliases"]
-                if current_at(sample := views[name]["host"], now)
-            ]
+            limits = [sample["cutoffs"] for name in row["aliases"] if current_at(sample := views[name]["host"], now)]
             rating["cpu_partly"] = min(limit["cpu_pct"][0] for limit in limits)
-            rating["memory_partly"] = max(
-                limit["memory_free_gb"][0] for limit in limits
-            )
+            rating["memory_partly"] = max(limit["memory_free_gb"][0] for limit in limits)
         result.update(dict.fromkeys(row["aliases"], rating))
     return result

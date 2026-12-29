@@ -28,9 +28,7 @@ _NO_CODE: Final = re.compile(
     r"|(?:^|/)(?:package-lock\.json|pnpm-lock\.yaml|CHANGELOG[^/]*)$|(?:^|/)(?:docs?|generated|__snapshots__|fixtures|vendor|node_modules)/",
     re.I,
 )
-_DULL: Final = re.compile(
-    r"[\s\W]*$|\s*(?:#|//|\*|/\*|<!--)|\s*(?:import|from)\b|\s*(?:else|try|pass|return|end|finally)\W*$"
-)
+_DULL: Final = re.compile(r"[\s\W]*$|\s*(?:#|//|\*|/\*|<!--)|\s*(?:import|from)\b|\s*(?:else|try|pass|return|end|finally)\W*$")
 
 
 class Change(NamedTuple):
@@ -57,18 +55,18 @@ class _Move(NamedTuple):
 
 
 def _noted(repo: Path, *what: str) -> list[_Move]:
-    raw = calm_git.look(repo, "log", "-g", "--date=unix", "--format=%H %gd %gs", *what, "--")  # fmt: skip
+    raw = calm_git.look(repo, "log", "-g", "--date=unix", "--format=%H %gd %gs", *what, "--")
     rows = [line.partition(" ") for line in raw.decode(errors="replace").splitlines()]
-    found = [_Move(commit, float(at[1]), said.partition("} ")[2]) for commit, _, said in rows if (at := _AT.search(said))]  # fmt: skip
+    found = [_Move(commit, float(at[1]), said.partition("} ")[2]) for commit, _, said in rows if (at := _AT.search(said))]
     return sorted(found[::-1], key=lambda one: one.at) if len(what) > 1 else found[::-1]
 
 
 def _line(repo: Path) -> tuple[str, list[_Move]]:
     raw = calm_git.look(repo, "for-each-ref", "--format=%(refname)", "refs/remotes")
-    named = [found for one in raw.decode(errors="replace").splitlines() if (found := _LINES.fullmatch(one))]  # fmt: skip
+    named = [found for one in raw.decode(errors="replace").splitlines() if (found := _LINES.fullmatch(one))]
     if any(found[1] == "upstream" for found in named):
         return "", []
-    return max([("", list[_Move]()), *((found[0], _noted(repo, found[0])) for found in named)], key=lambda one: len(one[1]))  # fmt: skip
+    return max([("", list[_Move]()), *((found[0], _noted(repo, found[0])) for found in named)], key=lambda one: len(one[1]))
 
 
 def moves(repo: Path) -> list[tuple[str, float]]:
@@ -81,13 +79,13 @@ def _looks(repo: Path, ref: str) -> list[float]:
     for one in _noted(repo, f"--glob=refs/remotes/{server}/*"):
         program, *words = one.how.rpartition(": ")[0].split() or [""]
         asked = [word for word in words if not word.startswith("-")][1:]
-        if program in ("fetch", "pull") and (not asked or any(re.split(r"[/:+]", word)[-1] in (name, "*") for word in asked)):  # fmt: skip
+        if program in ("fetch", "pull") and (not asked or any(re.split(r"[/:+]", word)[-1] in (name, "*") for word in asked)):
             found.append(one.at)
     return found
 
 
 def _asked(repo: Path, first: str, last: str) -> list[str]:
-    raw = calm_git.look(repo, "rev-list", "--first-parent", "--reverse", f"{first}..{last}")  # fmt: skip
+    raw = calm_git.look(repo, "rev-list", "--first-parent", "--reverse", f"{first}..{last}")
     return raw.decode().split()
 
 
@@ -112,12 +110,12 @@ def changes(repo: Path, since: float) -> Found:
             *("-c", "core.quotePath=false", "log", "--first-parent", "-m", "--reverse"),
             *("-p", "-U0", "-w", "-M", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"),
             *("--format=%x01%at %ct", f"{before}..{last}", "--"),
-        )  # fmt: skip
+        )
         walk.read(raw.decode(errors="replace").split("\n"))
         before = last
     walk.close()
     waited = [max(0.0, one.at - made) for one, made in zip(by, walk.made, strict=True)]
-    looks = [seen[0].at] if all(one.pushed for one in seen[1:]) else sorted({one.at for one in seen} | {*_looks(repo, ref)})  # fmt: skip
+    looks = [seen[0].at] if all(one.pushed for one in seen[1:]) else sorted({one.at for one in seen} | {*_looks(repo, ref)})
     found, sure = list[Change](), dict[float, bool]()
     for out, some in groupby(range(len(by)), key=lambda n: by[n].at):
         first, *_ = its = [*some]
@@ -127,8 +125,8 @@ def changes(repo: Path, since: float) -> Found:
         sure[out] = by[first].pushed or out - early <= near
     for n in walk.counted:
         out, followed = by[n].at, n + 1 < len(by) and by[n + 1].at <= by[n].at + SOON_S
-        found.append(Change(order[n], out, waited[n] if sure[out] else None, order[walk.by[n]] if n in walk.by else "", followed))  # fmt: skip
-    return Found([one.at for one in seen[1:] if one.at >= since], [one for one in found if one.out >= since])  # fmt: skip
+        found.append(Change(order[n], out, waited[n] if sure[out] else None, order[walk.by[n]] if n in walk.by else "", followed))
+    return Found([one.at for one in seen[1:] if one.at >= since], [one for one in found if one.out >= since])
 
 
 class _Walk:
@@ -171,10 +169,10 @@ class _Walk:
     def _put(self, path: str, at: int, gone: list[str], new: list[str]) -> None:
         its = self.owners.setdefault(path, [])
         its += [_BASE] * (at + len(gone) - len(its))
-        self.taken += [(owner, line.strip()) for owner, line in zip(its[at : at + len(gone)], gone, strict=True) if not _DULL.match(line)]  # fmt: skip
+        self.taken += [(owner, line.strip()) for owner, line in zip(its[at : at + len(gone)], gone, strict=True) if not _DULL.match(line)]
         real = [not _DULL.match(line) for line in new]
         its[at : at + len(gone)] = [self.me if one else _BASE for one in real]
-        self.brought.update(line.strip() for line, one in zip(new, real, strict=True) if one)  # fmt: skip
+        self.brought.update(line.strip() for line, one in zip(new, real, strict=True) if one)
 
     def close(self) -> None:
         many = self.brought.total()
@@ -187,7 +185,7 @@ class _Walk:
                     whose[owner] += 1
             self.counted.append(self.me)
             for one, its in whose.items() if many <= FEW else ():
-                if its >= AIMED * len(self.taken) and self.made[self.me] <= self.made[one] + SOON_S:  # fmt: skip
+                if its >= AIMED * len(self.taken) and self.made[self.me] <= self.made[one] + SOON_S:
                     self.by.setdefault(one, self.me)
         self.taken.clear()
         self.brought.clear()

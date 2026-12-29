@@ -27,7 +27,7 @@ from typing import Any, Final, NamedTuple
 from harness_core import content, paths, processes
 from harness_core.errors import HarnessError
 from harness_core.room import WHY, Room
-from harness_core.run_service import (  # fmt: skip
+from harness_core.run_service import (
     GIB,
     Ask,
     Outcome,
@@ -43,7 +43,7 @@ from harness_core.ways_read import LARGEST, NO_PROGRAM, Blob
 START, BUILD = "start", "build"
 
 SAME, ASKED, UNASKED = "same", "different, as asked", "different, nobody asked for it"
-FAILS, FAILED, WORKS = "fails now, didn't before", "failed before too", "works now, failed before"  # fmt: skip
+FAILS, FAILED, WORKS = "fails now, didn't before", "failed before too", "works now, failed before"
 NEW, NOT_GONE = "new, nothing to compare it with yet", "could not be gone"
 
 _SLOWER, _SLOWER_S = 1.5, 1.0
@@ -53,7 +53,7 @@ _LAST_S: Final = 15
 _COMMIT: Final = re.compile(r"\b[0-9a-f]{7,40}\b")
 _WORKER: Final = Path(__file__).with_name("_ways_worker.py")
 
-_GIVEN: Final = re.compile(r"PATH|LANG|LANGUAGE|LC_\w+|TZ|USER|LOGNAME|SHELL|SSL_CERT_\w+|\w+_(?:proxy|PROXY)")  # fmt: skip
+_GIVEN: Final = re.compile(r"PATH|LANG|LANGUAGE|LC_\w+|TZ|USER|LOGNAME|SHELL|SSL_CERT_\w+|\w+_(?:proxy|PROXY)")
 _KEPT: Final = {
     "UV_CACHE_DIR": ".cache/uv",
     "UV_PYTHON_INSTALL_DIR": ".local/share/uv/python",
@@ -94,7 +94,7 @@ class Way:
 
     @property
     def stuck(self) -> bool:
-        return self.state in (FAILS, FAILED, WORKS, NOT_GONE) or any(NO_PROGRAM in one for one in self.notes)  # fmt: skip
+        return self.state in (FAILS, FAILED, WORKS, NOT_GONE) or any(NO_PROGRAM in one for one in self.notes)
 
 
 @dataclass
@@ -112,7 +112,7 @@ class Gone(NamedTuple):
 def environment(home: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if _GIVEN.fullmatch(k)}
     given = (env.get("PATH") or os.defpath).split(":")
-    rest = (*(str(home / one) for one in _PROGRAMS), "/opt/homebrew/bin", "/usr/local/bin")  # fmt: skip
+    rest = (*(str(home / one) for one in _PROGRAMS), "/opt/homebrew/bin", "/usr/local/bin")
     env["PATH"] = ":".join(dict.fromkeys((str(home / ".local/bin"), *given, *rest)))
     kept = {k: os.environ.get(k) or str(home / v) for k, v in _KEPT.items()}
     return env | {k: v for k, v in kept.items() if Path(v).is_dir()}
@@ -139,21 +139,14 @@ class _Trip:
             text = text.replace(path, name)
         if self.port:
             text = re.sub(rf"(?<!\d){self.port}(?!\d)", "$PORT", text)
-        return _COMMIT.sub(lambda x: "$COMMIT" if any(commit.startswith(x[0]) for commit in self.commits) else x[0], text)  # fmt: skip
+        return _COMMIT.sub(lambda x: "$COMMIT" if any(commit.startswith(x[0]) for commit in self.commits) else x[0], text)
 
     def names(self) -> list[tuple[str, str]]:
         own = str(self.folder)
         return [
             (f"http://127.0.0.1:{self.port}", "$AT"),
-            *(
-                (f"{own}/{name.lower()}", f"${name}")
-                for name in ("HOME", "DATA", "TMPDIR")
-            ),  # fmt: skip
-            *(
-                (f"{own}/own/{way}/{name.lower()}", f"${name}")
-                for way in self.ways
-                for name in ("HOME", "DATA", "TMPDIR")
-            ),  # fmt: skip
+            *((f"{own}/{name.lower()}", f"${name}") for name in ("HOME", "DATA", "TMPDIR")),
+            *((f"{own}/own/{way}/{name.lower()}", f"${name}") for way in self.ways for name in ("HOME", "DATA", "TMPDIR")),
             *((f"{own}/out/{way}", "$OUT") for way in self.ways),
             (own, "$RUN"),
             (re.sub(r"[^A-Za-z0-9]", "-", own), "$RUN"),
@@ -165,15 +158,14 @@ class _Trip:
         return {
             str(file.relative_to(root)): _data(file)
             for file in sorted(root.rglob("*"))
-            if not file.is_relative_to(root / "pictures")
-            and (file.is_symlink() or not file.is_dir())
+            if not file.is_relative_to(root / "pictures") and (file.is_symlink() or not file.is_dir())
         }
 
     def end(self, way: str) -> str:
         done = self.ways.get(way)
         if not done:
             return self.why
-        how = f"it took longer than {done['seconds']:.0f} s" if done["late"] else f"it ended with {done['code']}"  # fmt: skip
+        how = f"it took longer than {done['seconds']:.0f} s" if done["late"] else f"it ended with {done['code']}"
         return f"{how}: {self.last(way)}".removesuffix(": ")
 
     def last(self, log: str) -> str:
@@ -202,7 +194,7 @@ def _data(file: Path) -> bytes | Blob:
 
 
 WIDE: Final = 3
-_ALONE: Final = frozenset({"room_no_manager", "room_not_set", "room_run_inside_a_run", "room_group_unknown"})  # fmt: skip
+_ALONE: Final = frozenset({"room_no_manager", "room_not_set", "room_run_inside_a_run", "room_group_unknown"})
 
 
 def size(plans: Mapping[str, Plan], wide: int = 1) -> Size:
@@ -226,7 +218,7 @@ class Place:
     late: bool = False
     alone: threading.Lock = field(default_factory=threading.Lock)
 
-    def run(self, argv: list[str], folder: Path, own: Path, wants: Plan, limit: float) -> str:  # fmt: skip
+    def run(self, argv: list[str], folder: Path, own: Path, wants: Plan, limit: float) -> str:
         places = {"HOME": own / "home", "TMPDIR": own / "tmp"}
         for one in places.values():
             one.mkdir(parents=True)
@@ -237,7 +229,7 @@ class Place:
         try:
             room = Room(self.config)
             asks, most = size({"": wants}), room.limits.size
-            least = Size(min(asks.cores, most.cores), min(asks.memory, most.memory), min(asks.disk, most.disk))  # fmt: skip
+            least = Size(min(asks.cores, most.cores), min(asks.memory, most.memory), min(asks.disk, most.disk))
             ask = Ask(Work(step, limit), folder, least, self.purpose, self.wait, "ways")
             done = self._asks(room, ask)
         except HarnessError as error:
@@ -271,8 +263,8 @@ class Place:
         self.going.add(threading.get_ident())
         self.waits("")
 
-    def _alone(self, argv: list[str], folder: Path, env: dict[str, str], limit: float) -> str:  # fmt: skip
-        with subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL, start_new_session=True) as child:  # fmt: skip
+    def _alone(self, argv: list[str], folder: Path, env: dict[str, str], limit: float) -> str:
+        with subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL, start_new_session=True) as child:
             until = time.monotonic() + limit
             try:
                 while child.poll() is None:
@@ -315,7 +307,7 @@ class Place:
         }
         (trip.folder / "job.json").write_text(json.dumps(job))
         limit = (len(ways) + 1) * wants.limit_s + 60
-        why = self.run([sys.executable, "-I", str(_WORKER), str(trip.folder / "job.json")], trip.folder, trip.folder / "worker", wants, limit)  # fmt: skip
+        why = self.run([sys.executable, "-I", str(_WORKER), str(trip.folder / "job.json")], trip.folder, trip.folder / "worker", wants, limit)
         try:
             done = json.loads((trip.folder / "done.json").read_text())
         except OSError:
@@ -335,7 +327,7 @@ def go(folder: Path, task: Task, place: Place, back: Path | None = None) -> Gone
     before, after = plans["old"], plans["new"]
     with ThreadPoolExecutor(place.wide) as those:
         folders = [folder / one for one in plans]
-        built = dict(zip(plans, those.map(place.build, folders, plans.values()), strict=True))  # fmt: skip
+        built = dict(zip(plans, those.map(place.build, folders, plans.values()), strict=True))
         if any(built.values()):
             which = "new" if built["new"] else "old"
             state = FAILS if which == "new" and not built["old"] else NOT_GONE
@@ -353,11 +345,11 @@ def go(folder: Path, task: Task, place: Place, back: Path | None = None) -> Gone
 
             def go(one: tuple[str, _Trip]) -> tuple[str, _Trip]:
                 wants = plans[one[0]]
-                ways = [x for x in wants.ways if x in what or (wants.start and x in names)]  # fmt: skip
+                ways = [x for x in wants.ways if x in what or (wants.start and x in names)]
                 return one[0], place.go(one[1], wants, ways)
 
             done = list(those.map(go, todo))
-            return [t for w, t in done if w == "old"], [t for w, t in done if w == "new"]  # fmt: skip
+            return [t for w, t in done if w == "old"], [t for w, t in done if w == "new"]
 
         olds, news = trips({"old": 2, "new": 1}, names)
         ways = [_look(name, before, after, olds, news, folder) for name in names]
@@ -365,14 +357,14 @@ def go(folder: Path, task: Task, place: Place, back: Path | None = None) -> Gone
         if again and not place.stop.is_set():
             more = trips({"old": 1, "new": 1}, again)
             olds, news = [*olds, *more[0]], [*news, *more[1]]
-            ways = [_look(way.name, before, after, olds, news, folder) if way.name in again else way for way in ways]  # fmt: skip
+            ways = [_look(way.name, before, after, olds, news, folder) if way.name in again else way for way in ways]
     if ways and after.pictures:
         allowed = set(before.pictures) & set(after.pictures)
-        _pictures(back or folder / "back", [w for w in ways if w.name in allowed], olds, news)  # fmt: skip
+        _pictures(back or folder / "back", [w for w in ways if w.name in allowed], olds, news)
     return Gone(ways, (olds, news))
 
 
-def _look(name: str, before: Plan, after: Plan, olds: list[_Trip], news: list[_Trip], folder: Path) -> Way:  # fmt: skip
+def _look(name: str, before: Plan, after: Plan, olds: list[_Trip], news: list[_Trip], folder: Path) -> Way:
 
     def well(trips: list[_Trip]) -> list[_Trip]:
         return [one for one in trips if one.ways.get(name, {}).get("code") == 0]
@@ -417,13 +409,13 @@ def _look(name: str, before: Plan, after: Plan, olds: list[_Trip], news: list[_T
     took = max(map(elapsed, good)), min(map(elapsed, fine))
     way.seconds = took
     if took[1] > _SLOWER * took[0] and took[1] - took[0] > _SLOWER_S:
-        way.differences.append(Difference(TIME, "", f"{took[0]:.1f} s", f"{took[1]:.1f} s"))  # fmt: skip
-    if not seen.files and name not in after.pictures and not any(one.out(name) for one in fine):  # fmt: skip
+        way.differences.append(Difference(TIME, "", f"{took[0]:.1f} s", f"{took[1]:.1f} s"))
+    if not seen.files and name not in after.pictures and not any(one.out(name) for one in fine):
         way.notes.append("leaves nothing in $OUT, so only its end was compared")
     way.notes += [f"nobody can say what is different in {one}" for one in seen.unread]
-    way.notes += [f"{one} is something else each time, so little of it was compared" for one in seen.restless]  # fmt: skip
+    way.notes += [f"{one} is something else each time, so little of it was compared" for one in seen.restless]
     if len(fine) > 1:
-        way.notes += [f"once, and not a second time: {one.line()}" for one in seen.once[:2]]  # fmt: skip
+        way.notes += [f"once, and not a second time: {one.line()}" for one in seen.once[:2]]
     if way.differences and _other(before.ways[name], after.ways[name], folder):
         way.notes.append("the way itself is another one in the new version")
     return way
@@ -445,16 +437,16 @@ def _other(before: str, after: str, folder: Path) -> bool:
 PAIRS = 12
 
 
-def _pictures(back: Path, allowed: list[Way], olds: list[_Trip], news: list[_Trip]) -> None:  # fmt: skip
+def _pictures(back: Path, allowed: list[Way], olds: list[_Trip], news: list[_Trip]) -> None:
     counts: dict[str, int] = {}
 
     def folders(way: str, trips: list[_Trip]) -> list[Path]:
-        return [t.folder / "out" / way / "pictures" for t in trips if t.ways.get(way, {}).get("code") == 0]  # fmt: skip
+        return [t.folder / "out" / way / "pictures" for t in trips if t.ways.get(way, {}).get("code") == 0]
 
     def names(d: Path) -> set[str]:
         if d.parent.is_symlink() or not d.is_dir(follow_symlinks=False):
             return set()
-        return {p.name for p in d.glob("*.png") if p.is_file(follow_symlinks=False)}  # fmt: skip
+        return {p.name for p in d.glob("*.png") if p.is_file(follow_symlinks=False)}
 
     def changes() -> Iterable[dict[str, Any]]:
         for one in allowed:
@@ -471,15 +463,15 @@ def _pictures(back: Path, allowed: list[Way], olds: list[_Trip], news: list[_Tri
             common = first & again & current
             counts[way] = 0
             if missing := (first | again | current) - common:
-                one.notes.append(f"steps without pictures on both sides: {len(missing)}")  # fmt: skip
+                one.notes.append(f"steps without pictures on both sides: {len(missing)}")
             for name in common:
                 old, repeat, new = (d / name for d in dirs)
                 try:
                     if change := picture(old, repeat, new):
                         uses = new.with_suffix(".txt")
-                        used = uses.read_text().splitlines() if uses.is_file(follow_symlinks=False) else []  # fmt: skip
+                        used = uses.read_text().splitlines() if uses.is_file(follow_symlinks=False) else []
                         counts[way] += 1
-                        yield dict(change, way=way, name=new.stem, uses=used, source=(old, new))  # fmt: skip
+                        yield dict(change, way=way, name=new.stem, uses=used, source=(old, new))
                 except (OSError, ValueError, struct.error, zlib.error) as exc:
                     one.notes.append(f"picture unreadable ({type(exc).__name__})")
 
@@ -515,7 +507,7 @@ def keep(both: _Trips, to: Path) -> None:
         for i, trip in enumerate(trips, 1):
             for part in ("out", "log"):
                 if (trip.folder / part).is_dir():
-                    shutil.copytree(trip.folder / part, to / f"{which}-{i}" / part, symlinks=True, ignore=_skip_pictures if part == "out" else None)  # fmt: skip
+                    shutil.copytree(trip.folder / part, to / f"{which}-{i}" / part, symlinks=True, ignore=_skip_pictures if part == "out" else None)
 
 
 SAID, KEPT = "ways.json", "kept.tar"
@@ -530,11 +522,11 @@ def longest(task: Task, wide: int) -> float:
 
 def there(wide: int, kept: bool) -> int:
     job = json.loads(Path("job.json").read_text())
-    task = Task({name: Plan(*one) for name, one in job["plans"].items()}, (job["old"], job["new"]), job["names"])  # fmt: skip
+    task = Task({name: Plan(*one) for name, one in job["plans"].items()}, (job["old"], job["new"]), job["names"])
     folder, back = Path(tempfile.mkdtemp(prefix="w")), Path(os.environ[OUT])
     for name in task.plans:
         packed = folder / f"{name}.tar"
-        content.git(Path(), "archive", "--format=tar", f"--output={packed}", f"HEAD:{name}")  # fmt: skip
+        content.git(Path(), "archive", "--format=tar", f"--output={packed}", f"HEAD:{name}")
         unpack(packed, folder / name)
     env = environment(Path(pwd.getpwuid(os.getuid()).pw_dir))
     gone = go(folder, task, Place(env, Stop(), wide), back)
@@ -542,7 +534,7 @@ def there(wide: int, kept: bool) -> int:
         keep(gone.trips, folder / "kept")
         with tarfile.open(back / KEPT, "w") as tar:
             tar.add(folder / "kept", "")
-    (back / SAID).write_text(json.dumps([asdict(way) | {"differences": way.differences} for way in gone.ways]))  # fmt: skip
+    (back / SAID).write_text(json.dumps([asdict(way) | {"differences": way.differences} for way in gone.ways]))
     return 0
 
 

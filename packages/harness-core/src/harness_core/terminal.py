@@ -13,10 +13,7 @@ _AGENT_MARKERS = (
 def refusal() -> str | None:
     for name in _AGENT_MARKERS:
         if name in os.environ:
-            return (
-                f"This terminal was started by an agent ({name} is set). "
-                "Open a normal terminal and run the command there."
-            )
+            return f"This terminal was started by an agent ({name} is set). Open a normal terminal and run the command there."
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return "Open a normal terminal and run the command there without pipes or redirection."
     return None

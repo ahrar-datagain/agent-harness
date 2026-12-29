@@ -57,15 +57,11 @@ def review(
             manifest.folder_name(name, mode)
             nested_git: list[str] = []
             directories[name] = set()
-            rows = manifest.entries(
-                root / name, nested_git=nested_git, folders=directories[name]
-            )
+            rows = manifest.entries(root / name, nested_git=nested_git, folders=directories[name])
             for path in sorted(nested_git):
                 problems.append(Problem(f"{name}/{path}", "skill_nested_git"))
         except (HarnessError, OSError) as exc:
-            code = (
-                exc.code if isinstance(exc, HarnessError) else "skill_tree_unreadable"
-            )
+            code = exc.code if isinstance(exc, HarnessError) else "skill_tree_unreadable"
             problems.append(Problem(name, code))
             continue
         inventory[name] = rows
@@ -128,11 +124,7 @@ def review(
                     problems.append(Problem(path, "skill_binary"))
                 continue
             except (OSError, HarnessError) as exc:
-                code = (
-                    exc.code
-                    if isinstance(exc, HarnessError)
-                    else "skill_tree_unreadable"
-                )
+                code = exc.code if isinstance(exc, HarnessError) else "skill_tree_unreadable"
                 problems.append(Problem(path, code))
                 continue
             if not row.path.casefold().endswith((".md", ".markdown")):
@@ -148,9 +140,7 @@ def review(
                             Problem(
                                 path,
                                 "skill_over_budget",
-                                reason="entry"
-                                if any(k != "total_bytes" for k in reached)
-                                else "tree",
+                                reason="entry" if any(k != "total_bytes" for k in reached) else "tree",
                             )
                         )
                 except HarnessError as exc:
@@ -171,17 +161,11 @@ def review(
                 end = header.closing_marker(lines)
                 if end is not None:
                     text = "\n" * (end + 1) + "\n".join(lines[end + 1 :])
-            issues.extend(
-                content.check_text(
-                    row.path, text, files, extra, folders=directories[name]
-                )
-            )
+            issues.extend(content.check_text(row.path, text, files, extra, folders=directories[name]))
             for code in _TEXT_ADVICE:
                 occurrences = [item.line for item in issues if item.code == code]
                 if occurrences:
-                    advice.append(
-                        Problem(path, code, min(occurrences), more=len(occurrences) - 1)
-                    )
+                    advice.append(Problem(path, code, min(occurrences), more=len(occurrences) - 1))
             for issue in dict.fromkeys(issues):
                 if issue.code in _TEXT_ADVICE:
                     continue
@@ -199,16 +183,11 @@ def review(
     if problems or expected is None:
         return Review(problems, None, notes, advice)
     try:
-        if data != tree.read(root / "manifest.json") or data != manifest.build_manifest(
-            release_root, harness_version=harness_version
-        ):
+        if data != tree.read(root / "manifest.json") or data != manifest.build_manifest(release_root, harness_version=harness_version):
             raise HarnessError("skill_tree_changed")
     except OSError:
         raise HarnessError("skill_tree_unreadable") from None
-    recorded = tuple(
-        f"{item.code} file={scanner.display(item.path)} line={item.line} more={item.more}"
-        for item in advice
-    )
+    recorded = tuple(f"{item.code} file={scanner.display(item.path)} line={item.line} more={item.more}" for item in advice)
     return Review(
         [],
         replace(expected, warnings=tuple(warnings), notes=(*notes, *recorded)),
