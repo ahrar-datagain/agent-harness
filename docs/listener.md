@@ -24,7 +24,10 @@ The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules eve
 
 **When the owner writes to a project lead with captains,** the answer starts with who handles each subject, what they are doing and
 the T3 call that reaches each one. The lead passes the request to the right captain at once. The captain investigates and directs the writers.
-The same list comes at a session start. The subject description stays visible beside an open report. A completed hand-in drops out.
+The list comes once with each owner prompt. At session start and on messages from agents the lead gets neither the list nor the code map.
+The hook checks who sent the latest message delivered to the active T3 turn, including messages sent while it runs.
+Quoting another agent at the start of a request still counts as the owner's words. A message in the queue waits for its own turn.
+The subject description stays visible beside an open report. A completed hand-in drops out.
 The hook checks the thread and the repositories of its folder together. It uses the same current assignments as the [desk](desk.md).
 The list replaces the code map, file suggestions, test commands and advice about scaling the requested change. Checks after edits still run.
 
@@ -93,7 +96,7 @@ times on two machines. Each part had decided by itself whether it speaks, and no
 | How something stands, and [no count of what isn't yours](#what-an-agent-hears) | the parts in `said_once.STATES`: brief, migrations, other threads, same file, scale, commands, where a message went, lessons, the rules for whoever leads, [known faults](readings.md#known-faults) of a file | Each line once, and again when it says something else. Times, ages and counts alone are nothing else, but none and some are: "0 red", "1 red" and "0 red" again are said each time |
 | What has happened | every other part: a message, a verdict, a result, a finding | Always, as it is. Only its explanations (`said_once.once`) come once |
 | What everybody is to know once | `picture`, in `said_once.WHOLE` | Once, as one piece, whatever it says by then |
-| Who handles each subject | `captains` | At a start and on each owner prompt. A new turn replaces any remaining addresses from the previous one |
+| Who handles each subject | `captains` | Once per owner prompt. A new turn replaces any remaining addresses from the previous one |
 | The time | `clock` | At the start of a turn, and after five minutes |
 
 It begins anew with a new conversation and after a summary. After a resume it goes on, so the brief says only what has changed.

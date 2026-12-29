@@ -29,8 +29,8 @@ that was read, and how many files of your own were read on top of it.
 
 ## Everybody begins with the picture
 
-For a [project lead with captains](listener.md#what-is-asked-when), the picture shows who handles each subject, their current work and
-how to reach them. It comes again when the owner writes. The lead sends the wish to the captain of that subject.
+A [project lead with captains](listener.md#what-is-asked-when) skips the code map. Only when the owner writes does the lead see
+who handles each subject, their current work and how to reach them. The lead sends the wish to the captain of that subject.
 
 For everyone else the picture shows what the program consists of. Each part has its name, one sentence and the file it hangs on, [the ways through it](#the-ways-through-a-program)
 with the place where each one begins, and the two commands that say more. Claude, Codex and Gemini, typed by a person or sent by an agent, in T3 or in a terminal. Nobody has to ask for it.

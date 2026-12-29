@@ -200,6 +200,16 @@ def _captains(ask: Ask) -> str:
     return "\n".join(lines)
 
 
+def _owner_prompt(ask: Ask) -> bool:
+    from harness_core import words
+    from harness_core.memory import moments
+
+    if ask.event != "SessionStart" and moments.asked(ask.payload):
+        with unsaid.noted("captains"):
+            return words.owner_prompt(os.environ["T3CODE_THREAD_ID"])
+    return False
+
+
 def _picture(ask: Ask) -> str:
     from harness_core import neighbours, waiting, where_start
     from harness_core.memory import moments
@@ -858,11 +868,9 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
             continue
         text, more = _apart(said)
         if part is _captains:
-            from harness_core.memory import moments
-
             ask = ask._replace(routed=bool(text))
             more["routed"] = ask.routed
-            if moments.sent(payload):
+            if ask.routed and not _owner_prompt(ask):
                 text = ""
         row: Row = {"part": name, "said": text, "more": more}
         says({**row, "ms": round(_spent() - began, 3)})
