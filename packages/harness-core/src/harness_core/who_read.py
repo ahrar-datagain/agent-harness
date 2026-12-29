@@ -162,6 +162,16 @@ def fails(state: Path, exc: Exception, now: float) -> None:
         neighbours_list.keep(db, now, why=f"its messages can't be read ({code})")
 
 
+def hears(state: Path, now: float) -> None:
+    """Take in all that was said here until now, for whoever is about to do something that a no has to stop. The look of the minute can be a
+    minute old."""
+    readings.look_all(state, now)
+    try:
+        look(state, threads.machine(), now, at_once=True)
+    except (*neighbours.broken(), TypeError, LookupError) as exc:
+        fails(state, exc, now)
+
+
 # ---- What is known here of all machines ---------------------------------------------------------------------------------
 
 

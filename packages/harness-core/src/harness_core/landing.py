@@ -294,11 +294,7 @@ class Lands:
         tips, state = {x.tip for x in picked}, self.state
         # harness: allow-loop-io five times at most, and mostly once
         for _ in range(_TRIES):
-            readings.look_all(state, now := time.time())
-            try:
-                who_read.look(state, threads.machine(), now, at_once=True)
-            except (*neighbours.broken(), TypeError, LookupError) as exc:
-                who_read.fails(state, exc, now)
+            who_read.hears(state, now := time.time())
             its = said(state, now)
             if tips != {x.tip for x in self.judged(its, line, [x for x in self.handed(its, line) if x.tip in tips]) if not x.why}:  # fmt: skip
                 (self.folder / _LOOKED).unlink(missing_ok=True)

@@ -427,10 +427,8 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
     if calm_git.look(root, "merge-base", old, tip, missing=True).decode().strip() != old:  # fmt: skip
         return Ready(waits=(f"What is live, {old[:9]}, isn't on the main line, so a new version would take something back.",))  # fmt: skip
     since = between(root, old, tip)
-    words, missing = who_read.known(config.state, now)
+    said, missing = _said(config.state, root, old, since, now)
     taken = by_hand or how.read == LANDED
-    reads = readings.known(config.state, desk.world(config.state, threads.machine()), now, {*since})  # fmt: skip
-    said = who_read.answers(config.state, root, [*since], [old], words, now, lets_in=True, answered=reads.answered())  # fmt: skip
     waits, good = dict[str, None](), set[str]()
     for id_, one in since.items():
         state = said[id_].state if id_ in said else who_read.NOBODY
@@ -455,6 +453,13 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
         waits["Nobody would notice anything of it, so it goes along with the next version."] = None  # fmt: skip
         commit = ""
     return Ready(commit, len(since), tuple(waits), tuple(since))
+
+
+def _said(state: Path, root: Path, old: str, since: Collection[str], now: float) -> tuple[dict[str, who_read.Answer], list[str]]:  # fmt: skip
+    """What readers have said of each of these commits, and which machines can know more."""
+    words, missing = who_read.known(state, now)
+    reads = readings.known(state, desk.world(state, threads.machine()), now, {*since})
+    return who_read.answers(state, root, [*since], [old], words, now, lets_in=True, answered=reads.answered()), missing  # fmt: skip
 
 
 def _owed(how: Plan, all_: Sequence[Run]) -> list[tuple[Run, str]]:
@@ -994,6 +999,14 @@ class Go:
         """The places to which somebody has sent another version since this one was looked at first. It stays there."""
         return {name: at for name, at in now.places.items() if at not in (one.old, one.new, one.was.get(name, at))}  # fmt: skip
 
+    def _refused(self, one: Run) -> str:
+        """What a reader has said no to in this version by now. The checks take minutes, and the look at the machines most of one."""
+        who_read.hears(self.config.state, now := time.time())
+        since = between(self.root, one.old, one.new)
+        said, _ = _said(self.config.state, self.root, one.old, since, now)
+        no = [f"{x[:9]} {threads.one_line(since[x].title, 70)}" for x, its in said.items() if its.state == who_read.NO]  # fmt: skip
+        return f"{no[-1]}" + (f", and {len(no) - 1} more" if len(no) > 1 else "") + "." if no else ""  # fmt: skip
+
     def _goes(self, one: Run, *, told: bool = False) -> None:
         """`told`: that nobody could look at it has been said already."""
         if not (now := self._now_live(one)):
@@ -1003,6 +1016,9 @@ class Go:
             self._stays(one, [f"{_where(hand)}. Somebody has sent that by hand, so it stays. `harness live go` sends this one all the same."])  # fmt: skip
             return
         before = _looks(self.root, self.how, one, self._log(one))
+        if no := self._refused(one):
+            self._stays(one, [f"A reader has said no while it was looked at: {no}"])
+            return
         self._keeps(one, GOES)
         began = self.clock()
 
