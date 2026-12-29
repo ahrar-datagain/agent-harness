@@ -153,6 +153,11 @@ def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
     return {READ: {"of": of, "why": why, "words": said[True]}, READ_BEFORE: {"words": said[False]}}  # fmt: skip
 
 
+def noes(told: Row) -> list[str]:
+    """Which noes somebody has written by hand, in what a machine tells of `everywhere`."""
+    return [f"{place} {line} {nth}" for place, line, nth, _, yes, *_ in told.get("words", ()) if not yes and not place.startswith(_OURS)]  # fmt: skip
+
+
 def fails(state: Path, exc: Exception, now: float) -> None:
     """A look that failed is said to the others, or they would take silence for "nobody has said anything"."""
     code = exc.code if isinstance(exc, HarnessError) else type(exc).__name__

@@ -1320,7 +1320,7 @@ def _say_all(
     )
     if last_agent < last <= now:
         last_agent = last
-    urgent = _urgent(more)
+    urgent = _urgent(said, new.get(READ) or before.get(READ, (0, {}))[1])
     hurries = set(urgent) - set(migration_view.kept(db, HURRY).get(HURRY, ()))
     keep_all(
         db,
@@ -1336,13 +1336,14 @@ def _say_all(
     return news or bool(hurries)
 
 
-def _urgent(more: Row) -> list[str]:
-    """What another machine acts on at once: the verdicts of readers, which put a piece on the main line or hold it, and what somebody has
-    stopped or asked not to do."""
-    read, asks = more.get("readings", {}), more.get("desk", {}).get("asks", ())
+def _urgent(said: Row, words: Row) -> list[str]:
+    """What another machine acts on at once: the verdicts of readers, which put a piece on the main line or hold it, a no that somebody
+    has written by hand, and what is stopped or not to be done, or may go on."""
+    read, asks = said.get("readings", {}), said.get("desk", {}).get("asks", ())
     found = [f"{x['id']} {x['state']}" for x in read.get("readings", ()) if x["state"] in (readings.GO, readings.FIX)]  # fmt: skip
     found += [f"{x['who']} {x['unit']} {x['stops']} {x['at']}" for x in read.get("stops", ())]  # fmt: skip
-    return sorted(found + [x["id"] for x in asks if x["kind"] == desk.DONT and not x["over"]])  # fmt: skip
+    found += [f"{x['id']} {x['over']}" for x in asks if x["kind"] == desk.DONT]
+    return sorted(found + who_read.noes(words))
 
 
 def reader() -> None:
