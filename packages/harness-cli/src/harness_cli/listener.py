@@ -298,6 +298,14 @@ def _show(config: paths.HarnessPaths) -> int:
     for name, (n, ms, late) in sorted(parts.items(), key=lambda one: -one[1][1]):
         too_late = f", {late:,.0f} times said one step later" if late else ""
         print(f"  {name:<10} {ms / n:6.2f} ms each time, {n:,.0f} times{too_late}")
+    looks = [(hour, *listener_cost.looks(row)) for hour, row in list(hours.items())[-24:]]  # fmt: skip
+    if cut := [one for one in looks if one[2]]:
+        print("Looks between two steps that ran out of time. What had no turn in one comes first in the next:")  # fmt: skip
+        for hour, n, at in cut:
+            most = sorted(at.items(), key=lambda one: -one[1])
+            print(f"  {hour} {sum(at.values()):,} of {n:,}, at: {', '.join(f'{name} {many:,}' for name, many in most)}")  # fmt: skip
+    elif total := sum(n for _, n, _ in looks):
+        print(f"None of {total:,} looks between two steps ran out of time.")
     for hour, row in list(hours.items())[-24:]:
         if counts := row.get("checks"):
             wait = counts.get("wait_ms", 0) / max(1, counts.get("started", 0))

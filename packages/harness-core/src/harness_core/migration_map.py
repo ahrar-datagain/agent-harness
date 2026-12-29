@@ -1300,9 +1300,8 @@ def _people(config: paths.HarnessPaths, ws: Path, look: _Look) -> dict[str, Row]
         about = dict(checkout=p.checkout, branch=p.branch)
         found[p.name] = {**about, "threads": [], "files": {}}
     by_folder = {p.checkout: found[p.name] for p in look.places if p.checkout}
-    with suppress(OSError, sqlite3.Error, HarnessError):
-        for folder, threads in t3_runs.working_in(by_folder).items():
-            by_folder[folder]["threads"] = threads
+    for folder, threads in t3_runs.working_in(by_folder).items():
+        by_folder[folder]["threads"] = threads
     try:
         for claim in radar.active_claims(config, ws, include_expired=True)[0]:
             path = Path(claim.checkout, claim.path)
