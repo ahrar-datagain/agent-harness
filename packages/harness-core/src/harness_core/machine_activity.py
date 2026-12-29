@@ -65,8 +65,6 @@ _INDEXES: Final = {
     _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
     _REQUESTS + "_thread_status_idx": ("thread_id", "status"),
 }
-# Use the active index to find candidates, then the graph's turn and waiting
-# rule. One thread can have many queued messages behind its current turn.
 _ACTIVE: Final = f"""
     WITH candidates AS (
         SELECT DISTINCT thread_id FROM {_RUNS} INDEXED BY {_RUNS}_recovery_idx
@@ -82,6 +80,7 @@ _ACTIVE: Final = f"""
        AND {threads.OPEN_THREAD} AND NOT ({threads.DEPARTED})
      GROUP BY 1, 2
 """
+"""Whoever may be at work, by the index, and then by the rule of the graph for turns and waiting."""
 _PRIVATE: Final = re.compile(
     r"@|://|\d\s*%|\b(?:mcp:|thread:|(?:login|account|user[_ -]?name)(?:\b|_)|user\s*[:=]"
     r"|[a-f0-9]{16,}\b|[a-f0-9]{8}-[a-f0-9]{4}-)",
@@ -160,7 +159,8 @@ def observed(config: HarnessPaths, runs: list[Row]) -> list[Row]:
 
 
 def _t3(out: Row, ids: list[str]) -> dict[str, str]:
-    """One snapshot unless the two projections have different versions."""
+    """One snapshot unless the two projections have different versions. After a change of T3's tables whichever of the two can
+    still be read counts. A busy store isn't asked twice."""
     functions = ("coalesce", "nullif", "json_valid", "json_extract", "count", "max")
     columns = dict(_COLUMNS)
     if ids:
@@ -174,7 +174,6 @@ def _t3(out: Row, ids: list[str]) -> dict[str, str]:
     except HarnessError as exc:
         if exc.code != "t3_run_schema" or not ids:
             raise
-    # On a schema change keep whichever projection is still usable. Never retry a busy store.
     try:
         with t3_runs.table_reader(
             _COLUMNS, _INDEXES, functions=functions, queries=("candidates",), wait=0
@@ -226,7 +225,8 @@ def _runs(
 
 
 def _room(models: Row, checked: float, now: float) -> Row:
-    """Full only if every offered model is blocked. The first one to clear needs all its blocking windows to reset."""
+    """Full only if every offered model is blocked. The first one to clear needs all its blocking windows to reset. By the same
+    limits, age and threshold as in `places`."""
     unknown = {"state": "unknown"}
     if (
         not models
@@ -239,7 +239,6 @@ def _room(models: Row, checked: float, now: float) -> Row:
     used = False
     room = missing = False
     for windows in models.values():
-        # The same model-specific windows, expiry and threshold as places.used and places.account.
         amount = roster_advice.available(windows, checked, now, limits_read.OLD_S)
         if any(
             type(n) not in (int, float) or not math.isfinite(n)
@@ -282,14 +281,15 @@ def providers(offer: Mapping[str, Any], now: float) -> Row:
 
 
 def summary(config: HarnessPaths, now: float) -> Row:
-    """One local reading. Missing sections are unknown, empty counts or lists were read successfully."""
+    """One local reading. Missing sections are unknown, empty counts or lists were read successfully. Without the manager of
+    services that part is unknown."""
     rules = _names(config)
     result = _who(config.state, now, rules)
     try:
         if (runs := _runs(config, now, rules)) is not None:
             result["runs"] = runs
     except _UNREADABLE:
-        return result  # No manager. Render shows this section as unknown.
+        return result
     return result
 
 

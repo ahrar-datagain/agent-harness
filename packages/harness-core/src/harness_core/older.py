@@ -175,7 +175,8 @@ def said(one: Fault) -> tuple[str, str]:
 
 def read(item: Row) -> Fault | None:
     """The fault that a line of a ticket is about, or nothing if it is about something else. It has no weight if a person has renamed it and
-    nothing there says any more how grave it is."""
+    nothing there says any more how grave it is. A weight that a person has put before the name counts more than the one below
+    it."""
     title, note = f"{item.get('title') or ''}", f"{item.get('note') or ''}"
     done, number = item.get("state") == "done", str(item["id"])
     if first := _READING.match(note.partition("\n")[0]) or _READING.match(title):
@@ -207,7 +208,6 @@ def read(item: Row) -> Fault | None:
         elif stands:
             found["how"], found["of"] = stands
         elif row.removeprefix(_GRAVE) in WEIGHTS and row.startswith(_GRAVE):
-            # What a person has put before the name says it later than this line.
             weight = weight or row.removeprefix(_GRAVE)
         elif n == 0 and head and head[2].endswith("…"):
             found["what"] = row
@@ -286,10 +286,10 @@ def short(word: Word) -> Row:
 
 
 def told(part: Row) -> dict[str, Word]:
-    """The words of a machine that aren't on a ticket yet. A newer version can say more than this one knows."""
+    """The words of a machine that aren't on a ticket yet. A newer version can say more than this one knows. Until 27 December
+    2026 each machine had a list of its own, and what stood in it is called "was"."""
     found: dict[str, Word] = {}
     for key, row in part.get("out", {}).items():
-        # Until 27 December 2026 each machine had a list of its own. What stood in it is called "was".
         its: Row = {**row, "kind": FOUND, "told": True} if row["kind"] == "was" else row
         found[key] = Word(**{name: its[name] for name in Word._fields if name in its})
     return found
@@ -403,7 +403,9 @@ def turn(state: Path, world: desk.World) -> tuple[str | None, int]:
     Whoever takes over has a turn with the next number, and the highest number counts. So one that has slept can't go on with what it knew
     before, whether it hears of the other one first or begins first. Whoever has begun goes on for as long as it is heard, and after that
     the first of the others takes over. Two halves that don't hear each other would both do it, so where several can, only one goes on that
-    hears more than half of all machines. What each has heard last goes from one to the next, so a single broken line separates nobody."""
+    hears more than half of all machines. What each has heard last goes from one to the next, so a single broken line separates
+    nobody. A version from before 27 December 2026 asks nobody, and there the first of all writes. Of two machines the first one
+    goes on alone."""
     all_ = parts(state, world)
     lists = sorted(name for name in all_ if all_[name].get("board", {}).get("list"))
     turns: dict[str, int] = {name: all_[name]["board"].get("turn", 0) for name in lists}
@@ -416,12 +418,10 @@ def turn(state: Path, world: desk.World) -> tuple[str | None, int]:
     if not awake:
         return "", highest
     if lists[0] in awake and "turn" not in all_[lists[0]]["board"]:
-        # A version from before 27 December 2026 asks nobody, and the first of all writes.
         return lists[0], highest
     name = next((name for name in awake if turns[name] == highest), awake[0])
     if name == world.here and len(lists) > 1:
         many = sum(world.at - at < STOPS_S for at in heard.values())
-        # Of two machines the first one goes on alone.
         if 2 * many < len(heard) + (name != lists[0]):
             return "", highest
     return name, highest
@@ -429,7 +429,8 @@ def turn(state: Path, world: desk.World) -> tuple[str | None, int]:
 
 def _beside(state: Path, world: desk.World) -> bool:
     """Whether there are others of which this machine knows nothing: it was set up just now, or their list can't be read. One that only does
-    runs says nothing for good, so an hour after the first look it goes on without them."""
+    runs says nothing for good, so an hour after the first look it goes on without them. With wrong settings nobody knows the
+    others, and that is said where they are read."""
     from harness_core import machines
 
     first = None
@@ -438,7 +439,6 @@ def _beside(state: Path, world: desk.World) -> bool:
     try:
         return (first is None or time.time() - first < _SET_UP_S) and bool(machines.load(paths.resolve()))  # fmt: skip
     except HarnessError:
-        # With wrong settings nobody knows the others, and that is said where they are read.
         return True
 
 

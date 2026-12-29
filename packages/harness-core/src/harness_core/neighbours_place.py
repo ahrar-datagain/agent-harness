@@ -39,11 +39,11 @@ _GIB: Final = 1 << 30
 
 
 def _busy() -> float:
-    """The share of the last minute, in percent, in which somebody waited for a processor."""
+    """The share of the last minute, in percent, in which somebody waited for a processor. A Mac doesn't measure it. There it
+    counts how much more wants to run than there are processors."""
     with suppress(OSError, IndexError, ValueError):
         text = Path("/proc/pressure/cpu").read_text()
         return float(text.split("avg60=", 1)[1].split()[0])
-    # A Mac does not measure it. More that wants to run than there are processors is as good a sign.
     return min(100.0, max(0.0, 100 * (os.getloadavg()[0] / (os.cpu_count() or 1) - 1)))
 
 
@@ -132,10 +132,10 @@ def cached_start(
 
 
 def _base(git: Path) -> tuple[str, bool, str]:
-    """The name to start from and whether T3 should fetch it. A relayed name works even without a remote."""
+    """The name to start from and whether T3 should fetch it. A relayed name works even without a remote. In the format
+    `reftable` the file HEAD is only a placeholder."""
     kind, _, name = (git / "HEAD").read_text().strip().partition("ref: refs/heads/")
     if name == ".invalid" and (git / "reftable").is_dir():
-        # In this format the file is only a placeholder.
         from harness_core import parity
 
         raw = parity.read(git, "symbolic-ref", "-q", "HEAD", missing=True)
@@ -163,11 +163,10 @@ def _taken(config: HarnessPaths) -> Row:
 
 
 def disk_room(config: HarnessPaths, *, sample: Row | None = None) -> int:
-    """Whole GiB available for a start. Never round a nearly full backing drive up across a threshold."""
+    """Whole GiB available for a start. Never round a nearly full backing drive up across a threshold. The numbers of the disk
+    are always new, also if the drive has gone from the settings. If it can't be read, only new starts are refused."""
     from harness_core import host, machine_sample
 
-    # On arrival replace just the local disk reading, even if the drive
-    # was removed from the settings since the last machine report.
     if sample is not None:
         for key in ("disk_backed", "disk_free_gb", "disk_total_gb"):
             sample.pop(key, None)
@@ -175,7 +174,6 @@ def disk_room(config: HarnessPaths, *, sample: Row | None = None) -> int:
         volume, _ = host.machine_volume(host.settings(config))
         disk = os.statvfs(config.home)
     except HarnessError, OSError:
-        # Preserve the projects and usage readings while refusing new starts.
         return -1
     if volume is not None:
         if sample is not None:
@@ -200,7 +198,8 @@ def offer(
     failed: Collection[str] = (),
 ) -> tuple[Row, dict[str, str], list[str]]:
     """What this machine has for new work, what the repositories of its projects are called on every machine, and those of
-    which nobody can say it. One that has just failed is not asked again for that."""
+    which nobody can say it. One that has just failed is not asked again for that. A repository that can't be read is named by
+    the look itself, and the others of the project count. The share is rounded, so that not every look says something new."""
     from harness_core import limits_read, listener_cost, machine_share, roster_advice
     from harness_core.catalog import Catalog
 
@@ -214,7 +213,6 @@ def offer(
         with suppress(HarnessError, OSError, ValueError):
             for repo, git in own_changes.around(Path(folder)):
                 all_[str(git)] = None
-                # One that cannot be read says so in the look, and the others of the project count.
                 with suppress(HarnessError, OSError, ValueError):
                     base, server, tip = _base(git)
                     bases[base, server] += 1
@@ -234,7 +232,6 @@ def offer(
     catalog = Catalog()
     ready = catalog.ready()
     has: Row = {
-        # Rounded, so that not every look says something new.
         "busy": round(_busy() / 5) * 5,
         "memory": _memory(),
         "disk": disk_room(config),
@@ -379,7 +376,8 @@ def why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float) 
 
 
 def resources(all_: World, id_: str, now: float) -> str:
-    """Machine resources needed for any new work, also checked on arrival."""
+    """Machine resources needed for any new work, also checked on arrival. An older machine may name the drive behind it only in
+    its sample."""
     said = all_.offers.get(id_, {})
     if not said or not 0 <= now - all_.machines[id_][2] <= FRESH_S:
         return "no recent offer of room"
@@ -388,7 +386,6 @@ def resources(all_: World, id_: str, now: float) -> str:
     if 0 <= said["memory"] < MEMORY_GB:
         return f"only {said['memory']} GB of memory free"
     disk = said["disk"]
-    # Older senders may know the backing drive only in the host sample.
     measured = said.get("host", {})
     if measured.get("disk_backed"):
         free = measured.get("disk_free_gb")
@@ -410,7 +407,8 @@ def _machines(
     excluded: Mapping[str, str] | None = None,
     pending: Collection[Row] = (),
 ) -> list[Row]:
-    """Preview the same processor, account and machine policy used at reservation time."""
+    """Preview the same processor, account and machine policy used at reservation time. An older offer still has the projects,
+    the limits and the processors of now."""
     from harness_core import machine_table, places
 
     rows: list[Row] = []
@@ -472,7 +470,6 @@ def _machines(
                 },
             }
         )
-    # An older offer still has a current project, limits and processor reading.
     free = any(not order.busy for order in ranks.values())
     for row in rows:
         if free and row["busy_processors"]:
@@ -495,7 +492,9 @@ def place(
     excluded: Mapping[str, str] | None = None,
     pending: Collection[Row] = (),
 ) -> Row:
-    """`held` by somebody, `free`, or `unknown` with the reasons in `lacks`. Then who, where, and the call for it."""
+    """`held` by somebody, `free`, or `unknown` with the reasons in `lacks`. Then who, where, and the call for it. A file that
+    many change says little about who is near. The call has the project and the base of here, and the hook turns them into those
+    of the other machine. What belongs together stays together among the machines that have most room."""
     people = {
         who: row
         for who, row in all_.people.items()
@@ -508,7 +507,6 @@ def place(
         for who, row in people.items()
         if ticket and row["ticket"] == ticket
     }
-    # A file that many change says little about who is near.
     by = Counter(file for at in held.values() for file in at)
 
     def near(who: Address) -> tuple[Any, ...]:
@@ -555,11 +553,9 @@ def place(
         if asked["by"] and actor.agents().intersection(
             {"claude", "codex", "antigravity"}
         ):
-            # The hook needs the caller's project id and base. It maps them at the moment of launch.
             if local := project_of(all_.offers.get(here, {}), ids):
                 answer["start"] = _start(AUTO, local, answer["held"], asked, now)
                 return answer
-        # Keep related work together within the best available capacity state.
         first = next(iter(able))
         at = next(
             (
@@ -643,7 +639,8 @@ def _way(one: Row) -> str:
 
 
 def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
-    """The thread that asks is no neighbour of what it begins."""
+    """The thread that asks is no neighbour of what it begins. A repository that can't be read is named in `lacks`. What was
+    asked gets one line each, because a terminal shows it as it is."""
     from harness_core import places, radar, threads
 
     now = time.time()
@@ -669,7 +666,6 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
     repos: list[tuple[str, Path]] = []
     stores: list[Path] = []
     for repo, git in own_changes.around(ws):
-        # One that cannot be read is in `lacks`, because the look cannot read it either.
         with suppress(HarnessError):
             if id_ := known.get(str(git)) or own_changes.identity(repo):
                 repos.append((id_, repo.resolve()))
@@ -677,7 +673,6 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
     ids = {id_ for id_, _ in repos}
     if not ids:
         raise HarnessError("place_no_project")
-    # One line each, that a terminal only shows.
     plain = {key: _plain(asked[key]) for key in ("what", "ticket")}
     more: Row = {
         **{"by": os.environ.get("T3CODE_THREAD_ID", "")},
