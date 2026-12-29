@@ -75,7 +75,7 @@ AGAIN: Final = os.EX_TEMPFAIL
 """`put` and `check` end with this if nobody could look at the version and nothing was sent. Then it stays and is tried again by itself."""
 LATE_S: Final = 600
 """After so long whoever sent a version, and the lead, hear that it doesn't run yet."""
-LOOKS: Final = (0, 60, 180, 300)
+LOOKS: Final = (0, 60, 120)
 """So many seconds after a version is seen running it is looked at."""
 LATER_S: Final = (1800, 3600, 7200)
 """And so long afterwards it is looked at once more, as long as it is the one that is live. Some things only show in use."""
