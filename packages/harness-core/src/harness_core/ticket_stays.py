@@ -34,7 +34,7 @@ from harness_core.stays import exchanged, rests
 from harness_core.user_timer import Stays
 
 LIFE_S: Final = 3600
-"""What it remembers costs half a minute of a processor to find out anew."""
+"""A start takes some seconds of a processor. What it has found out lies on the disk."""
 HANGS_S: Final = 720
 """If one turn takes longer than that, it is ended."""
 LOOKS_S: Final = 60

@@ -144,7 +144,8 @@ class _Board:
         for _ in range(TRIES):
             if self.round(words):
                 break
-        self.begins()
+        if any(one.now != one.was for one in self.there.values()):
+            self.begins()
         self.ends()
         self.tells()
         self.row.pop("trouble", None)
