@@ -259,7 +259,7 @@ def _content(row: Row) -> Row:
     return {
         k: v
         for k, v in row.items()
-        if k not in ("shared", "tried", "why", "busy", "local", "asked")
+        if k not in ("shared", "tried", "why", "busy", "local", "asked", "draft")
     }
 
 
@@ -329,7 +329,12 @@ def _answer(
         draft = found if unfinished(found) else {}
         if draft and not asked.get("waiting"):
             found = {}
-        if not found and incoming is None and asked["offer"]:
+        if (
+            not found
+            and incoming is None
+            and asked["offer"]
+            and not (draft and asked.get("draft") == "")
+        ):
             return "send", {}
         latest = folder / "latest.json"
         recent: Row = cast(Row, files.read_state(latest))
@@ -338,7 +343,7 @@ def _answer(
                 raise No("the picture does not match the question")
             if draft and unfinished(incoming):
                 found = draft
-            elif draft and kind == "parts" and _groups(draft) != _groups(incoming):
+            elif draft and asked.get("draft") != digest(draft):
                 incoming = None
         if found or incoming is not None:
             if not found:
@@ -349,7 +354,7 @@ def _answer(
                     "row": _content(incoming),
                 }
                 files.atomic_write(at, _pack(data))
-            if draft and asked.get("waiting"):
+            if draft and found:
                 claims = cast(Row, files.read_state(claim))
                 if claims.get(key, {}).get("by") == who:
                     del claims[key]
@@ -384,10 +389,6 @@ def _answer(
         files.atomic_write(claim, json.dumps(making).encode())
         prior = draft or (read(recent["last"]) if recent else {})
         return "make", prior
-
-
-def _groups(row: Row) -> tuple[Row, int, list[tuple[int, list[str]]]]:
-    return row["prefixes"], row["next"], [(p["id"], p["files"]) for p in row["parts"]]
 
 
 def _receive(fd: int, size: int) -> Row:
@@ -456,6 +457,8 @@ def _exchange(
     here: Program,
     kind: str,
     offer: Row,
+    *,
+    draft: str = "",
 ) -> tuple[str, Row]:
     if any((git / "shallow").exists() for _, git, _ in here.repos.values()):
         raise No("only part of this history is here")
@@ -477,6 +480,7 @@ def _exchange(
         "allowed": permitted,
         "offer": bool(offer),
         "waiting": unfinished(offer),
+        "draft": draft,
     }
     if not place or place.here:
         return _answer(
@@ -558,11 +562,13 @@ def keep(
                 previous = was
     asked = previous.get("asked", 0) if current(previous) else 0
     offer = _content(previous) if reusable(previous) else {}
+    draft = previous.get("draft", "") if offer else ""
     action, why = "", ""
     if sharing and not (parts and parts.get("tried")):
         try:
-            action, row = _exchange(config, place, here, kind, offer)
+            action, row = _exchange(config, place, here, kind, offer, draft=draft)
             if action == "make" and row and here.follows(row):
+                draft = digest(row) if unfinished(row) and here.matches(row) else ""
                 previous = row
                 offer = {}
             if action in ("found", "kept"):
@@ -577,19 +583,20 @@ def keep(
         if ready(latest):
             return latest
         if reusable(latest):
-            if unfinished(latest):
+            if unfinished(latest) and not why:
                 return latest
             if action != "make":
                 offer = latest
+                draft = latest.get("draft", "")
         if not offer:
             before = previous if previous and here.follows(previous) else {}
             offer = make(before, busy)
+            if not busy and unfinished(offer):
+                asked = time.time()
             offer["prefixes"] = (
                 here.prefixes if parts else before.get("prefixes", here.prefixes)
             )
         offer = _content(offer)
-        if unfinished(offer):
-            asked = time.time()
         if not sharing:
             offer["shared"] = ""
             save(offer)
@@ -598,12 +605,13 @@ def keep(
             **offer,
             "tried": time.time(),
             "busy": busy,
+            "draft": draft,
             "why": why or "waiting for the shared picture",
         }
         save(pending)
     if action == "make":
         try:
-            action, row = _exchange(config, place, here, kind, offer)
+            action, row = _exchange(config, place, here, kind, offer, draft=draft)
             if action not in ("found", "kept"):
                 raise No("the place did not take the picture")
             pending = {**(row if action == "found" else offer), "shared": name}

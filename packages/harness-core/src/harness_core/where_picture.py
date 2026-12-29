@@ -280,7 +280,12 @@ def picture(
         with where.of_the_line(
             root, wait_s, idle, pinned=here.ordered(prefixes)
         ) as maps:
-            if where_shared.unfinished(before) and here.matches(before):
+            if (
+                where_shared.unfinished(before)
+                and here.matches(before)
+                and before["form"] == FORM
+                and before["rule"] == RULE
+            ):
                 if busy:
                     return before
                 says = {
