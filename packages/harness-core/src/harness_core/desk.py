@@ -2024,10 +2024,20 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
             "A recorded assignment is as new as this one or newer. Check the clock and look again.",
         )
     related = above_ | selected.keys()
+    confirmed = False
     for old_, new_, at in db.execute("SELECT old, new, at FROM desk_heirs"):
         if old_.startswith(LED):
             current = _assignment(old_, new_, at)
             writer = threads.follow(world_.moves, current.writer)
+            if (
+                len(selected) == 1
+                and current.writer in selected
+                and current.lead == lead
+                and who_hears.new_subject(world_, writer)
+                and who_hears.leads(world_, writer) == lead
+            ):
+                confirmed = True
+                continue
             changed = current not in seen and (
                 writer in related
                 or writer not in world_.states
@@ -2044,6 +2054,8 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
                 "desk_changed",
                 "A desk has changed since this look. Look at the list again.",
             )
+    if confirmed:
+        return {}
     before: defaultdict[Address, list[str]] = defaultdict(list)
     prefix, to = LED + key(*lead) + "\t", LED + "\t".join(lead)
     rows: list[tuple[str, str]] = []
