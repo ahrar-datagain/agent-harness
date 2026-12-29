@@ -15,6 +15,7 @@ from harness_core import (
     readings,
     receipts,
     start_provider,
+    threads,
     ui_proof,
     verify,
     work,
@@ -979,14 +980,17 @@ def build_consult_packet(
 
     brief = "\n".join(brief_lines)
     brief_for_scan = "\n".join(scan_lines)
-    if is_second_opinion and topic.strip():
-        delegate_title = f"Second opinion ({pick['reviewer_provider']}): {topic.strip()[:50]}"
+    if is_second_opinion:
+        title = f"Second opinion ({pick['reviewer_provider']}): {topic.strip()[:50]}" if topic.strip() else f"Review ({pick['reviewer_provider']}): {ws.name}"
     else:
-        delegate_title = f"Review ({pick['reviewer_provider']}): {ws.name}"
+        focus = threads.one_line(topic.strip() or (targets[0] if targets else "workspace changes"), 72)
+        options = pick["target"].get("options", {})
+        effort = pick["resolution"]["applied_effort"] if pick.get("resolution") else next((v for k, v in options.items() if k in catalog.EFFORT_IDS), None)
+        title = f"REVIEWER · {ws.name} · {focus} · {pick['reviewer_model']} {effort or 'default effort'} (independent review)"
 
     active_ruleset = ruleset if ruleset is not None else leak.Ruleset.local()
     for field_name, field_text, ignore_home in (
-        ("consult-title", delegate_title, False),
+        ("consult-title", title, False),
         ("consult-brief", brief_for_scan, False),
         ("consult-brief", brief, True),
     ):
@@ -1006,19 +1010,7 @@ def build_consult_packet(
                 if hit_d not in leak_hits:
                     leak_hits.append(hit_d)
 
-    if leak_hits:
-        delegate_title = f"Consult blocked ({pick['reviewer_provider']}): {len(leak_hits)} leak hit(s)"
-        brief = f"Consult brief suppressed: {len(leak_hits)} outbound leak/secret hit(s) detected. Fix or redact sensitive terms before delegating."
-
-    delegate_payload = {
-        "role": "review" if not is_second_opinion else "research",
-        "mode": "async",
-        "target": pick["target"],
-        "title": delegate_title,
-        "task": "" if leak_hits else brief,
-    }
-
-    return {
+    packet: dict[str, Any] = {
         "ok": not leak_hits,
         "workspace": str(ws),
         "mode": mode,
@@ -1028,6 +1020,22 @@ def build_consult_packet(
         "selection": pick,
         "context": review_ctx,
         "visual_proof": visual_ctx,
-        "delegate_task": delegate_payload,
-        "brief": brief,
     }
+    if leak_hits:
+        packet["brief"] = f"Consult brief suppressed: {len(leak_hits)} outbound leak/secret hit(s) detected. Fix or redact sensitive terms before delegating."
+        return packet
+
+    if is_second_opinion:
+        packet["delegate_task"] = {"role": "research", "mode": "async", "target": pick["target"], "title": title, "task": brief}
+    else:
+        launch = {
+            "title": title,
+            "message": brief,
+            "modelSelection": start_provider.model(pick["target"]),
+            "notifyOnCompletion": True,
+        }
+        if radar.checkout_label(ws) != "root":
+            launch["workspaceStrategy"] = {"type": "existing_worktree", "worktreePath": ws_str}
+        packet["t3_thread_launch"] = launch
+    packet["brief"] = brief
+    return packet
