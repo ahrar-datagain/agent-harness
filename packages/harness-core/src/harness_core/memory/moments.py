@@ -59,7 +59,7 @@ _HAND_IN: Final = (
     "Seen: What you used, where, when, and what came out. A picture path is fine.\n"
     "Not done: What is still missing from the order.\n"
     "Different from the order: What you did differently and why.\n"
-    "For people: What is new for somebody who uses it, in words that they use themselves."
+    "For people: What is new for a person who uses the program, in their words, or 'nothing' if only agents notice it."
 )
 _HAND_IN_FIELDS: Final = (
     r"\basked\s*:|--asked(?![\w-])",
