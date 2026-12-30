@@ -160,6 +160,8 @@ def run(argv: Sequence[str]) -> int:
         if not args.action:
             actual = live.seen(root)
             print(json.dumps({"live": actual, "via": how.via}) if args.json else f"Production runs {actual}. Releases go through {how.via}.")
+            if not args.json:
+                print("Tickets:    This commit alone cannot establish the release. See `harness live` in the release repository.")
             return 0
         print(f"This repository goes out through {how.via}.", file=sys.stderr)
         return 1
@@ -184,6 +186,10 @@ def run(argv: Sequence[str]) -> int:
             print(exc.said, file=sys.stderr)
             return 1
         print(json.dumps(view, indent=1) if args.json else run.shown(view))
+        if not args.action and not args.json:
+            from harness_core import live_tickets
+
+            print("\n".join(live_tickets.production(run, view)))
         return 0
     if args.action in ("prepare", "promote"):
         parser.error("this action requires staging settings")
@@ -204,12 +210,12 @@ def run(argv: Sequence[str]) -> int:
             live.begin(root)
         print(json.dumps(asdict(one)) if args.json else f"{one.key} {one.new[:9]}: {'it goes out now' if args.action == 'yes' else 'it stays where it is'}.")
         return 0
-    _status(config, root, args.json)
+    _status(config, root, args.json, tickets=not args.json)
     return 0
 
 
-def _status(config: paths.HarnessPaths, root: Path, as_json: bool, *, deferred: str = "") -> None:
-    found, lines = live.shown(config, root, time.time())
+def _status(config: paths.HarnessPaths, root: Path, as_json: bool, *, deferred: str = "", tickets: bool = False) -> None:
+    found, lines = live.shown(config, root, time.time(), tickets=tickets)
     if deferred:
         found.update(deferred=True, why=deferred)
         lines.insert(0, deferred)

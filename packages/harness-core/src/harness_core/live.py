@@ -349,7 +349,11 @@ def seen(root: Path) -> str:
 
 
 def store(config: paths.HarnessPaths, root: Path) -> Path:
-    name = own_changes.identity(root)[:16]
+    return _store(config, own_changes.identity(root))
+
+
+def _store(config: paths.HarnessPaths, repo: str) -> Path:
+    name = repo[:16]
     if not name:
         raise HarnessError("live_no_repository")
     return files.ensure_private_dir(config.ensure_state_dir(config.state) / "live" / name, base=config.state) / "runs.json"
@@ -1744,7 +1748,6 @@ def hears(state: Path, now: float) -> None:
     for root in roots:
         with suppress(*broken):
             if (how := _goes_live(root)) and mine(config, how) and live_setup.permitted(config, root, how):
-                # harness: allow-loop-io the few projects that go live by themselves, once for each yes
                 landing.due(config, root, now)
 
 
@@ -1901,12 +1904,14 @@ def answer(config: paths.HarnessPaths, root: Path, key: str, who: str, no: str =
     return one
 
 
-def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list[str]]:
+def shown(config: paths.HarnessPaths, root: Path, now: float, *, tickets: bool = False) -> tuple[Row, list[str]]:
     from harness_core import landing
 
     how = plan(root)
-    before = _status_runs(runs(config, root))
-    log = store(config, root).with_name(f"asked-{token_hex(3)}.log")
+    recorded = runs(config, root)
+    before = _status_runs(recorded)
+    repo = own_changes.identity(root)
+    log = _store(config, repo).with_name(f"asked-{token_hex(3)}.log")
     try:
         its = places(root, how, log)
         trouble = ""
@@ -1915,6 +1920,7 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
     finally:
         log.unlink(missing_ok=True)
     all_ = runs(config, root)
+    changed = tickets and recorded != all_
     current, going = _status_runs(all_)
     old = its.commit
     since = next((one for one in reversed(all_) if one.new == old and one.seen_at), None)
@@ -1932,7 +1938,8 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
         outstanding = {name: current.new for name in current.outstanding if name not in covered}
         if outstanding:
             waits.append(_interrupted_wait(config, how, current, outstanding) or f"Still waiting for {current.new[:9]} on {', '.join(outstanding)}.")
-    found = found._replace(waits=(*waits, *landing.Lands(config, root).kept.get("waits", ()), *found.waits))
+    landed = landing.Lands(config, root).kept
+    found = found._replace(waits=(*waits, *landed.get("waits", ()), *found.waits))
     follows = next((one for one in reversed(all_) if one.state in NEXT and one.old == (going.new if going else old)), None)
     way = [one for one in (going, follows) if one]
     back = next((one for one in reversed(all_) if one.state in (BACK, NO_WAY, NOT_OUT)), None)
@@ -1964,6 +1971,10 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
         if found.waits
         else "Waits:      nothing",
     ]
+    if tickets:
+        from harness_core import live_tickets
+
+        lines.extend(live_tickets.report(config.state, root, repo, recorded, its, landed, changed))
     return {
         "live": old,
         "places": its.places,
