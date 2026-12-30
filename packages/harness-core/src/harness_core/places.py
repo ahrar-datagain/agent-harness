@@ -76,6 +76,10 @@ class _Unknown(Stays):
     pass
 
 
+class Headroom(str):
+    pass
+
+
 class _NoRoom(Stays):
     pass
 
@@ -926,7 +930,10 @@ def _reserve(
             )
             if why := room(said, ratings[where], count, pending[where], pressure):
                 if confirming:
-                    raise Stays(f"the receiving machine has no room ({why})")
+                    reason = f"the receiving machine has no room ({why})"
+                    if reading and not continuing and ratings[where].get("cpu_limit") and (not prior or prior["reader"] and prior["to"] == where):
+                        raise _NoRoom(reason)
+                    raise Stays(reason)
                 short = why
                 continue
             order = rank(
@@ -1119,6 +1126,8 @@ def admit(
 def still(config: paths.HarnessPaths, target: Row, now: float, *, reservation: str, continuing: bool = False, physical: object = None) -> str:
     try:
         admit(config, target, now, reservation=reservation, reading=True, continuing=continuing, physical=physical)
+    except _NoRoom as no:
+        return Headroom(str(no))
     except Stays as no:
         return str(no)
     except (KeyError, TypeError, *neighbours.broken()):
