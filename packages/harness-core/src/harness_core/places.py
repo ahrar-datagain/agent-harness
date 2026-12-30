@@ -19,6 +19,7 @@ from harness_core import (
     machines,
     migration_view,
     neighbours,
+    neighbours_identity,
     neighbours_list,
     neighbours_place,
     paths,
@@ -1123,7 +1124,7 @@ def remote_project(
         if not db:
             raise Stays("no list of machines here")
         ways = {m: name for m, name in db.execute("SELECT id, name FROM lines WHERE problem = ''")}
-        ids = migration_view.kept(db, "offer").get("offer", {}).get("ids", {})
+        ids = neighbours_identity.kept(db, "offer").get("offer", {}).get("ids", {})
     stores = {id_: Path(path) for path, id_ in ids.items()}
     peers = machines.load(config)
     target = {
@@ -1220,14 +1221,14 @@ def reader(
         with neighbours.opened(config.state) as db:
             if not db:
                 return Place(why="no list of machines yet")
-            kept = migration_view.kept(db, "here", "offer")
+            kept = neighbours_identity.kept(db, "here", "offer")
             here = kept["here"]["id"]
             all_ = neighbours_list.placement(db)
             ways = {m: name for m, name in db.execute("SELECT id, name FROM lines WHERE problem = ''")}
         stores = {id_: Path(path) for path, id_ in kept["offer"]["ids"].items()}
         _local_sample(config, all_, here)
         home = all_.offers.get(here, {})
-        local = [p for p in home.get("projects", ()) if repo in p["repos"]]
+        local = [p for p in home.get("projects", ()) if repo in p["repos"] and stores.keys() >= set(p["repos"])]
         local = [p for p in local if p["id"] == project] or local
         if len(local) != 1:
             return Place(why="the repository does not identify one project here")

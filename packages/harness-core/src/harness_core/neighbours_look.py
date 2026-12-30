@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from functools import lru_cache, partial
 from importlib import import_module
@@ -28,6 +28,7 @@ from harness_core import (
     move_rest,
     neighbours,
     neighbours_clash,
+    neighbours_identity,
     neighbours_list,
     neighbours_place,
     older,
@@ -212,6 +213,7 @@ def _lists(path: str, ignore: tuple[str, ...]) -> frozenset[str]:
 @dataclass
 class Memory:
     git: Asked = Asked()
+    pending: Row = field(default_factory=dict[str, Any])
     logs: dict[Path, tuple[object, own_changes.Log]] = field(default_factory=dict[Path, tuple[object, own_changes.Log]])
     old: dict[str, dict[str, own_changes.Commit | None]] = field(default_factory=dict[str, dict[str, own_changes.Commit | None]])
     copies: dict[str, tuple[list[str], set[str]]] = field(default_factory=dict[str, tuple[list[str], set[str]]])
@@ -273,13 +275,42 @@ class _Asked:
     loose: Mapping[str, Row]
 
 
-def _repository(memory: Memory, asked: _Asked, kept: Row, now: float, languages: str) -> Row:
-    from harness_core import parity
+def _current(git: Path, repo: Row) -> bool:
+    if not neighbours_identity.current(git, repo.get("proof", {}), repo.get("id", "")):
+        return False
+    return all(neighbours_identity.current(git, proof, proof.get("root", ""), Path(at)) for at, proof in repo.get("members", {}).items())
 
+
+def _repository(memory: Memory, asked: _Asked, kept: Row, now: float, languages: str) -> Row:
     main = asked.git.parent if asked.git.name == ".git" else asked.git
-    id_ = kept.get("id") or own_changes.identity(main)
-    if not id_:
+    before = kept.get("proof", {})
+    proof = neighbours_identity.observe(asked.git, before, memory.pending)
+    if not proof:
         return {}
+    id_ = proof["root"]
+    if id_ != kept.get("id") or not proof["store"] or not before or proof["store"] != before.get("store"):
+        kept = {}
+        memory.open.pop(str(main), None)
+        memory.old.pop(str(main), None)
+        memory.copies.pop(str(main), None)
+    members: Row = {}
+    allowed = {str(main)}
+    for at in set(asked.theirs) - allowed:
+        previous = kept.get("members", {}).get(at, proof)
+        with suppress(*ERRORS):
+            member = neighbours_identity.observe(asked.git, previous, memory.pending, Path(at))
+            if member:
+                members[at] = member
+                if member["root"] == id_:
+                    allowed.add(at)
+    result = _changes(memory, replace(asked, theirs=allowed.intersection(asked.theirs)), kept, main, id_, now, languages)
+    result = {**result, "proof": proof, "members": members}
+    if not _current(asked.git, result):
+        raise HarnessError("neighbour_repository_changed")
+    return result
+
+
+def _changes(memory: Memory, asked: _Asked, kept: Row, main: Path, id_: str, now: float, languages: str) -> Row:
     names = dict.fromkeys((*asked.lines, "origin/main", "origin/master", "origin/qa"))
     tips, here_ = own_changes.published(main, [f"refs/remotes/{n}" for n in names], asked.told.get(id_, ()))
     checkouts = [
@@ -297,7 +328,7 @@ def _repository(memory: Memory, asked: _Asked, kept: Row, now: float, languages:
     open_ = [checkout for checkout in checkouts if checkout.folder in asked.theirs]
     said = {*asked.open.get(id_, ())}
     done = memory.published(main, tips, now)
-    mark = digest([own_changes.READER, tips, open_])
+    mark = digest([own_changes.READER, id_, tips, open_])
     if mark == kept.get("mark"):
         return {**kept, "published": sorted(done & said)}
     found = memory.commits(main, [c.head for c in open_], tips)
@@ -324,7 +355,7 @@ def _repository(memory: Memory, asked: _Asked, kept: Row, now: float, languages:
     own_: Row = {}
     for checkout, one in zip(open_, of_each, strict=True):
         last: Row = before.get(checkout.folder, {})
-        loose = asked.loose.get(checkout.folder, {})
+        loose = asked.loose.get(checkout.folder, {}) if kept else {}
         if not checkout.head and checkout.branch in lost:
             own_[checkout.folder] = last
             continue
@@ -356,6 +387,7 @@ class _Work:
     who: dict[str, _Folder]
     folders: dict[str, Row]
     settings: dict[str, Row]
+    previous: Mapping[str, Row]
     claims: dict[str, dict[str, list[Address]]] = field(default_factory=dict[str, dict[str, list[Address]]])
 
     def repositories(self, at: str, short: Mapping[str, Row]) -> list[str]:
@@ -524,6 +556,16 @@ class _Look:
         self.due.update(kept.get("due", (0.0, []))[1])
         self.failed |= kept.get("failed", (0.0, {}))[1]
         languages = own_changes.attributes(files_beside(state))
+        previous: dict[str, Row] = kept.get("repos", (0.0, {}))[1]
+        valid = {git: repo for git, repo in previous.items() if _current(Path(git), repo)}
+        for name, (_, saved) in list(kept.items()):
+            if name.startswith("folder:") and any(
+                git not in valid or not neighbours_identity.registered(Path(one), Path(git)) for one, git in saved["checkouts"]
+            ):
+                kept.pop(name)
+                kept.pop(f"settings:{name[7:]}", None)
+                for checkout, _ in saved["checkouts"]:
+                    self.memory.diffs.pop(Path(checkout), None)
         settings: dict[str, Row] = {}
         folders: dict[str, Row] = {}
         self.folders(who, kept, folders, settings, languages)
@@ -538,7 +580,7 @@ class _Look:
                 of_git[git].add(checkout)
                 said = settings[at]["of"][checkout]["lines"]
                 lines[git] |= dict.fromkeys(said)
-        short: dict[str, Row] = {git: repo for git, repo in kept.get("repos", (0.0, {}))[1].items() if git in of_git}
+        short = {git: repo for git, repo in valid.items() if git in of_git}
         again = {git for git in of_git if self.again(git)}
         never = of_git.keys() - short.keys() - self.failed.keys()
         touched = (self.due | again | never) & of_git.keys()
@@ -567,25 +609,38 @@ class _Look:
             asked = _Asked(Path(git), of_git[git], names, told, open_, self.loose)
             ask = partial(_repository, self.memory, asked, before, now, languages)
             with self.step():
-                repo = self.tries(git, ask, before)
+                repo = self.tries(git, ask, {})
             if git in self.failed:
                 self.keep({"failed": self.failed})
+                if _current(asked.git, before):
+                    repo = before
             if repo:
                 repos[git] = repo
-                short[git] = {key: repo[key] for key in ("id", "lines")}
+                short[git] = {key: repo[key] for key in ("id", "lines", "proof", "members")}
                 if repo != before:
                     self.keep({f"repo:{git}": repo})
+            else:
+                short.pop(git, None)
         for (to, sender), when in seen.heard.items():
             pair = "\t".join((to, *sender))
             heard[pair] = max(heard.get(pair, 0.0), when)
         heard = {pair: at for pair, at in heard.items() if at > now - threads.HEARD_S}
-        work = _Work(self.config, now, seen, who, folders, settings)
+        unresolved = set[str]()
+        for folder in folders.values():
+            allowed = list[list[str]]()
+            for checkout, git in folder["checkouts"]:
+                if git in short and str(Path(checkout) / ".git") != git and short[git]["members"].get(checkout, {}).get("root") != short[git]["id"]:
+                    unresolved.add(f"cannot match {Path(checkout).name} to the repository of its main checkout")
+                else:
+                    allowed.append([checkout, git])
+            folder["checkouts"] = allowed
+        work = _Work(self.config, now, seen, who, folders, settings, previous)
         stale = [(name,) for name in kept for kind, _, rest in [name.partition(":")] if kind in ("folder", "settings") and rest not in who]
         stale += [(f"repo:{git}",) for git in kept.get("repos", (0.0, {}))[1].keys() - of_git.keys()]
         rules = [rule for one in settings.values() for rule in one["of"].values()]
-        broken = {f"{rule['broken']}{GOES_ON}" for rule in rules if rule.get("broken")}
+        broken = unresolved | {f"{rule['broken']}{GOES_ON}" for rule in rules if rule.get("broken")}
         blind = self.blind(folders)
-        offer = self.offer(kept)
+        offer = self.offer(kept, short)
         linked = self.linked(kept, pulls_)
         more = {"offer": offer["said"], "linked": linked}
         more["full"] = disk_said.alarm(self.config, self.now)
@@ -716,6 +771,13 @@ class _Look:
             more["left"] = pulls.left(state)
         except ValueError, OSError:
             broken.add("could not read which pull requests are to be left alone")
+        for git, repo in list(short.items()):
+            if not _current(Path(git), repo):
+                del short[git]
+                repos.pop(git, None)
+                broken.add(f"{Path(git).parent.name} changed while checking its repository")
+        offer = neighbours_identity.checked_offer(offer)
+        more["offer"] = offer["said"]
         with neighbours.writing(state) as db:
             cannot_ = [(why, short.get(git, {}).get("id", "")) for why, git in blind]
             cannot_ += [(why, "") for why in sorted(broken)]
@@ -751,21 +813,25 @@ class _Look:
                 found.add((f"could not read {name}{of} ({code})", git))
         return sorted(found)
 
-    def offer(self, kept: Mapping[str, tuple[float, Any]]) -> Row:
+    def offer(self, kept: Mapping[str, tuple[float, Any]], short: Mapping[str, Row]) -> Row:
         from harness_core import radar
 
         at, last = kept.get("offer", (0.0, {"said": {}, "ids": {}}))
-        if last["said"] and 0 <= self.now - at < ALL_S:
+        proofs: Row = last.get("proofs", {})
+        fresh = 0 <= self.now - at < ALL_S and short.keys().isdisjoint(last.get("unread", ()))
+        if last["said"] and fresh and neighbours_identity.checked_offer(last) is last:
             return last
         try:
             projects, links = threads.for_work()
             off = [folder for _, folder in projects if _quiet(self.config, radar.canonical_workspace(Path(folder)))]
             wanted = [one for one in projects if one[1] not in off]
+            known = {**proofs, **{git: repo["proof"] for git, repo in short.items()}}
+            members: dict[str, list[str]] = {}
             with self.step():
-                said, ids, unread = neighbours_place.offer(self.config, wanted, links, last["ids"], self.failed)
+                said, ids, unread = neighbours_place.offer(self.config, wanted, links, known, self.failed, self.memory.pending, members)
         except ERRORS:
-            return {**last, "said": {}}
-        return {"said": said, "ids": ids, "off": off, "unread": unread}
+            return {"said": {}, "ids": {}, "unread": list(last["ids"])}
+        return {"said": said, "ids": ids, "proofs": {git: known[git] for git in ids}, "members": members, "off": off, "unread": unread}
 
     def linked(self, kept: Mapping[str, tuple[float, Any]], urls: Collection[str]) -> Row:
         at, last = kept.get("linked", (0.0, {}))
@@ -799,6 +865,11 @@ class _Look:
             number, last = own(db, seen.machine).get(THREADS, (0, empty))
             if "threads" not in last:
                 return False
+            checked = neighbours_identity.kept(db, "ids", "offer")
+            roots = set(checked.get("ids", {}).values())
+            more["lines"] = {root: tips for root, tips in last["lines"].items() if root in roots}
+            more["threads"] = {key: {**row, "repos": [r for r in row["repos"] if r in roots]} for key, row in last["threads"].items()}
+            more["offer"] = checked.get("offer", {}).get("said", {})
             full = disk_said.alarm(self.config, self.now, alone=True)
             said = {THREADS: {**last, **more, "trouble": seen.trouble, "full": full}}
             if out is not None:
@@ -904,12 +975,10 @@ class _Look:
         last = before.get("links", []), before.get("checkouts", [])
 
         def holds() -> tuple[list[str], list[list[str]]]:
-            known: dict[str, str] = dict(last[1])
             inside: list[list[str]] = []
             for one, git in own_changes.checkouts(Path(at)):
-                where = os.path.realpath(one)
-                was = str(git) if git.is_dir() else known.get(where, str(git))
-                inside.append([where, was])
+                if neighbours_identity.registered(one, git):
+                    inside.append([os.path.realpath(one), str(git)])
             return own_changes.linked(Path(at)), inside
 
         inside = [one for one in named if one.is_relative_to(at)]
@@ -1006,7 +1075,10 @@ def _say_all(
         new |= who_read.everywhere(work.config.state, of, now)
     for git, repo in repos.items():
         last = before.get(names[git], (0, {}))[1]
-        new[names[git]] = work.part(git, repo, last.get("people", {}))
+        prior = work.previous.get(git, {}).get("proof", {})
+        same = prior.get("store") and prior["store"] == repo["proof"]["store"] and prior.get("root") == repo["id"] == last.get("id")
+        people: Row = last.get("people", {}) if same else {}
+        new[names[git]] = work.part(git, repo, people)
     new |= {name: {} for name in before.keys() - {*names.values(), THREADS, READ, READ_BEFORE, HANDED, NUMBERS, TEXTS}}
     with suppress(HarnessError, OSError, ValueError):
         counted, last = days.own(work.config.state), before.get(NUMBERS, (0, {}))[1]

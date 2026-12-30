@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from harness_core import files, migration_view, neighbours
+from harness_core import files, migration_view, neighbours, neighbours_identity
 from harness_core.errors import HarnessError
 from harness_core.neighbours import READY, Row, address, since
 
@@ -204,7 +204,7 @@ def _of_project(state: Path, ws: Path) -> Row:
     with neighbours.opened(state, 0.1) as db:
         if not db:
             return {}
-        kept = migration_view.kept(db, SHOWN, "offer", "pulls", "here")
+        kept = neighbours_identity.kept(db, SHOWN, "offer", "pulls", "here")
     if not (shown := kept.get(SHOWN, {})):
         return {}
     offer: Row = kept.get("offer", {})

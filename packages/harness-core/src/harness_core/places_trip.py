@@ -18,6 +18,7 @@ from harness_core import (
     machines,
     migration_view,
     neighbours,
+    neighbours_identity,
     own_changes,
     parity,
     paths,
@@ -238,14 +239,22 @@ def serve(argv: Sequence[str]) -> int:
 
 def repositories(config: paths.HarnessPaths, folder: Path, stores: dict[str, Path] | None = None) -> dict[str, Path]:
     with neighbours.opened(config.state) as db:
-        known: dict[str, str] = migration_view.kept(db, "offer").get("offer", {}).get("ids", {}) if db else {}
+        proofs: Row = migration_view.kept(db, "offer").get("offer", {}).get("proofs", {}) if db else {}
     found: dict[str, Path] = {}
+    seen: dict[str, Path] = {}
+    ambiguous = set[str]()
     for repo, store in own_changes.around(folder):
+        if not neighbours_identity.registered(repo, store):
+            continue
         with suppress(HarnessError, OSError):
-            if id_ := known.get(str(store)) or own_changes.identity(repo):
+            if id_ := neighbours_identity.for_checkout(repo, store, proofs.get(str(store), {}), {}).get("root"):
+                if seen.setdefault(id_, store) != store:
+                    ambiguous.add(id_)
                 found.setdefault(id_, repo)
-                if stores is not None:
-                    stores.setdefault(id_, store)
+    for id_ in ambiguous:
+        del found[id_]
+    if stores is not None:
+        stores.update({id_: seen[id_] for id_ in found})
     return found
 
 

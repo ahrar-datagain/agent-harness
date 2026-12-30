@@ -16,6 +16,7 @@ from harness_core import (
     machines,
     migration_view,
     neighbours,
+    neighbours_identity,
     neighbours_list,
     own_changes,
 )
@@ -165,36 +166,48 @@ def offer(
     config: HarnessPaths,
     projects: Iterable[tuple[str, str]],
     links: list[str],
-    ids: Mapping[str, str],
+    proofs: Row,
     failed: Collection[str] = (),
+    pending: Row | None = None,
+    members: dict[str, list[str]] | None = None,
 ) -> tuple[Row, dict[str, str], list[str]]:
     from harness_core import limits_read, listener_cost, machine_share, roster_advice
     from harness_core.catalog import Catalog
 
     known: dict[str, str] = {}
+    pending = {} if pending is None else pending
     all_: dict[str, None] = {}
     found: list[Row] = []
     reports = _reports(config)
     for id_, folder in projects:
         checks: dict[str, list[tuple[float, bool]]] = defaultdict(list)
         repos, bases = list[str](), Counter[tuple[str, bool]]()
+        stores: list[str] = []
         with suppress(HarnessError, OSError, ValueError):
             for repo, git in own_changes.around(Path(folder)):
                 all_[str(git)] = None
+                if not neighbours_identity.registered(repo, git):
+                    continue
                 with suppress(HarnessError, OSError, ValueError):
                     base, server, tip = _base(git)
                     bases[base, server] += 1
                     if tip:
                         checks[base].append(_confirmation(reports, git, base, tip))
-                    if str(git) not in known and (ids.get(str(git)) or str(git) not in failed):
-                        said = ids.get(str(git)) or own_changes.identity(repo)
-                        known[str(git)] = said
-                    repos.append(known.get(str(git), ""))
+                    if str(git) in failed:
+                        continue
+                    proof = neighbours_identity.for_checkout(repo, git, proofs.get(str(git), {}), pending)
+                    if proof:
+                        proofs[str(git)] = proof
+                        known[str(git)] = proof["root"]
+                        stores.append(str(git))
+                        repos.append(proof["root"])
         (base, server), _ = (bases.most_common(1) or [(("", False), 0)])[0]
         if server and "origin/" + base in checks:
             base, server = "origin/" + base, False
         about = {"id": id_, "base": base, "server": server, **_oldest(checks[base])}
-        found.append({**about, "repos": sorted(filter(None, repos))})
+        found.append({**about, "repos": sorted(repos)})
+        if members is not None:
+            members[id_] = stores
     catalog = Catalog()
     ready = catalog.ready()
     local = machine_share.local(config)
@@ -551,12 +564,14 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
         pending = places.reservations(db, now)
         ways = {m: name for m, name in db.execute("SELECT id, name FROM lines WHERE problem = ''")}
         silent = [f"{name} is not reached ({why})" for name, why in db.execute("SELECT name, problem FROM lines WHERE problem <> '' ORDER BY name")]
-    known: dict[str, str] = kept.get("offer", {}).get("ids", {})
+    proofs: Row = kept.get("offer", {}).get("proofs", {})
     repos: list[tuple[str, Path]] = []
     stores: list[Path] = []
     for repo, git in own_changes.around(ws):
-        with suppress(HarnessError):
-            if id_ := known.get(str(git)) or own_changes.identity(repo):
+        if not neighbours_identity.registered(repo, git):
+            continue
+        with suppress(HarnessError, OSError):
+            if id_ := neighbours_identity.for_checkout(repo, git, proofs.get(str(git), {}), {}).get("root"):
                 repos.append((id_, repo.resolve()))
                 stores.append(git)
     ids = {id_ for id_, _ in repos}

@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Final, NamedTuple
 
-from harness_core import migration_view, neighbours, own_changes, parity
+from harness_core import migration_view, neighbours, neighbours_identity, own_changes, parity
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
 from harness_core.leak.repository import git
@@ -372,10 +372,19 @@ def settle(state: Path, asked: Asked, now: float | None = None) -> Asked:
     neighbours.goes_on(state)
     names = {f"folder:{folder}" for ask in asks for folder in ask.folders}
     with neighbours.opened(state) as db:
-        kept = migration_view.kept(db, "ids", *names) if db else {}
+        kept = neighbours_identity.kept(db, "ids", *names) if db else {}
         folders: dict[str, Row] = {name[7:]: kept[name] for name in names & kept.keys()}
         gits = {f"repo:{git}" for of in folders.values() for _, git in of["checkouts"]}
-        repos = migration_view.kept(db, *gits).values() if db else ()
+        saved = migration_view.kept(db, *gits) if db else {}
+    for folder in folders.values():
+        folder["checkouts"] = [
+            (one, git)
+            for one, git in folder["checkouts"]
+            if (repo := saved.get(f"repo:{git}"))
+            and kept.get("ids", {}).get(git) == repo["id"]
+            and neighbours_identity.published_in(Path(one), Path(git), repo)
+        ]
+    repos = saved.values()
     own = {checkout: {oid: changed for _, oid, changed in made.values()} for repo in repos for checkout, made in repo["own"].items()}
     known = Here(folders, kept.get("ids", {}), own)
     many = {one for folder in folders.values() for one in folder.get("many", ())}

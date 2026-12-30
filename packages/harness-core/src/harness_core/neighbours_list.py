@@ -13,7 +13,7 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
-from harness_core import files, migration_view, neighbours, own_changes, threads
+from harness_core import files, migration_view, neighbours, neighbours_identity, own_changes, threads
 from harness_core.neighbours import APART, CLASH, CROWD, READY, Row, address
 from harness_core.threads import Address
 
@@ -1141,14 +1141,27 @@ def placement(db: Any, *, connected: bool = True) -> World:
         from harness_core import places_linked
 
         places_linked.expand(db, known)
+    _local_projects(neighbours_identity.kept(db, "here", "offer"), known)
     return known
+
+
+def _local_projects(kept: Row, world: World) -> None:
+    here = kept.get("here", {}).get("id", "")
+    if here in world.offers:
+        local = kept.get("offer", {}).get("said", {})
+        allowed = {(p["id"], tuple(p["repos"])) for p in local.get("projects", ())}
+        offer = world.offers[here]
+        projects = [p for p in offer.get("projects", ()) if (p["id"], tuple(p["repos"])) in allowed]
+        world.offers[here] = {**offer, "projects": projects}
 
 
 def world(db: Any, here: str) -> tuple[World, Found]:
     asked = "SELECT id, name, first, heard FROM machines"
     machines = {id_: (name, a, b) for id_, name, a, b in db.execute(asked).fetchall()}
     rows, bad = _read(db)
-    kept = migration_view.kept(db, "refused", "odd")
+    kept = neighbours_identity.kept(db, "here", "offer", "ids", "refused", "odd")
+    local = {f"{REPOSITORY}{digest(git)}": root for git, root in kept.get("ids", {}).items()}
+    rows = [r for r in rows if r.machine != here or not r.name.startswith(REPOSITORY) or local.get(r.name) == r.said.get("id")]
     for machine, of in kept.get("refused", {}).items():
         bad.setdefault(machine, {}).update(of)
 
@@ -1185,6 +1198,7 @@ def world(db: Any, here: str) -> tuple[World, Found]:
     from harness_core import places_linked
 
     places_linked.expand(db, all_)
+    _local_projects(kept, all_)
     return all_, found
 
 
@@ -1224,7 +1238,7 @@ def _world(machines: Mapping[str, tuple[str, float, float]], rows: Iterable[Part
         all_.names[id_] = said["name"]
         for person, about in said["people"].items():
             who = threads.follow(all_.moved, address(person))
-            if who not in all_.people:
+            if who not in all_.people or id_ not in all_.people[who]["repos"]:
                 continue
             for key, path, when, a, b in about.get("ranges", ()):
                 ranges.append((id_, key, path, who, when + shift, a, b))
@@ -1605,17 +1619,23 @@ def _about(all_: World, who: Address) -> Row:
 
 
 def listing(state: Path, ws: Path | None, now: float) -> Row:
-    inside = [str(git) for _, git in own_changes.around(ws)] if ws else []
+    inside = own_changes.around(ws) if ws else []
     try:
         with neighbours.opened(state) as db:
             if not db:
                 return {"machines": [], "threads": [], "trouble": ""}
-            kept = migration_view.kept(db, "here", "ids")
+            kept = migration_view.kept(db, "here", "ids", "repos")
             here = kept.get("here", {}).get("id", "")
             all_, _ = world(db, here)
     except neighbours.broken() as exc:
         return {"machines": [], "threads": [], "trouble": neighbours.why(exc)}
-    ids = {id_ for git, id_ in kept.get("ids", {}).items() if git in inside}
+    ids = {
+        repo["id"]
+        for checkout, git in inside
+        if (repo := kept.get("repos", {}).get(str(git)))
+        and kept.get("ids", {}).get(str(git)) == repo.get("id")
+        and neighbours_identity.published_in(checkout, git, repo)
+    }
     changes: dict[Address, dict[str, Row]] = defaultdict(dict)
     for (id_, path), by in all_.changes.items():
         for who, places in by.items():
