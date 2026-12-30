@@ -55,6 +55,9 @@ NEW: Final = (
     "the before and after comparisons a reviewer gives for a change",
     "the share of the processor available to agents",
     "orders and findings behind a return to a linked reader",
+    "the latest progress report beside a hand-in",
+    "the original order for a fresh review after verified closure",
+    "the original assignment behind each retained review verdict",
 )
 DOOR: Final = 17 + len(NEW)
 HANDED: Final = "handed"
@@ -396,9 +399,16 @@ def _desk(said: Any) -> Row:
             "different": _texts(160)(row.get("different")),
             "ticket": _texts(30)(row.get("ticket")),
         }
+        progress: Row = {}
+        if row["ready"] and (status := literal(row.get("progress"))):
+            with suppress(*ODD):
+                progress = {"progress": status, "reported": _time(row["reported"])}
+                if row.get("progress_file"):
+                    progress["progress_file"] = _texts(400)(row["progress_file"])
         return {
             **{"thread": _id(row["thread"]), "lead": _addresses(row["lead"])},
             **route(row),
+            **progress,
             **{key: _texts(160)(row[key]) for key in ("unit", "unchecked")},
             **{name: value for name, value in claims.items() if value},
             **{key: _texts(400)(row[key]) for key in ("text", "file")},
@@ -489,6 +499,7 @@ def _readings(said: Any) -> Row:
                 "handed": _time(row.get("handed", 0)),
                 "also": _ids(row.get("also", [])),
                 "ticket": _texts(30)(row.get("ticket")),
+                "replacement": _id_or_none(row.get("replacement", "")),
                 "target": target_from(row.get("target", {})),
             },
         }
@@ -575,6 +586,12 @@ def _commits(said: object) -> str:
     if not isinstance(said, str) or not _ENDS.fullmatch(said):
         raise ValueError("no commit")
     return said
+
+
+def _assignment(item: Any) -> tuple[str, list[Any]]:
+    key, row = item
+    thread, lead, repo, at, replacement = row
+    return _id(key), [_id(thread), _addresses(lead), _id(repo), _time(at), _id_or_none(replacement)]
 
 
 def said_of(row: Any) -> list[Any]:
@@ -744,10 +761,12 @@ def plain(name: str, said: Row) -> Row:
                 "published": _ids(said["published"]),
             }
         if name in (READ, READ_BEFORE):
+            assignments = said.get("assignments")
             return {
                 "of": _texts(200)(said.get("of", "")),
                 "why": _texts(200)(said.get("why", "")),
                 "words": _list(said.get("words", []), said_of),
+                "assignments": dict(_those(list(cast(Row, assignments).items()), _assignment)) if isinstance(assignments, dict) else {},
             }
         if name == NUMBERS:
             return _numbers(said)
@@ -835,22 +854,43 @@ def greeting(said: Row) -> Row:
 
 
 def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
-    refused: dict[str, dict[str, str]] = migration_view.kept(db, "refused").get("refused", {})
-    before = text(refused)
-    new: list[tuple[str, str, int, float, bytes]] = []
+    saved = migration_view.kept(db, "refused", "refused_threads")
+    refused: dict[str, dict[str, str]] = saved.get("refused", {})
+    rejected: dict[str, list[int | float]] = saved.get("refused_threads", {})
+    before = text((refused, rejected))
+    has = {(machine, name): (number, door) for machine, name, number, door in doors(db)}
+    first = dict(db.execute("SELECT id, first FROM machines")) if rows else {}
+    better: list[tuple[str, str, int, float, bytes]] = []
     for row in cast(list[Any], rows) if isinstance(rows, list) else []:
         machine, name = sender, "something"
+        revision = None
         try:
             machine, name, number, age, raw = row
             machine, name = _id(machine), _id(name)
             if machine == here:
                 continue
+            current = has.get((machine, name), (-1, 0))
+            if name == THREADS:
+                revision = _number(number)
+                if revision < current[0]:
+                    continue
+                if machine in rejected and THREADS in refused.get(machine, {}):
+                    failed, epoch = rejected[machine]
+                    restarted = current[0] < 0 and machine in first and first[machine] != epoch
+                    if revision < failed and not restarted:
+                        continue
             said = unpacked(bytes.fromhex(raw))
             made = _time(said["made"])
             at = now - max(0.0, _time(age))
             door = min(_number(said.get("door", 0)), DOOR)
             kept = packed(plain(name, said), made, door)
-            new.append((machine, name, _number(number), at, kept))
+            if (_number(number), door) > current:
+                better.append((machine, name, number, at, kept))
+                if name == THREADS:
+                    has[machine, name] = number, door
+                    rejected.pop(machine, None)
+            elif name == THREADS:
+                continue
             refused.get(machine, {}).pop(name, None)
         except (ValueError, TypeError, KeyError, OverflowError, zlib.error) as exc:
             whose = machine if isinstance(machine, str) else sender
@@ -858,21 +898,24 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
             if why == _NO_PART:
                 refused.get(whose, {}).pop(name, None)
                 continue
+            if revision is not None:
+                if revision <= has.get((whose, THREADS), (-1, 0))[0]:
+                    continue
+                rejected[whose] = [revision, first.get(whose, 0)]
             bad = refused.setdefault(whose, {})
-            if len(bad) < MOST:
+            if len(bad) < MOST or name == THREADS:
                 bad[threads.one_line(name, 80)] = why
-    has = {(machine, name): (number, door) for machine, name, number, door in doors(db)}
-    better = [row for row in new if (row[2], door_of(row[4])) > has.get(row[:2], (-1, 0))]
     db.executemany(
         """INSERT INTO parts(machine, name, number, at, said) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
            DO UPDATE SET number = ?3, at = ?4, said = ?5 WHERE number <= ?3""",
         sorted(better, key=lambda row: (row[2], door_of(row[4]))),
     )
-    if text(refused) != before:
-        keep(db, now, refused={machine: of for machine, of in refused.items() if of})
+    changed = text((refused, rejected)) != before
+    if changed:
+        keep(db, now, refused={machine: of for machine, of in refused.items() if of}, refused_threads=rejected)
     if received := [machine for machine, name, *_ in better if name == THREADS]:
         keep_roles(db, now, received)
-    return bool(better) or text(refused) != before
+    return bool(better) or changed
 
 
 def own(db: Any, machine: str) -> dict[str, tuple[int, Row]]:

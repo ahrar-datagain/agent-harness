@@ -196,12 +196,27 @@ def refresh(config: paths.HarnessPaths) -> None:
         if name not in reserved and (matches or name not in aliases):
             candidates[name] = _limited(name, aliases.get(name, ""), link.windows)
     received: Row = {}
+    denied: set[tuple[str, str]] = set()
+    began = time.time()
     with ThreadPoolExecutor(max_workers=8) as pool:
-        replies = [pool.submit(_receive, config, name, row, links, stores) for name, row in candidates.items()]
-        for result in replies:
-            with suppress(*_ERRORS):
+        replies = {name: pool.submit(_receive, config, name, row, links, stores) for name, row in candidates.items()}
+        for name, result in replies.items():
+            try:
                 received.update(result.result())
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode == os.EX_NOINPUT and exc.stdout and len(exc.stdout) <= neighbours_list.LARGEST:
+                    with suppress(ValueError):
+                        reason = json.loads(exc.stdout)
+                        if isinstance(reason, dict) and cast(Row, reason).get("refused"):
+                            denied.add((name, neighbours_list.digest(candidates[name])))
+            except _ERRORS:
+                pass
     with neighbours.writing(config.state) as db:
+        if denied:
+            for key, prior in migration_view.kept(db, "connected").get("connected", {}).items():
+                if key in missing and (prior.get("name"), prior.get("route")) in denied:
+                    saved = prior | {"at": 0, "unavailable": prior.get("unavailable", prior["at"])}
+                    received.setdefault(key, saved if prior["at"] <= began else prior)
         neighbours_list.keep(db, time.time(), connected=received)
 
 
@@ -221,6 +236,9 @@ def expand(db: Any, world: neighbours_list.World) -> None:
         if key in world.offers or link.access != "full-access":
             continue
         row = connected.get(key)
+        if row and "unavailable" in row:
+            world.unread.setdefault(key, []).append("the machine could not read its local placement data")
+            continue
         if row and 0 <= now - row["at"] < machine_sample.STALE:
             offer = row["offer"]
             if guest := offer.get("native"):
@@ -285,6 +303,12 @@ def read(config: paths.HarnessPaths, machine: str, ask: Row) -> Row:
         peer = peers.get(name)
         if not peer or not peer.get("limited"):
             raise Stays("the destination has no current review route")
+        if evidence := ask.get("evidence"):
+            repo = evidence["repo"]
+            if evidence["machine"] != machine or not any(repo in p["repos"] for p in world.offers[machine]["projects"]):
+                raise Stays("the review project has changed")
+            if places_files.has_secret(json.dumps(evidence).encode()):
+                raise Stays("the review includes private material")
         if ask["do"] == "reader-begins":
             repo, project = ask["repo"], ask["new"]["project"]
             if places_files.has_secret(ask["new"]["text"].encode()):
@@ -305,6 +329,8 @@ def read(config: paths.HarnessPaths, machine: str, ask: Row) -> Row:
                 "branch": "",
                 "allow_busy": True,
             }
+            if ask.get("goes_on") and not ask.get("successor") and (prior := ask.get("prior")) and prior.get("thread") == ask["new"]["thread"]:
+                transfer["prior"] = prior
             check(machine)
             places_trip.go(config, name, machines.reach(peer), transfer, stores, places_files.Parcel([], [], [], {}, {}), places_trip.TRIP_S)
         check(machine)

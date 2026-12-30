@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
-from harness_core import calm_git, files, host, installation, paths, rules_source, ways
+from harness_core import calm_git, files, host, installation, paths, rules_source, version_there, ways
 from harness_core.guard import settings
 from harness_core.guard.publish import digest, publish_bytes
 from harness_core.skills import bundle, swap
@@ -35,6 +35,8 @@ class Stop(ValueError):
 class Plan:
     current: installation.Installation
     prefix: Path
+    tools: dict[str, str]
+    runtime: setup_hooks.Runtime
     changes: list[str] = field(default_factory=list[str])
     notes: list[str] = field(default_factory=list[str])
     originals: dict[Path, bytes] = field(default_factory=dict[Path, bytes], repr=False)
@@ -214,7 +216,10 @@ def _plan(config: paths.HarnessPaths, source: Path, candidate: bundle.Reference)
     prefix = current.prefix or config.data / "runtime/program"
     if not current.revision and (os.path.lexists(launcher) or os.path.lexists(prefix)):
         raise Stop("The launcher or runtime has no verified installation record. Leave it in place and check who owns it.")
-    plan = Plan(current, prefix)
+    pins = source / "runtime.json"
+    tools: dict[str, str] = json.loads(pins.read_bytes()) if pins.is_file() else {}
+    line = tools.get("python", sys.version.split()[0]).rsplit(".", 1)[0]
+    plan = Plan(current, prefix, tools, (str(prefix / "bin/python"), str(prefix / f"lib/python{line}/site-packages")))
     if current.revision != candidate.revision:
         plan.changes.append(
             "Install the committed program in ~/.local/bin/harness." if not current.revision else "Keep the previous runtime and replace its programs."
@@ -227,7 +232,7 @@ def _plan(config: paths.HarnessPaths, source: Path, candidate: bundle.Reference)
     _skills(config, found, plan, apply=False)
     _instructions(config, source, plan)
     plan.listening = setup_hooks.available(config)
-    plan.profiles, notes = setup_hooks.inspect(config, prefix, plan.listening)
+    plan.profiles, notes = setup_hooks.inspect(config, plan.runtime, plan.listening)
     plan.notes.extend(notes)
     if plan.profiles:
         if not plan.listening:
@@ -247,18 +252,28 @@ def _build(config: paths.HarnessPaths, source: Path, revision: str, plan: Plan) 
     stage = Path(mkdtemp(prefix="setup-", dir=config.data))
     env = {key: os.environ[key] for key in ("PATH", "HOME", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "TMPDIR", "XDG_CACHE_HOME") if key in os.environ}
     env["UV_PROJECT_ENVIRONMENT"] = str(stage)
+
+    def run(at: Path, *args: str) -> bytes:
+        return release_check.execute(args, at, env)
+
     uv = ["uv", "--no-config"]
     if os.environ.get("UV_OFFLINE", "").lower() in ("1", "true", "yes", "on", "y"):
         uv.append("--offline")
+        env["UV_OFFLINE"] = "1"
     try:
-        release_check.execute([*uv, "venv", "--relocatable", "--python", sys.executable, str(stage)], source, env)
-        release_check.execute([*uv, "sync", "--frozen", "--no-editable", "--no-dev", "--link-mode", "copy", "--python", sys.executable], source, env)
-        release_check.execute([str(stage / "bin/harness"), "--version"], source, env)
-        record = {
-            "installed_revision": revision,
-            "previous_revision": plan.current.revision or "",
-            "setup": True,
-        }
+        python = sys.executable
+        if plan.tools:
+            try:
+                chosen = version_there.tools(plan.tools, check=True, base=config.data, fetch=run)
+                uv[0], python = chosen["uv"], chosen["python"]
+            except subprocess.CalledProcessError:
+                if run(source, *uv, "--version").split()[1:2] != [plan.tools["uv"].encode()]:
+                    raise
+                python = os.path.realpath(os.fsdecode(run(source, *uv, "python", "find", "--managed-python", plan.tools["python"]).strip()), strict=True)
+        run(source, *uv, "venv", "--relocatable", "--python", python, str(stage))
+        run(source, *uv, "sync", "--frozen", "--no-editable", "--no-dev", "--link-mode", "copy", "--python", python)
+        run(source, str(stage / "bin/harness"), "--version")
+        record = {"installed_revision": revision, "previous_revision": plan.current.revision or "", "setup": True, "tools": plan.tools}
         files.atomic_write(stage / "release.json", json.dumps(record).encode())
         return stage
     except BaseException:
@@ -309,7 +324,7 @@ def _apply(config: paths.HarnessPaths, root: Path, source: Path, candidate: bund
             pending = False
             for profile in plan.profiles:
                 if profile.changes or profile.service_needed:
-                    pending |= profile.apply(config, plan.prefix, active)
+                    pending |= profile.apply(config, plan.runtime, active)
     finally:
         if stage:
             shutil.rmtree(stage)

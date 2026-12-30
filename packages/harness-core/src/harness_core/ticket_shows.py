@@ -320,7 +320,10 @@ def shows(facts: Facts, now: float) -> Want:
         STANDS: "",
         WAITS: "",
         READ: "",
-        BACK: "Its agent repairs the points in the list, and the same reader looks at them again.",
+        BACK: (
+            "Its agent fixes the listed issues. If the review conversation is still open, the same reviewer checks the fixes. "
+            "If it has closed, Harness automatically assigns one new independent reviewer once it matches the fixes to that review."
+        ),
         GOOD: "It goes out with the next version.",
         LIVE: "",
     }[how]

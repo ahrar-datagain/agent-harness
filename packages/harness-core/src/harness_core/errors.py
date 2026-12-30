@@ -25,6 +25,7 @@ __all__ = [
     "path_key",
     "relativise",
     "render",
+    "store_unavailable",
     "value_free_main",
 ]
 
@@ -405,12 +406,20 @@ def _value_text(value: Detail) -> str:
     return value if _ok(value, _TOKEN_RE) else _REDACTED
 
 
+def store_unavailable(exc: BaseException) -> bool:
+    import sqlite3
+
+    return issubclass(type(exc), sqlite3.Error) and getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_CANTOPEN
+
+
 def _fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, str]]:
     kind = type(exc)
     if issubclass(kind, HarnessError):
         return _harness_fields(exc, roots)
     if issubclass(kind, KeyboardInterrupt):
         return [("code", "interrupted")]
+    if store_unavailable(exc):
+        return [("code", "store_unavailable"), ("action", "check_file_access")]
     fields: list[tuple[str, str]] = [
         ("code", "internal_error"),
         ("class", _class_name(exc)),

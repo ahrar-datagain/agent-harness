@@ -10,7 +10,8 @@ from itertools import batched
 from pathlib import Path
 from typing import NamedTuple
 
-from harness_core import migration_view, neighbours, older, older_git, older_read, older_take, own_changes, parity, readings
+from harness_core import desk, migration_view, neighbours, older, older_git, older_read, older_take, own_changes, parity, readings, threads, who_hears
+from harness_core.neighbours_list import digest
 from harness_core.readings import CAPTAIN, FIX, GO, UNKNOWN, Hand, Known, Reading, Repair
 
 type Marks = Mapping[str, Sequence[str]]
@@ -25,6 +26,9 @@ class Source(NamedTuple):
     reader: str
     weight: str
     what: str
+    evidence: str = ""
+    earlier: str = ""
+    included: tuple[str, ...] = ()
 
 
 def findings(one: Reading, project: str, answer: str) -> list[Source]:
@@ -135,6 +139,64 @@ def separate(state: Path, its: Known) -> set[Key]:
     return found - {(word.repo, word.id) for word in pending if word.piece}
 
 
+def submitted(its: Known, hand: Hand) -> bool:
+    world = its.world
+    writer, lead = (world.here, hand.thread), hand.lead
+    line = world.newest.get((writer, hand.unit))
+    return bool(
+        line
+        and line.ready
+        and line.sender == writer
+        and line.lead == lead
+        and line.tip == hand.tip
+        and not world.dealt(line)
+        and desk.repo_of(world, line) == hand.about["piece"]["repo"]
+        and who_hears.leads(world, writer) == lead
+        and world.now(writer) == writer
+        and world.now(lead) == lead
+        and writer in world.states
+        and world.states[writer] not in threads.BY_HAND
+        and writer not in world.done
+        and writer not in world.moving
+        and writer not in world.queue_held
+    )
+
+
+def _pair(its: Known, hand: Hand, marks: Marks, orders: list[tuple[Source, Reading]]) -> tuple[Reading, readings.Earlier] | None:
+    if len(orders) != 2:
+        return None
+    (a, first), (b, last) = orders
+    if first.state == FIX:
+        (a, first), (b, last) = (b, last), (a, first)
+    if (
+        first.state != GO
+        or last.state != FIX
+        or b.earlier != first.id
+        or not a.evidence
+        or not b.evidence
+        or first.ended >= last.when
+        or sum(x.tip in (first.tip, last.tip) and x.state in (GO, FIX) for x in its.readings) != 2
+        or a.weight != "MEDIUM"
+        or b.weight != "MEDIUM"
+        or not hand.about.get("ticket")
+        or not hand.about.get("project")
+        or first.reader in (last.reader, hand.lead, first.writer)
+        or any((x.writer, x.unit, x.lead, x.ticket) != ((its.world.here, hand.thread), hand.unit, hand.lead, hand.about["ticket"]) for x in (first, last))
+        or any(x.replacement == "invalid" for x in (first, last))
+    ):
+        return None
+    earlier = [oid for oid, names in marks.items() if a.number in names]
+    later = [oid for oid, names in marks.items() if b.number in names]
+    if len(earlier) != 1 or len(later) != 1:
+        return None
+    left, right = earlier[0], later[0]
+    if list(marks[left]) != [a.number] or list(marks[right]) != [b.number] or {first.tip, left} != set(b.included):
+        return None
+    if len({first.tip, left, last.tip, right}) != 4 or not {first.tip, left, last.tip, right} <= set(hand.about["piece"]["older"]) | {hand.tip}:
+        return None
+    return last, readings.Earlier(first, left, right)
+
+
 def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, list[Source]], independent: set[Key]) -> Repair:
     if marks is None:
         return Repair(why=UNKNOWN)
@@ -143,8 +205,9 @@ def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, lis
     if not numbers:
         return Repair()
     repo = hand.about["piece"]["repo"]
-    owner: Reading | None = None
+    orders: list[tuple[Source, Reading]] = []
     check: list[str] = []
+    verified: list[Source] = []
     other = not all(needed)
     for number in sorted(numbers):
         key = repo, number
@@ -155,13 +218,14 @@ def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, lis
         if len(matches) != 1 or key in independent:
             return Repair(why=UNKNOWN)
         source = matches[0]
-        one = its.of(source.tip, (its.world.here, hand.thread))
+        one = its.of(source.tip, (its.world.here, source.writer))
         if (
             not one
             or one.state not in (GO, FIX)
             or one.repo != repo
             or one.id != source.reading
-            or one.writer[1] != source.writer
+            or source.writer != hand.thread
+            and not source.evidence
             or one.reader != neighbours.address(source.reader)
             or not one.ended
             or one.ended > hand.about.get("said", hand.at)
@@ -169,10 +233,25 @@ def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, lis
             or its.world.now(one.reader) != one.reader
         ):
             return Repair(why=UNKNOWN)
-        if source.weight != "LOW" or one.state == FIX:
-            if owner and owner.reader != one.reader:
+        if source.evidence:
+            if its.stopped(its.world.now(one.lead), one.unit):
+                return Repair(why=readings.STOPPED)
+            if one.reader == one.writer or one.reader == (its.world.here, hand.thread):
                 return Repair(why=UNKNOWN)
-            if not owner or one.ended > owner.ended:
-                owner = one
+            verified.append(source)
+        if source.weight != "LOW" or one.state == FIX:
+            orders.append((source, one))
             check.append(f"{source.weight} {number} from {source.reading} on {source.tip}: {source.what}")
-    return Repair(owner, "" if owner or other else CAPTAIN, tuple(check))
+    if verified and not submitted(its, hand):
+        return Repair(why=UNKNOWN)
+    earlier = None
+    if len({one.reader for _, one in orders}) > 1:
+        pair = _pair(its, hand, marks, orders)
+        if not pair or len(numbers) != 2:
+            return Repair(why=UNKNOWN)
+        owner, earlier = pair
+    else:
+        owner = max((one for _, one in orders), key=lambda one: one.ended, default=None)
+    evidence = [source if earlier else source[:8] for source in verified]
+    proof = digest([hand.thread, hand.tip, hand.unit, hand.lead, hand.about, evidence]) if verified else ""
+    return Repair(owner, "" if owner or other else CAPTAIN, tuple(check), evidence=proof, earlier=earlier)

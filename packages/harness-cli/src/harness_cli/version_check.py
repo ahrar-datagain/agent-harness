@@ -33,31 +33,10 @@ class Check:
     def run(self, name: str, size: Sequence[str], command: Sequence[str]) -> Row:
         file = self.at / f"{name}.json"
         file.unlink(missing_ok=True)
-        call = [
-            sys.executable,
-            "-m",
-            "harness_cli",
-            "run",
-            "--on",
-            "auto",
-            "--commit",
-            self.commit,
-            "--for",
-            "release",
-            "--wait",
-            "20m",
-            "--limit",
-            "10m",
-            "--disk",
-            "1",
-            "--label",
-            f"{self.commit[:8]} {name}",
-            *size,
-            "--report",
-            str(file),
-            "--",
-            *command,
-        ]
+        runner = 'test -f runtime.json || exec "$@"; exec python3 packages/harness-core/src/harness_core/version_there.py check uv run --locked -- "$@"'
+        call = [sys.executable, "-m", "harness_cli", "run", "--on", "auto", "--commit", self.commit, "--for", "release"]
+        call += ["--wait", "20m", "--limit", "10m", "--disk", "1", "--label", f"{self.commit[:8]} {name}", *size, "--report", str(file)]
+        call += ["--", "sh", "-c", runner, "check", *command]
         with (self.at / f"{name}.log").open("wb") as log:
             subprocess.run(call, cwd=self.root, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=3000)
         try:
@@ -68,7 +47,7 @@ class Check:
 
     def verdict(self) -> Verdict:
         its = self.run("rules", ["--cores", "2", "--memory", "5"], ["sh", "-c", _ALL % "\n".join(RULES)])
-        if its.get("outcome") != "finished":
+        if its.get("outcome") != "finished" or its["exit_code"] == 75:
             return Verdict(NONE, (f"the rules: {its.get('reason') or 'no report'}",))
         if not its["exit_code"]:
             return Verdict(GREEN, ())

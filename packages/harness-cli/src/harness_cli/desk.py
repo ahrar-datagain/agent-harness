@@ -272,8 +272,7 @@ def _beside(opts: argparse.Namespace, state: Path, mine: Address, now: float, wo
         if not branch or not tip or tip in others:
             continue
         with suppress(HarnessError, OSError, ValueError):
-            made_here = own_changes.read_log(parity.ref_moves(repo, "HEAD")).made
-            if tip in made_here:
+            if own_changes.made_here(repo, branch, tip):
                 base, _, first = own_changes.began(repo, branch, tip)
                 if base and 0 < own[1] <= first:
                     picked[repo] = branch, tip
@@ -422,11 +421,27 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float, *, ex
     to = found.whom or world.now(lead)
     held = desk.held(world, to) if found.whom else ""
     close = [f"It stays open until your lead answers, or you take it back: `harness desk close {id_}`." for id_ in pending.values()]
+    warning = ""
     if kept and not pending:
         out = [f"The hold on {unit} stays with you. There is nothing to send."]
     elif puts_off and desk.state_of(world, world.now(lead)) not in desk.WORKS:
         out = [f"It stands on the ticket of {unit}, and whoever works on that reads it when they go on. It wakes nobody, so there is nothing to send."]
         out += [one.replace("your lead answers, or ", "") for one in close]
+    elif asks and not found.whom:
+        warning = _IN_TICKET if mine[1].startswith(desk.MADE) else f"This cannot wait. {_nobody(found)} Say it to your user here as well."
+        out = [warning, *close]
+    elif asks and (found.how not in (who_hears.STEP, who_hears.WAKE) or to in world.queue_held):
+        if found.how == who_hears.UNKNOWN:
+            why = f"The desk could not confirm delivery ({world.machines.get(to[0]) or found.why})"
+        elif to in world.queue_held:
+            why = "T3 is holding the recipient's queue. " + (found.why if found.how == who_hears.STEP else "A message cannot wake them")
+        else:
+            why = found.why
+        warning = f"This cannot wait. {why}. Send nothing directly. Say it to your user here as well."
+        out = [warning, *close]
+    elif asks and held:
+        warning = f"This cannot wait, but your lead {held} Say it to your user here as well."
+        out = [warning, *close]
     elif asks:
         details = desk.claims(asked, seen, unchecked, different)
         place = unit + desk.NOTE * (given is not None and not naming and not opts.ready)
@@ -437,16 +452,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float, *, ex
             if (id_ := pending.get(kind))
         ]
         call = desk.message(world, to, " ".join([*said, *([line] if line else [])]))
-        out = [
-            f"This cannot wait, but your lead {held} Say it to your user here as well."
-            if held
-            else f"This cannot wait, so send it now as well: {call}"
-            if found.whom
-            else _IN_TICKET
-            if mine[1].startswith(desk.MADE)
-            else f"This cannot wait. {_nobody(found)} Say it to your user here as well.",
-            *close,
-        ]
+        out = [f"This cannot wait, so send it now as well: {call}", *close]
     elif not found.whom:
         out = [_IN_TICKET if mine[1].startswith(desk.MADE) else f"It lies on the desk. {_nobody(found)}"]
     elif held:
@@ -464,7 +470,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float, *, ex
             out.append(f"The hold on {unit} stays with you.")
         out.append(f"Lift it with `harness desk close {kept}`.")
     rests = found.how != who_hears.STEP
-    answer = {"ok": True, "unit": unit, "lead": list(to), "ids": ids, "rests": rests}
+    answer = {"ok": True, "unit": unit, "lead": None if warning else list(to), "ids": ids, "rests": rests}
     if given:
         answer["names_lead"] = naming is not None
     about = {"text": text, "unchecked": unchecked, "asked": asked, "seen": seen, "different": different, "file": file, "branch": branch, "tip": tip}
@@ -486,6 +492,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float, *, ex
     elif missing and to == lead:
         answer["warning"] = "No subject captain could be confirmed. This stays with your lead. To name your captain, use --to THREAD on a report."
         out.append(answer["warning"])
+    if warning:
+        answer["warning"] = f"{warning} {answer.get('warning', '')}".rstrip()
     named = f" --unit {shlex.quote(unit)}" if opts.unit else ""
     if opts.ready and tip and noticed and (question := _question(state, tip, people, named, now)):
         answer["people_question"] = question
@@ -683,7 +691,7 @@ def _shown(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
         out += board.beside(shows.get(_handed_in(line)))
     if out:
         out = [f"On your desk: {len(asks)} open, {len(lines)} lines", *out]
-    new = [line for line in lines if not world.read(line, mine)]
+    new = [line for line in (x.notice for x in lines) if not world.read(line, mine)]
     desk.seen(state, mine, new, [x for x in asks if not world.read(x, mine)], now)
     if not opts.json:
         out += desk.who_joins(state, world, mine, lines, now)
@@ -698,7 +706,7 @@ def _shown(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
         read = "read" if world.read(ask, to) else "not read yet"
         out.append(f"{desk.asked(world, ask, now, answers=False)} · {read} · {ask.id}")
     for line in my_lines:
-        read = "read" if world.read(line) else "not read yet"
+        read = "read" if world.read(line.notice) else "not read yet"
         read = world.became(line) or read
         out.append(f"{desk.shown(line, now, notes.get(line.key, ''))} · {read}")
     out += filter(None, [world.trouble, *world.blind])

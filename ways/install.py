@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 from invented import ENV, HOME, OUT, ROOT, SHOP, note, shop
@@ -17,7 +18,7 @@ def run(*words: str) -> str:
 
 
 run("uv", "build", "-q", "--all-packages", "--wheel", "-o", str(built))
-run("uv", "venv", "-q", "--python", "3.15", str(place))
+run("uv", "venv", "-q", "--python", os.path.realpath(sys.executable), str(place))
 run("uv", "pip", "install", "-q", "--python", str(place / "bin/python"), *map(str, sorted(built.glob("*.whl"))))
 site = next(place.glob("lib/python*/site-packages"))
 kept = sorted(str(one.relative_to(site)) for one in site.rglob("harness*/**/*") if one.is_file() and one.suffix not in (".pyc", ".py"))

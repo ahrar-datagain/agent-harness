@@ -287,7 +287,7 @@ def of(
     whole = all(": not heard since " in one for one in missing)
     reads = readings.known(state, world, world.at)
     ours = {one.id: one._replace(began=_began(world, one)) for one in reads.readings if one.state in (readings.GO, readings.FIX)}
-    heard = said, whole, ours, reads.answered()
+    heard = said, whole, ours, reads.with_history(said).answered()
     roots = older.repositories(state) if repository is None else {own_changes.identity(repository): repository}
     for repo, root in sorted(roots.items()):
         if not (state / "live" / repo[:16] / "runs.json").exists():

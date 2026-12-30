@@ -1,9 +1,9 @@
 # The code map
 
-## The same picture on every machine
+`harness where --ways --ticket SHOP-7` privately shows declared outcomes and pinned revisions. See `harness where --help`.
 
-The first commits identify the repositories. Machines share the first complete map accepted for their main-line commits. Both sides need the repositories and compatible formats. Either side's `not_here` can prevent sharing.
+First commits identify repositories. Machines sharing them use the first complete map accepted for matching main-line commits. Formats must agree. Either side's `not_here` can block sharing.
 
-A model writes file and function descriptions in the background. Machines share them only while the inputs match.
+Background model descriptions of files and functions require matching inputs.
 
-Raise `where_map.FORM` when changing the tables or what goes into them. Raise `ways_found.FORM` when changing how workflows are stored.
+Raise `where_map.FORM` for table or content changes and `ways_found.FORM` for workflow storage changes.

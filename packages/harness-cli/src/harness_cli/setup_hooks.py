@@ -2,7 +2,6 @@ import os
 import pwd
 import re
 import subprocess
-import sys
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
@@ -18,6 +17,7 @@ from harness_core.guard import settings
 from . import hooks, listener, release_check, review_hooks
 
 type Entry = tuple[Path, settings.Registration, bool]
+type Runtime = tuple[str, str]
 _GATE = re.compile(rb"# (agent-harness-(team|ticket)-v1-([a-zA-Z0-9_-]+)-(PreToolUse|PostToolUse|SessionStart|Stop))\\n")
 
 
@@ -30,14 +30,13 @@ def _obsolete(config: paths.HarnessPaths, home: hooks.Destination, text: bytes) 
         yield folder, settings.Registration(event.decode(), (mark.decode(),), {}, container), True
 
 
-def _entries(config: paths.HarnessPaths, home: hooks.Destination, raw: bytes, prefix: Path, listening: bool) -> Iterator[Entry]:
+def _entries(config: paths.HarnessPaths, home: hooks.Destination, raw: bytes, runtime: Runtime, listening: bool) -> Iterator[Entry]:
     state = config.state / "waiting"
     acp = home.provider == "antigravity"
     codex = home.provider == "codex"
     for event in review_hooks.events_for("waiting", acp, codex):
         spec = review_hooks.entry("waiting", event, state, codex, acp)
-        lib = prefix / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
-        yield state / event, review_hooks.bind(spec, (str(prefix / "bin/python"), str(lib))), False
+        yield state / event, review_hooks.bind(spec, runtime), False
     if listening:
         yield from listener.registrations(config, home)
     yield from _obsolete(config, home, raw)
@@ -75,12 +74,14 @@ class Profile:
     service_needed: bool
     pending: bool
 
-    def apply(self, config: paths.HarnessPaths, prefix: Path, listening: bool) -> bool:
-        registered = _plan(config, self.home, prefix, listening, apply=True, expected=self.before)
+    def apply(self, config: paths.HarnessPaths, runtime: Runtime, listening: bool) -> bool:
+        registered = _plan(config, self.home, runtime, listening, apply=True, expected=self.before)
         return registered is not None and registered.pending
 
 
-def _plan(config: paths.HarnessPaths, home: hooks.Destination, prefix: Path, listening: bool, *, apply: bool, expected: bytes | None = None) -> Profile | None:
+def _plan(
+    config: paths.HarnessPaths, home: hooks.Destination, runtime: Runtime, listening: bool, *, apply: bool, expected: bytes | None = None
+) -> Profile | None:
     path = home.path
     before = host.read(path)
     codex = home.provider == "codex"
@@ -100,7 +101,7 @@ def _plan(config: paths.HarnessPaths, home: hooks.Destination, prefix: Path, lis
     actions: list[str] = []
     approval: review_hooks.CodexHooks | None = None
     current: list[str] = []
-    for state, spec, remove in _entries(config, home, before or b"", prefix, listening):
+    for state, spec, remove in _entries(config, home, before or b"", runtime, listening):
         if remove and not any(mark.encode() in (before or b"") for mark in spec.markers):
             continue
         if codex:
@@ -148,12 +149,12 @@ def _plan(config: paths.HarnessPaths, home: hooks.Destination, prefix: Path, lis
     return Profile(home, before, tuple(actions), starting, pending)
 
 
-def inspect(config: paths.HarnessPaths, prefix: Path, listening: bool) -> tuple[list[Profile], list[str]]:
+def inspect(config: paths.HarnessPaths, runtime: Runtime, listening: bool) -> tuple[list[Profile], list[str]]:
     profiles: list[Profile] = []
     notes: list[str] = []
     for home in review_hooks.active_homes(config):
         try:
-            profile = _plan(config, home, prefix, listening, apply=False)
+            profile = _plan(config, home, runtime, listening, apply=False)
         except settings.PROBLEMS:
             notes.append(f"{home.name} {home.path.name} could not be safely updated. Check the file and its permissions.")
             continue

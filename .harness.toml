@@ -1,3 +1,6 @@
+[work]
+project = "HARNESS"
+
 [review]
 high_risk_paths = [
   "packages/harness-core/src/harness_core/receipts.py",
@@ -31,7 +34,7 @@ our_words = [
 ]
 
 [ways]
-build = "uv sync -q --frozen --no-dev && { test -e .git || { git init -q && git add . && git -c user.name=ways -c user.email=ways@example.org commit -qm ways; }; }"
+build = "python3 packages/harness-core/src/harness_core/version_there.py check uv sync -q --frozen --no-dev && { test -e .git || { git init -q && git add . && git -c user.name=ways -c user.email=ways@example.org commit -qm ways; }; }"
 told = ".venv/bin/python ways/told.py"
 desk = ".venv/bin/python ways/desk.py"
 lands = ".venv/bin/python ways/lands.py"
@@ -76,6 +79,7 @@ move = ["packages/harness-core/src/harness_core/move_there.py"]
 version = ["packages/harness-core/src/harness_core/version_there.py"]
 
 [travels.stays]
+"files.py: trial_sqlite" = "only when opening a store for writing. Both workers only read the command samples"
 "user_timer.py: installation" = "only where a service is switched on, and that is at home"
 "move_there.py: words" = "only the installed harness tells a thread where it stood"
 "harness_results.py: pytest" = "it runs inside the project's own pytest"

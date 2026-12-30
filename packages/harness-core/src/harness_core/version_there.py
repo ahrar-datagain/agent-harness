@@ -1,22 +1,27 @@
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
 import time
+import tomllib
 import zipfile
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, cast
 
 HOME = Path(os.path.expanduser("~"))
 ACCOUNT = Path(pwd.getpwuid(os.getuid()).pw_dir)
@@ -449,33 +454,165 @@ def looks(*, all_: bool) -> tuple[list[str], list[str]]:
     return bad, list(dict.fromkeys([*open_, *skipped]))
 
 
+def need(at: Path, *words: str) -> str:
+    code, said, _ = run(list(words), at, limit=120)
+    if code:
+        raise (TimeoutError if code == 124 else OSError)(f"{words[0]} {words[1]}: {' '.join(said.split())[-300:]}")
+    return said.strip()
+
+
+def tools(pin: dict[str, str], *, check: bool = False, base: Path = data(), fetch: Callable[..., object] = need) -> dict[str, str]:
+    base.mkdir(parents=True, exist_ok=True)
+    version, uv = pin["python"], base / f"uv-{pin['uv']}/bin/uv"
+    if not uv.is_file():
+        with tempfile.TemporaryDirectory(dir=base) as temp:
+            fetch(base, "uv", "--no-config", "pip", "install", "--target", temp, f"uv=={pin['uv']}")
+            uv.parent.mkdir(parents=True, exist_ok=True)
+            Path(temp, "bin/uv").replace(uv)
+    install, pattern = base / "python", f"cpython-{version}-*/bin/python3"
+    if not any(install.glob(pattern)):
+        fetch(base, str(uv), "--no-config", "python", "install", "--no-bin", "--install-dir", str(install), version)
+    python = str(next(install.glob(pattern), install / "missing").resolve(strict=True))
+    found = {"python": python, "uv": str(uv)}
+    if check:
+        return found
+    agent = base / f"agent-python-{version}-{hashlib.sha256(pin['agents'].encode()).hexdigest()[:12]}"
+    if not agent.exists():
+        with tempfile.TemporaryDirectory(dir=base) as temp:
+            env = Path(temp, "env")
+            need(base, str(uv), "venv", "--relocatable", "--python", python, str(env))
+            need(base, str(uv), "pip", "install", "--python", str(env), "--only-binary=:all:", *pin["agents"].split())
+            need(base, str(env / "bin/python3"), "-Ic", "import requests, yaml, cryptography, sqlite3")
+            env.rename(agent)
+    found["python3"] = str(agent / "bin/python3")
+    return found
+
+
+def sqlite(python: str) -> str:
+    base = data()
+    query = 'import sqlite3;print(sqlite3.sqlite_version,sqlite3.connect(":memory:").execute("select sqlite_source_id()").fetchone()[0][:4])'
+    sql, year = need(base, python, "-Ic", query).split()
+    cli = base / f"sqlite3-{sql}"
+    if not cli.exists():
+        code = int("".join(f"{int(x):02}" for x in sql.split("."))) * 100
+        with tempfile.TemporaryDirectory(dir=base) as temp:
+            need(Path(temp), "curl", "-fsSL", f"https://www.sqlite.org/{year}/sqlite-tools-linux-x64-{code}.zip", "-o", "sql.zip")
+            binary = Path(zipfile.ZipFile(Path(temp, "sql.zip")).extract("sqlite3", temp))
+            binary.chmod(0o755)
+            if need(base, str(binary), "--version").split()[0] != sql:
+                raise OSError("SQLite versions differ")
+            binary.rename(cli)
+    return str(cli)
+
+
+def managed(entry: Path, receipt: Path) -> bool:
+    if receipt.is_symlink():
+        return False
+    if not os.path.lexists(entry):
+        return not os.path.lexists(receipt)
+    if entry.name != "python3":
+        return entry.is_symlink() and receipt.is_file() and os.readlink(entry) == receipt.read_text()
+    info = entry.lstat()
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o755:
+        return False
+    if receipt.is_file():
+        expected = receipt.read_bytes()
+    elif sys.platform == "linux" and not receipt.exists():
+        expected = (
+            "#!/bin/sh\n# Python for agents, newest, with the packages Ubuntu's own has. Ubuntu's own is /usr/bin/python3\n"
+            f'p={data()}/agent-python/bin/python3\n[ -x "$p" ] || p=/usr/bin/python3\nexec "$p" "$@"\n'
+        ).encode()
+    else:
+        return False
+    return info.st_size == len(expected) and entry.read_bytes() == expected
+
+
+def declaration(text: str) -> str:
+    doc = tomllib.loads(text)
+    if not text.rstrip().endswith("\n[end]") or doc.keys() != {"row", "end"} or doc["end"] != {} or not isinstance(doc["row"], list):
+        return ""
+    rows = [r for r in cast(list[dict[str, Any]], doc["row"]) if r.get("id") == "programs.agent-python"]
+    if len(rows) != 1 or rows[0].keys() != {"id", "what", "program"} or rows[0]["program"] != ["python3"]:
+        return ""
+    what = rows[0]["what"]
+    if not isinstance(what, str) or not what.strip():
+        return ""
+    return f'[[row]]\nid = "programs.agent-python"\nwhat = {json.dumps(what, ensure_ascii=False)}\nprogram = ["python3"]\n[end]\n'
+
+
+def select(program: Path) -> None:
+    file = HOME / ".config/agent-harness/everywhere.toml"
+    if file.is_symlink() or not file.is_file() or (program / "pending").is_dir():
+        return
+    try:
+        text = file.read_bytes().decode()
+        if not declaration(text):
+            return
+        record = json.loads((program / "release.json").read_text())
+        pin = record.get("tools")
+        if not pin and (root := checkout()):
+            pin = json.loads(need(root, "git", "show", f"{record['installed_revision']}:runtime.json"))
+        if not pin:
+            return
+        bin_ = HOME / ".local/bin"
+        bin_.mkdir(parents=True, exist_ok=True)
+        commands = ("python3", "uv", "sqlite3") if sys.platform == "linux" else ("python3",)
+        markers = {name: data() / f".selected-{name}" for name in commands}
+        wanted = {name: os.path.lexists(bin_ / name) for name, marker in markers.items() if managed(bin_ / name, marker)}
+        if not wanted:
+            return
+        chosen = tools(pin, check="python3" not in wanted)
+        for name, replacing in wanted.items():
+            if file.is_symlink() or file.read_bytes() != text.encode():
+                return
+            target = sqlite(chosen["python"]) if name == "sqlite3" else chosen[name]
+            entry, marker = bin_ / name, markers[name]
+            saved = f'#!/bin/sh\nexec {shlex.quote(target)} "$@"\n' if name == "python3" else target
+            if marker.is_file() and marker.read_bytes() == saved.encode():
+                continue
+            with tempfile.TemporaryDirectory(dir=bin_) as temp:
+                fresh = Path(temp, name)
+                if name == "python3":
+                    fresh.write_text(saved)
+                    fresh.chmod(0o755)
+                else:
+                    fresh.symlink_to(target)
+                if file.is_symlink() or file.read_bytes() != text.encode() or not managed(entry, marker) or os.path.lexists(entry) != replacing:
+                    continue
+                if replacing:
+                    fresh.replace(entry)
+                else:
+                    os.link(fresh, entry, follow_symlinks=False)
+                with tempfile.TemporaryDirectory(dir=marker.parent) as stage:
+                    new = Path(stage, name)
+                    new.write_text(saved)
+                    new.replace(marker)
+    except (OSError, ValueError, AttributeError, KeyError, TypeError, zipfile.BadZipFile) as exc:
+        print(f"Could not finish selecting agent programs: {exc}", file=sys.stderr)
+
+
 def build(new: Path, python: str) -> Path:
-    mine = data() / "runtime"
-    uv = shutil.which("uv", path=clean()["PATH"]) or "uv"
+    mine, info = data() / "runtime", json.loads((new / "package.json").read_text())
+    program = new / "runtime" / (folder(mine).name if has(mine) else "program")
+    selected = dict[str, str]()
+    if "tools" in info:
+        try:
+            selected = tools(info["tools"], check=True)
+        except OSError as exc:
+            if not python:
+                raise
+            python = str((folder(mine) / "bin/python").resolve()) if has(mine) else python
+            print(f"Keeping the installed tools until the next hour: {exc}", file=sys.stderr)
 
     def does(*words: str) -> None:
-        code, said, _ = run([uv, "--no-config", *words], new, limit=UV_S)
-        if code == 124:
-            raise TimeoutError(f"uv {words[0]} {words[1]} came to no end in {UV_S} s, so this machine was too busy")
-        if code:
-            raise OSError(f"uv {words[0]} {words[1]}: {' '.join(said.split())[-300:]}")
+        need(new, selected.get("uv", "uv"), "--no-config", *words)
 
-    if has(mine):
-        was = folder(mine)
-        program = new / "runtime" / was.name
-        shutil.copytree(was, program, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
-    else:
-        program = new / "runtime/program"
-        does("venv", "-q", "--python", python, str(program))
+    does("venv", "-q", "--python", selected.get("python", python), str(program))
     into = ("--python", str(program / "bin/python"))
     does("pip", "install", "-q", "--no-deps", "--require-hashes", "--link-mode", "copy", *into, "-r", "needs.txt")
     wheels = sorted((new / "wheels").glob("*.whl"))
     does("--no-cache", "pip", "install", "-q", "--offline", "--no-deps", "--reinstall", "--link-mode", "copy", *into, *map(str, wheels))
     [site] = program.glob("lib/python*/site-packages")
-    ours = {one.name.partition("-")[0] for one in wheels}
-    late = [one.name.partition("-")[0] for one in site.glob("harness_*.dist-info")]
-    if left := [one.replace("_", "-") for one in late if one not in ours]:
-        does("pip", "uninstall", "-q", *into, *left)
     does("pip", "check", "-q", *into)
     for one in wheels:
         with zipfile.ZipFile(one) as packed:
@@ -488,8 +625,12 @@ def build(new: Path, python: str) -> Path:
             if str(new) in text:
                 one.write_text(text.replace(f"{new}/runtime", str(mine)))
                 one.chmod(mode)
-    commit = json.loads((new / "package.json").read_text())["commit"]
-    record = {"installed_revision": commit, "previous_revision": has(mine)}
+    if "tools" in info and not selected:
+        pending = program / "pending"
+        pending.mkdir()
+        for item in ("wheels", "package.json", "needs.txt"):
+            (new / item).rename(pending / item)
+    record = {"installed_revision": info["commit"], "previous_revision": has(mine), "tools": info.get("tools")}
     (program / "release.json").write_text(json.dumps(record, indent=2) + "\n")
     (program / "release.json").chmod(0o600)
     return program
@@ -552,6 +693,7 @@ def take(commit: str, python: str, package: BinaryIO) -> tuple[str, list[str], l
         launcher.unlink(missing_ok=True)
         launcher.symlink_to(folder(base / "runtime") / "bin/harness")
     here = str(folder(base / "runtime") / "bin/python")
+    select(folder(base / "runtime"))
     wrong = skills(here)
     bad, open_ = looks(all_=True)
     bad += [wrong] if wrong else []
@@ -582,6 +724,7 @@ def back(commit: str) -> str:
     gone(worse_)
     (base / "runtime").rename(worse_)
     aside.rename(base / "runtime")
+    select(folder(base / "runtime"))
     skills(str(folder(base / "runtime") / "bin/python"))
     write({"commit": has(base / "runtime"), "old": now, "at": time.time(), "doctor": {}})
     return has(base / "runtime")
@@ -611,11 +754,38 @@ def refused(commit: str, why: str) -> None:
     new.replace(folder_ / "release.last.json")
 
 
+def retry() -> None:
+    base = data()
+    with (base / ".taking").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        program = folder(base / "runtime")
+        pending = program / "pending"
+        if pending.is_dir():
+            new = base / ".new"
+            gone(new)
+            ready = build(shutil.copytree(pending, new), "")
+            shutil.copy2(program / "release.json", ready / "release.json")
+            need(new, str(ready / "bin/python"), "-Ic", "import harness_core.neighbours, harness_cli")
+            program.rename(new / "before")
+            ready.rename(program)
+            gone(new)
+        select(program)
+
+
 def main(words: list[str], package: BinaryIO) -> int:
     for one in (signal.SIGHUP, signal.SIGPIPE):
         signal.signal(one, signal.SIG_IGN)
     what, *more = words
     base = data()
+    if what == "check":
+        os.environ.pop("UV_PYTHON_DOWNLOADS", None)
+        try:
+            chosen = tools(json.loads(Path("runtime.json").read_text()), check=True)
+        except OSError as exc:
+            print(exc, file=sys.stderr)
+            return os.EX_TEMPFAIL
+        os.environ.update(UV_PYTHON=chosen["python"], PATH=f"{Path(chosen['uv']).parent}:{os.environ['PATH']}")
+        os.execvp(more[0], more)
     if what == "has":
         print(has(base / "runtime"))
         return 0

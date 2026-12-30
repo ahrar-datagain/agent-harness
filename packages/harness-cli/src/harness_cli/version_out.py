@@ -30,7 +30,7 @@ from harness_core import (
     stays,
     threads,
     version_there,
-    who_has,
+    waits,
 )
 from harness_core.errors import HarnessError
 from harness_core.live import AGAIN, may_retry
@@ -42,6 +42,7 @@ _THERE: Final = Path(version_there.__file__).read_bytes()
 KEPT: Final = 5
 _PACKAGE, _WHY = "package.tgz", "NO PACKAGE "
 BRANCHES: Final = "version/"
+_PUSH: Final = ("git", "push", "-q", "--no-follow-tags", "--recurse-submodules=no")
 
 
 class Stopped(Exception):
@@ -142,27 +143,11 @@ def pack(tree: Path, work: Path, commit: str, wheels: Sequence[Path]) -> bytes:
     (out / "wheels").mkdir(parents=True)
     for one in wheels:
         shutil.copy(one, out / "wheels")
-    _does(
-        [
-            "uv",
-            "--no-config",
-            "export",
-            "-q",
-            "--frozen",
-            "--all-packages",
-            "--no-dev",
-            "--no-emit-workspace",
-            "--format",
-            "requirements-txt",
-            "-o",
-            str(out / "needs.txt"),
-        ],
-        tree,
-        _env(),
-    )
+    export = ["uv", "--no-config", "export", "-q", "--frozen", "--all-packages", "--no-dev", "--no-emit-workspace", "--format", "requirements-txt"]
+    _does([*export, "-o", str(out / "needs.txt")], tree, _env())
     pin = hashlib.sha256((tree / "skills/manifest.json").read_bytes()).hexdigest()
     release_check.carry_skills(tree, out, commit, pin)
-    (out / "package.json").write_text(json.dumps({"commit": commit, "pin": pin}))
+    (out / "package.json").write_text(json.dumps({"commit": commit, "pin": pin, "tools": json.loads((tree / "runtime.json").read_text())}))
     packed = io.BytesIO()
     with tarfile.open(fileobj=packed, mode="w:gz") as tar:
         for name in ("package.json", "needs.txt", "wheels"):
@@ -270,35 +255,32 @@ def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes
     return package
 
 
-def _published(root: Path, live: str, commit: str) -> str:
-    trouble, blocked = pulls_ask.publish(root, live, commit, "main", f"{BRANCHES}{commit[:12]}")
+def _published(root: Path, live: str, commit: str, pull: pulls_ask.VersionPull) -> None:
+    trouble, blocked = pulls_ask.publish(root, live, commit, "main", pull.branch, version=pull)
     if blocked:
         raise Stopped(trouble)
     env = _calm()
-    _does(["git", "push", "-q", "origin", f"{commit}:refs/heads/main"], root, env)
-    _does(["git", "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], root, env)
-    return f"It has no pull request: {trouble}" if trouble else ""
+    _does([*_PUSH, "origin", f"{commit}:refs/heads/main"], root, env)
+    _does(["git", "fetch", "-q", "--no-tags", "--recurse-submodules=no", "origin", "+refs/heads/main:refs/remotes/origin/main"], root, env)
 
 
 def _calm() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")} | {"GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"}
 
 
-def _swept(root: Path, commit: str) -> None:
-    env, branch = _calm(), f"{BRANCHES}{commit[:12]}"
-    asks = ["gh", "pr", "view", branch, "--json", "state", "--jq", ".state"]
-    state = ""
-    with suppress(Stopped, Nobody, HarnessError, OSError, subprocess.SubprocessError):
-        for again in range(10):
-            time.sleep(3 if again else 0)
-            state = subprocess.run(asks, cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30).stdout.strip()
-            if state != "OPEN":
-                break
-        rows = [one.split("\t") for one in _does(["git", "ls-remote", "--heads", "origin", f"{BRANCHES}*"], root, env, 60).splitlines()]
-        here = [one for one in who_has.commits_of(root, [id_ for id_, _ in rows]) if one]
-        outside = calm_git.look(root, "rev-list", *here, "--not", "refs/remotes/origin/main").decode().split() if here else []
-        if gone := [f":{name}" for id_, name in rows if id_ in {*here} - {*outside} and not (state == "OPEN" and name.endswith(branch))]:
-            _does(["git", "push", "-q", "origin", *gone], root, env, 120)
+def _swept(root: Path, commit: str, pull: pulls_ask.VersionPull, state: str) -> None:
+    if not pull.created:
+        return
+    for _ in range(9):
+        if state != "OPEN":
+            break
+        waits.apart(3)
+        state = pull.state(root, commit)
+    if state == "MERGED":
+        ref = f"refs/heads/{pull.branch}"
+        with suppress(Stopped, Nobody, HarnessError, OSError, subprocess.SubprocessError):
+            if _commit(root, "refs/remotes/origin/main") == commit and pull.same_origin(root):
+                _does([*_PUSH, f"--force-with-lease={ref}:{commit}", "origin", f":{ref}"], root, _calm(), 120)
 
 
 def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *, sends: bool = True, if_still: str | None = None) -> int:
@@ -306,7 +288,8 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
     store = _store(config)
     at = files.ensure_private_dir(store / commit[:12], base=config.state)
     last, kept = store / "last.json", at / _PACKAGE
-    accept, trouble = _kept(store / "accepted.json").get(commit, ""), ""
+    pull = pulls_ask.VersionPull(at / f"{commit}.pr", f"{BRANCHES}{commit[:12]}")
+    accept = _kept(store / "accepted.json").get(commit, "")
     try:
         live = _commit(root, "refs/remotes/origin/main")
         if if_still is not None and (not place or not sends or live != commit):
@@ -319,7 +302,7 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
         if not kept.is_file():
             files.atomic_write(kept, _checked(root, commit, live if live != commit else _commit(root, f"{commit}^"), at, accept))
         if sends and live != commit and not place:
-            trouble = _published(root, live, commit)
+            _published(root, live, commit, pull)
     except (Stopped, Nobody, HarnessError, subprocess.TimeoutExpired) as exc:
         if isinstance(exc, Nobody) or late(exc):
             print(f"{'Not sent yet, because nobody' if sends else 'Nobody'} could look at it: {exc if isinstance(exc, Nobody) else 'a step came to no end'}")
@@ -345,7 +328,20 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
     if if_still is not None and (before.get("commit"), before.get("was")) != (commit, if_still):
         print("Another release has replaced this one.")
         return 1
-    if place and before.get("commit") == commit:
+    same = before.get("commit") == commit
+    state = ""
+    trouble = before.get("trouble", "") if same else ""
+    if not place:
+        recheck = (not same or trouble) and pull.attempt.exists()
+        if live != commit or recheck:
+            state = pull.state(root, commit)
+            if state == "MISSING":
+                trouble = trouble or f"No matching pull request was visible for {pull.branch}."
+            elif not state:
+                trouble = trouble or f"GitHub hasn't confirmed the pull request for {pull.branch}."
+            else:
+                trouble = ""
+    if place and same:
         its = before | {"said": before["said"] | now}
     else:
         its = {"commit": commit, "was": was, "said": now, "trouble": trouble}
@@ -366,7 +362,7 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
             back(config, "", was)
         print(f"Most machines can't take it: {said[refused[0]].bad[0]}")
         has = []
-    _swept(root, commit)
+    _swept(root, commit, pull, state)
     return 0 if has else 1
 
 

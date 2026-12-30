@@ -8,7 +8,7 @@ import re
 import sqlite3
 import time
 import zlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -98,7 +98,8 @@ CREATE TABLE IF NOT EXISTS desk_lines(
   thread TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL, ready INTEGER NOT NULL,
   text TEXT NOT NULL, unchecked TEXT NOT NULL, branch TEXT NOT NULL, tip TEXT NOT NULL, file TEXT NOT NULL,
   at REAL NOT NULL, asked TEXT NOT NULL DEFAULT '', seen TEXT NOT NULL DEFAULT '', different TEXT NOT NULL DEFAULT '',
-  route TEXT NOT NULL DEFAULT '', said REAL NOT NULL DEFAULT 0, ticket TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread, unit)
+  route TEXT NOT NULL DEFAULT '', said REAL NOT NULL DEFAULT 0, ticket TEXT NOT NULL DEFAULT '',
+  progress TEXT NOT NULL DEFAULT '', progress_file TEXT NOT NULL DEFAULT '', reported REAL NOT NULL DEFAULT 0, PRIMARY KEY(thread, unit)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS desk_asks(
   id TEXT PRIMARY KEY, thread TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL,
@@ -204,6 +205,19 @@ class Line(NamedTuple):
     original: Address | None = None
     said: float = 0.0
     ticket: str = ""
+    progress: str = ""
+    progress_file: str = ""
+    reported: float = 0.0
+
+    @property
+    def updated(self) -> float:
+        return self.reported + (self.when - self.at) if self.reported else self.said
+
+    @property
+    def notice(self) -> Line:
+        if self.reported <= self.at:
+            return self
+        return self._replace(at=self.reported, when=self.updated)
 
     @property
     def note(self) -> bool:
@@ -305,11 +319,13 @@ class World:
     past: list[tuple[float, Address, Address]] = field(default_factory=list[tuple[float, Address, Address]])
     spoke: list[tuple[float, Address, Address, float]] = field(default_factory=list[tuple[float, Address, Address, float]])
     launches: dict[Address, tuple[Address, float]] = field(default_factory=dict[Address, tuple[Address, float]])
+    continued: dict[Address, tuple[Address, float]] = field(default_factory=dict[Address, tuple[Address, float]])
     reported: list[tuple[float, Address, Address, float]] = field(default_factory=list[tuple[float, Address, Address, float]])
     still: dict[Address, tuple[bool, str]] = field(default_factory=dict[Address, tuple[bool, str]])
     origins: dict[Address, tuple[str, Collection[str]]] = field(default_factory=dict[Address, tuple[str, Collection[str]]])
     handed_in: dict[Address, set[str]] = field(default_factory=dict[Address, set[str]])
     roots: dict[str, Collection[str]] = field(default_factory=dict[str, Collection[str]])
+    children: set[Address] = field(default_factory=set[Address])
     fresh: bool = False
     known: Any = field(default=None, repr=False, compare=False)
     newest: dict[tuple[Address, str], Line] = field(default_factory=dict[tuple[Address, str], Line])
@@ -317,6 +333,7 @@ class World:
     halted: dict[tuple[Address, str], float] = field(default_factory=dict[tuple[Address, str], float])
     verdicts: dict[str, str] = field(default_factory=dict[str, str])
     told: dict[str, tuple[str, float]] = field(default_factory=dict[str, tuple[str, float]])
+    listed_before_silence: dict[str, float] = field(default_factory=dict[str, float])
 
     def now(self, address: Address) -> Address:
         from harness_core import who_hears
@@ -417,6 +434,22 @@ class World:
                 newest[name] = line
         return list(newest.values())
 
+    def _after_landing(self, line: Line) -> Line:
+        if not line.progress:
+            return line
+        mark = self.mark(line.key)
+        if mark.said not in (LANDED, LIVE) or not line.at <= mark.over < line.reported or line.updated <= mark.first or self.dropped(line):
+            return line
+        return Line(
+            *(line.sender, line.unit, line.lead, False, line.progress, "", line.branch, line.tip, line.progress_file),
+            line.reported,
+            line.updated,
+            route=line.route,
+            original=line.original,
+            said=line.updated,
+            reported=line.reported,
+        )
+
     def units(self, project: str, mine: Address | None = None) -> list[Line]:
         if mine is None:
             repos = {repo for who, title in self.projects.items() if title == project for repo in self.repos.get(who, ())}
@@ -430,6 +463,7 @@ class World:
                 "This folder has no known project. Name one with `harness desk units PROJECT`.",
             )
         newest: dict[str, Line] = {}
+        hands: dict[str, Line] = {}
         for line in self.lines:
             if line.note or line.sender[1].startswith(NOTICED):
                 continue
@@ -442,8 +476,17 @@ class World:
                     continue
             elif not project or self.projects.get(writer) != project:
                 continue
-            if line.unit not in newest or newest[line.unit].said < line.said:
+            if line.ready and line.tip and (line.unit not in hands or hands[line.unit].said < line.said):
+                hands[line.unit] = line
+            if line.unit not in newest or newest[line.unit].updated < line.updated:
                 newest[line.unit] = line
+        for unit, line in newest.items():
+            if line.progress:
+                shown = self._after_landing(line)
+                newest[unit] = shown._replace(text=line.progress, when=line.updated)
+            elif not line.ready and (hand := hands.get(unit)) and hand.tip == line.tip:
+                if self.now(hand.lead) == self.now(line.sender) and not self.dealt(hand):
+                    newest[unit] = hand._replace(text=line.text, when=line.when)
         return sorted(newest.values(), key=lambda x: (-x.when, x.unit))
 
     def said_by(self, mine: Address) -> tuple[list[Line], list[Ask]]:
@@ -462,7 +505,8 @@ class World:
         return self.now(one.lead) == lead or self.hears(one).whom == lead
 
     def of(self, lead: Address) -> tuple[list[Line], list[Ask]]:
-        lines = [x for x in self.latest(lead) if not self.dealt(x) and (x.ready or not lead[1] or not self.read(x, lead))]
+        reports = map(self._after_landing, self.latest(lead))
+        lines = [x for x in reports if not self.dealt(x) and (x.ready or not lead[1] or not self.read(x, lead))]
         asks = [ask for ask in self.asks if self.open(ask) and self.on(ask, lead)]
         asks = [ask for ask in asks if ask.kind != WENT or lead[1] and not self.read(ask, lead)]
         lines.sort(key=lambda line: (not line.ready, line.when))
@@ -643,6 +687,9 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
                 "route": "",
                 "original": None,
                 "ticket": "",
+                "progress": "",
+                "progress_file": "",
+                "reported": 0.0,
             }
             | row
             | whose
@@ -702,6 +749,8 @@ def _stops(world: World, machine: str, said: Row, shift: float) -> None:
         said_, again = row["text"], AGAIN if left < 0 else ""
         if row["kind"] == WENT:
             said_, again = f"stopped at {clock(resets)}, its account was empty, and has gone on with {said_} since {clock(when)}", ""
+            if row.get("goes") and row.get("to"):
+                world.continued[machine, row["thread"]] = neighbours.address(row["to"]), resets
         elif left > 0 and row.get("goes"):
             said_, again = f"{said_}. It goes on by itself in {_until(left)} at the latest, at {clock(resets)}", ITSELF
         elif left > 0:
@@ -791,6 +840,8 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
     found.tickets[machine] = shift, said.get("tickets", {})
     for id_, row in said["threads"].items():
         found.states[machine, id_] = row["state"]
+        if row.get("parent") or row.get("helper") or id_.startswith("thread:subagent:"):
+            found.children.add((machine, id_))
         found.repos[machine, id_] = row["repos"]
         if machine == found.here and row.get("folder") and row["repos"]:
             found.roots[row["folder"]] = row["repos"]
@@ -824,7 +875,7 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         found.led[machine, old] = neighbours.address(lead) if lead else NOBODY
         found.noted[machine, old] = when + shift
     for old, when in said.get("desk", {}).get("left", {}).items():
-        found.left[machine, old] = when + shift
+        found.left[machine, old] = when + shift if when > 0 else 0
     its = {"desk": NO_DESK, "readings": NO_READINGS}
     if lost := [part for part, why in its.items() if why in said["unread"]]:
         from harness_core.words import told_at
@@ -869,26 +920,90 @@ def decoded(previous: Reports, current: Reports, machine: str, packed: bytes) ->
     return data
 
 
+def withdrawals(state: Path, here: str, keys: set[str]) -> set[str]:
+    found: set[str] = set()
+    if not keys:
+        return found
+    with migration_view.opened(store(state), HOOK_S) as db:
+        if db:
+            query = """SELECT m.what FROM json_each(?) k CROSS JOIN desk_marks m
+                       ON m.what = k.value WHERE (m.over, m.seen) > (0, 0)"""
+            found.update(row[0] for row in db.execute(query, (json.dumps(list(keys)),)))
+    with suppress(*neighbours.broken()), neighbours.opened(state, HOOK_S) as peers:
+        if peers:
+            rows = peers.execute("SELECT machine, said FROM parts WHERE name = 'threads' AND machine <> ?", (here,)).fetchall()
+            for machine, packed in rows:
+                with suppress(*_broken()):
+                    marks = decoded(_parts, _parts, machine, packed).get("desk", {}).get("marks", {})
+                    found.update(k for k in keys & marks.keys() if (marks[k][1], marks[k][0]) > (0, 0))
+    return found
+
+
+def _while_refused(said: Row) -> Row:
+    from harness_core import readings
+
+    saved, reviews = said.get("desk", {}), said.get("readings", {})
+    return {
+        **{key: said[key] for key in ("made", "threads", "moved", "moving", "waits", "rested", "rested_info", "unread", "trouble") if key in said},
+        "heard": {},
+        "desk": {
+            **{key: saved[key] for key in ("led", "left", "origins", "heirs") if key in saved},
+            "marks": {key: mark for key, mark in saved.get("marks", {}).items() if not key.startswith(GOES)},
+            "asks": [one for one in saved.get("asks", ()) if one["kind"] in (DONT, STUCK)],
+            "stops": [dict(one, word=False, goes=False) for one in saved.get("stops", ()) if one["kind"] != WENT],
+        },
+        "readings": {
+            "readings": [one for one in reviews.get("readings", ()) if one["state"] != readings.GO],
+            "stops": [one for one in reviews.get("stops", ()) if one["stops"]],
+            "waits": reviews.get("waits", ()),
+        },
+    }
+
+
 def _others(found: World, db: sqlite3.Connection | None) -> None:
     global _parts
     current: dict[str, tuple[bytes, Row]] = {}
+    if db is None:
+        _parts = current
+        return
     ask = """SELECT machine, at, said, coalesce((SELECT name FROM machines WHERE id = machine), '')
                FROM parts WHERE name = 'threads'"""
-    for machine, at, packed, name in db.execute(ask).fetchall() if db else ():
+    own_snapshot = not db.in_transaction
+    if own_snapshot:
+        db.execute("BEGIN")
+    try:
+        refused: Row = migration_view.kept(db, "refused").get("refused", {})
+        rows = db.execute(ask).fetchall()
+        heard = dict(db.execute("SELECT id, heard FROM machines"))
+    finally:
+        if own_snapshot:
+            db.rollback()
+    rejected = {machine for machine, parts in refused.items() if machine != found.here and "threads" in parts}
+    for machine, at, packed, name in rows:
         found.told[machine] = name, at
         try:
-            _part(found, machine, at, decoded(_parts, current, machine, packed))
+            said = decoded(_parts, current, machine, packed)
+            _part(found, machine, at, _while_refused(said) if machine in rejected else said)
         except _broken() as exc:
             found.trouble = _TROUBLE.format(type(exc).__name__)
             found.machines[machine] = f"what it said can't be read ({type(exc).__name__})"
             found.unread.add(machine)
     _parts = current
-    heard = db.execute("SELECT id, heard FROM machines").fetchall() if db else ()
-    for machine, at in heard:
-        if machine == found.here or machine not in found.machines:
+    for machine in sorted(rejected & (found.told.keys() | heard.keys())):
+        why = "the latest thread list was rejected"
+        found.unread.add(machine)
+        found.unseen.add(machine)
+        found.lost[machine] = found.machines[machine] = why
+        found.listed.pop(machine, None)
+        name = found.told.get(machine, ("", 0))[0] or "Another machine"
+        found.blind.append(f"{name}: {why}. Reports are on hold until a valid list arrives.")
+    for machine, at in heard.items():
+        if machine == found.here or machine not in found.machines or machine in rejected:
             continue
         found.listed[machine] = at
         if (silent := found.at - at) > neighbours.SILENT_S:
+            if not found.machines[machine] and machine not in found.lost and machine not in found.unread:
+                found.listed_before_silence[machine] = min(at, found.told[machine][1])
             found.machines[machine] = f"it was last heard {since(silent)} ago"
 
 
@@ -939,7 +1054,63 @@ def _origins(found: World, wait: float) -> None:
     found.origins = {who: data for who, data in found.origins.items() if who[0] != here or who in needed}
 
 
-def world(state: Path, here: str, wait: float = 1) -> World:
+_LOCAL_PROJECT: Final = "t3-project:"
+
+
+def before_git(here: str, project: str) -> str:
+    return _LOCAL_PROJECT + key(here, project)
+
+
+def _local_projects(found: World, state: Path | None = None) -> None:
+    from harness_core import words
+
+    local = {part[1]: (when, lead) for when, part, lead in found.heirs if part[0] == PART and part[1].startswith(_LOCAL_PROJECT) and lead[0] == found.here}
+    if not local:
+        return
+    leads = {lead for _, lead in local.values()}
+    names = [who[1] for who in found.states if who[0] == found.here and (who in leads or not found.repos.get(who))]
+    try:
+        places = words.places_of(names, HOOK_S)
+    except _broken():
+        return
+    taken = {part[1] for _, part, _ in found.heirs if is_project(part)}
+    claims = Counter(repo for lead in leads for repo in found.repos.get(lead, ()))
+    taken.update(repo for repo, count in claims.items() if count > 1)
+    changes: list[tuple[str, str, float, str]] = []
+    for name, place in places.items():
+        part = before_git(found.here, place.project)
+        if place.gone or not place.project or not place.root or part not in local:
+            continue
+        when, lead = local[part]
+        owner = places.get(lead[1])
+        if not owner or owner.gone or owner.project != place.project:
+            continue
+        who = found.here, name
+        repos = found.repos.get(lead) or [part]
+        if not found.repos.get(who):
+            found.repos[who] = repos
+            found.roots.setdefault(os.path.normpath(place.root), repos)
+        if who == lead and taken.isdisjoint(repos):
+            for repo in repos:
+                changes.append((f"{PART}\t{part}", "\t".join(lead), when, f"{PART}\t{repo}"))
+                found.heirs.append((when, (PART, repo), lead))
+    if state and changes and neighbours.switched_on() and not (found.trouble or found.unread or found.lost):
+        _first_commit(state, changes)
+
+
+def _first_commit(state: Path, changes: Collection[tuple[str, str, float, str]]) -> None:
+    with writing(state) as db:
+        rows = json.dumps(changes)
+        check = """SELECT count(DISTINCT value ->> 3) FROM json_each(?) c JOIN desk_heirs d
+                   ON (d.old, d.new, d.at) = (value ->> 0, value ->> 1, value ->> 2)
+                   WHERE NOT EXISTS (SELECT 1 FROM desk_heirs WHERE old = c.value ->> 3)"""
+        if db.execute(check, (rows,)).fetchone()[0] != len(changes):
+            return
+        db.execute("INSERT INTO desk_heirs(old, new, at) SELECT value ->> 3, value ->> 1, value ->> 2 FROM json_each(?)", (rows,))
+        db.execute("DELETE FROM desk_heirs WHERE old IN (SELECT value ->> 0 FROM json_each(?))", (rows,))
+
+
+def world(state: Path, here: str, wait: float = 1, *, discovered: bool = False, prompt: str = "") -> World:
     from harness_core import who_hears
 
     found = World(here, time.time())
@@ -950,6 +1121,7 @@ def world(state: Path, here: str, wait: float = 1) -> World:
         found.trouble = _TROUBLE.format(type(exc).__name__)
     own = _own(state, found.at, wait, history=True)
     _add(found, here, own, 0)
+    _local_projects(found, state if discovered else None)
     found.old_notices = bool(own.get("old_notices"))
     for id_, (lead, when) in own["led"].items():
         found.led[here, id_] = neighbours.address(lead) if lead else NOBODY
@@ -963,9 +1135,14 @@ def world(state: Path, here: str, wait: float = 1) -> World:
         heirs[old] = new
     found.moved |= heirs
     _origins(found, wait)
-    who_hears.bring(found)
+    if prompt:
+        if not who_hears.fresh(found, prompt=prompt):
+            return found
+    else:
+        who_hears.bring(found)
     _pieces(state, found, wait)
-    _rests(found)
+    if not prompt:
+        _rests(found)
     _led_by(found)
     return found
 
@@ -1008,8 +1185,8 @@ def glimpse(state: Path, here: str) -> World:
         state,
         lambda: world(state, here, HOOK_S),
         store(state),
+        neighbours.store(state),
         lacks=lambda found: here not in found.listed,
-        lists=[neighbours.store(state)],
     )
 
 
@@ -1056,10 +1233,11 @@ def for_prompt(state: Path, mine: Address) -> World | None:
             _add(found, machine, {**one["desk"], "heirs": heirs}, at - one["made"])
         else:
             found.listed[machine] = heard
+    _local_projects(found)
     found.moves = found.moved.copy()
     for line in found.lines:
         who = found.now(line.sender)
-        if not line.note and (who not in found.last_line or line.said > found.last_line[who].said):
+        if not line.note and (who not in found.last_line or line.updated > found.last_line[who].updated):
             found.last_line[who] = line
     return found
 
@@ -1072,7 +1250,9 @@ def _led_by(world: World) -> None:
         if ask.kind == WENT and ask.lead == NOBODY and (launch := world.launches.get(ask.sender)):
             parent, told = launch
             status = world.states.get(ask.sender, world.rested.get(ask.sender))
-            if status in ("completed", "failed") and min(told, world.began.get(ask.sender, 0)) >= ask.when - NEAR_S:
+            caller, stopped = world.continued.get(ask.sender, (NOBODY, 0.0))
+            since = stopped if caller == parent and status == "completed" and 0 < stopped <= ask.when else ask.when
+            if status in ("completed", "failed") and told >= since - NEAR_S and world.began.get(ask.sender, 0) >= ask.when - NEAR_S:
                 text = f'The thread you launched continued after its interruption and {status}. Read its result with t3_thread_read(threadId="{ask.sender[1]}", environmentId="{ask.sender[0]}").'
                 kept.append(ask._replace(id=key(ask.id, RESULT)[:6], lead=parent, text=text, meanwhile=RESULT))
         if ask.kind in (LIMIT, WENT, STOPPED) and ask.lead != NOBODY:
@@ -1208,7 +1388,7 @@ def _expired(state: Path, found: World, names: Collection[str]) -> None:
 
 
 def above(state: Path, here: str, names: Collection[str], *, origins: Row | None = None, named: set[str] | None = None) -> set[str]:
-    found = world(state, here)
+    found = world(state, here, discovered=origins is not None)
     if named is not None and not (found.trouble or found.unread or found.lost):
         named.update((line.key for line in found.lines), (ask.id for ask in found.asks))
     _expired(state, found, names)
@@ -1353,6 +1533,35 @@ def spread(state: Path, now: float) -> None:
             neighbours.begin()
 
 
+def _withdraws(text: str, unit: str, tip: str) -> bool:
+    commit = r"\b[0-9a-f]{7,40}\b"
+    if any(not tip.startswith(ref) for ref in re.findall(commit, text.casefold())):
+        return False
+    if re.match(r"I (?:withdraw|withdrew) " + re.escape(unit) + r"(?:\.(?: |$)|$)", text, re.I):
+        return True
+    text = text.casefold().replace("’", "'").removesuffix(".")
+    if re.search(r"""["“”‘`]|(?<!\w)'|\b(?:if|example|hypothetical)\b""", text):
+        return False
+
+    order = r"(?:do not|don't) (?:review or )?(?:land|merge) "
+    if re.match(commit + " ", text):
+        return bool(re.fullmatch(order + r"it(?:[.:] .*\b(?:joined|replaced|superseded|new commit)\b.*)?", text.partition(". ")[2]))
+
+    declaration = re.match(r"(?:withdrawn|dropped|stopped|taken back)(?: by [\w' -]+|, [\w -]+)?[.:] ", text)
+    if not declaration:
+        return bool(re.fullmatch(order + commit, text))
+    scope = text[declaration.end() :]
+    first, last = scope.partition(". ")[0], scope.rpartition(". ")[2]
+    if re.fullmatch(order + commit, first) or re.fullmatch(order + commit, last):
+        return True
+    destination = r"(?:live|(?:on|onto|to) (?:main|the main line))"
+    if re.fullmatch(commit + " is not to go " + destination, first):
+        return True
+    if re.fullmatch(r"nothing of (?:it|this (?:submission|hand-in)) (?:goes|will go) " + destination, first):
+        return True
+    return bool(re.fullmatch(r"the commits stay out(?:, nothing (?:is )?left to do)?", last))
+
+
 def say(
     state: Path,
     mine: Address,
@@ -1381,15 +1590,38 @@ def say(
     report = FOLLOW if naming else route
     place = unit + NOTE * (report == ONCE and not ready)
     with writing(state, wait) as db:
+        first = directed is False and text and not db.execute("SELECT 1 FROM desk_lines WHERE thread = ? LIMIT 1", (thread,)).fetchone()
         if naming:
             leads_now(db, naming, naming.now(lead), [mine], now)
         if text:
             columns = {row[1] for row in db.execute("PRAGMA table_info(desk_lines)")}
-            for name in ("asked", "seen", "different", "route", "ticket"):
+            for name in ("asked", "seen", "different", "route", "ticket", "progress", "progress_file"):
                 if name not in columns:
                     db.execute(f"ALTER TABLE desk_lines ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
-            if "said" not in columns:
-                db.execute("ALTER TABLE desk_lines ADD COLUMN said REAL NOT NULL DEFAULT 0")
+            for name in ("said", "reported"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE desk_lines ADD COLUMN {name} REAL NOT NULL DEFAULT 0")
+        save = bool(text)
+        if text and not ready and report != ONCE and tip:
+            hand = db.execute(
+                """SELECT tip, lead, route, at, progress, progress_file, reported FROM desk_lines
+                   WHERE thread = ? AND unit = ? AND at > ? AND (ready OR (tip = ? AND at >= ?))""",
+                (thread, unit, now - KEPT_S, tip, now),
+            ).fetchone()
+            if hand:
+                revision, recipient, sent, at, previous, previous_file, reported = hand
+                if now <= max(at, reported):
+                    save = False
+                elif revision == tip and sent == ONCE and recipient != to:
+                    place, report = unit + NOTE, ONCE
+                elif revision == tip and not _withdraws(text, unit, tip):
+                    save = False
+                    if (previous, previous_file) != (text, file):
+                        db.execute(
+                            "UPDATE desk_lines SET progress = ?, progress_file = ?, reported = ? WHERE thread = ? AND unit = ?",
+                            (text, file, now, thread, unit),
+                        )
+        if save:
             db.execute(
                 "INSERT OR REPLACE INTO desk_lines "
                 "(thread, unit, lead, ready, text, unchecked, branch, tip, file, at, asked, seen, different, route, said, ticket) "
@@ -1435,6 +1667,11 @@ def say(
             (now - KEPT_S, NOTICED + "*", NOTICED + LED + "*"),
         )
         db.execute("DELETE FROM desk_asks WHERE at < ?", (now - PAST_S,))
+    if first:
+        from harness_core import leading
+
+        with suppress(*_broken()):
+            leading.reported(state, mine, lead, now)
     return ids
 
 
@@ -1689,8 +1926,8 @@ class _Shown:
 
     def read(self, lead: Address, lines: Collection[Line], asks: Collection[Ask], now: float) -> None:
         both = (*lines, *asks)
-        names = [*(one.key for one in lines), *(one.id for one in asks)]
-        self.rows += [(name, one.at, 0.0, "", now) for name, one in zip(names, both, strict=True)]
+        self.rows += [(one.key, one.at, 0.0, "", now) for one in lines if one.ready or not one.reported]
+        self.rows += [(one.id, one.at, 0.0, "", now) for one in asks]
         self.rows += [(read_by(one, lead), one.at, 0.0, "", now) for one in both]
         self.began |= {lead[1]} if both else set()
 
@@ -1715,16 +1952,19 @@ def is_project(who: Address) -> bool:
     return who[0] == PART and who[1] not in PARTS
 
 
-def project_there(mine: Address, now: float) -> tuple[str, set[str], list[str]]:
+def project_repos(root: Path) -> tuple[set[str], list[str]]:
     from harness_core import own_changes, parity
 
+    inside = [repo for repo, _ in own_changes.checkouts(root)]
+    named, broken = parity.apart(inside, own_changes.identity)
+    return {*named.values()} - {""}, [threads.one_line(str(repo), 200) for repo in broken]
+
+
+def project_there(mine: Address, now: float) -> tuple[str, set[str], list[str]]:
     look = threads.look(now)
     one = next((one for one in look.threads if one.id == mine[1]), None) if look else None
     root = Path(one.root) if one and one.root else Path.cwd()
-    inside = [repo for repo, _ in own_changes.checkouts(root)]
-    named, broken = parity.apart(inside, own_changes.identity)
-    repos = {*named.values()} - {""}
-    unread = [threads.one_line(str(repo), 200) for repo in broken]
+    repos, unread = project_repos(root)
     if not repos:
         why = f"{', '.join(unread)} can't be read" if unread else f"{root} has no repository with a commit"
         raise No("desk_no_repository", f"{why}, so no other machine would know which project that is.")
@@ -1863,7 +2103,10 @@ def shown(line: Line, now: float, note: str = "") -> str:
     file = f" · more: {line.file}" if line.file else ""
     word = "ready" if line.ready else "report"
     read = f" · {note}" if note else ""
-    return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{said}{file}"
+    progress = f" · Latest report · {line.progress}" if line.progress else ""
+    if line.progress_file:
+        progress += f" · more: {line.progress_file}"
+    return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{said}{file}{progress}"
 
 
 NOTHING: Final = re.compile(r"(?:nothing|none|no)\b[\s.]*$", re.I)
@@ -1879,10 +2122,11 @@ def differs(line: Line) -> str:
 
 def brief(line: Line, now: float, note: str = "") -> str:
     where = "".join(f" · {x}" for x in [f"{line.branch} {line.tip[:12]}".strip()] if x)
-    file = f" · more: {line.file}" if line.file else ""
+    more = line.progress_file if line.progress else line.file
+    file = f" · more: {more}" if more else ""
     word = "ready" if line.ready else "report"
     read = f" · {note}" if note else ""
-    return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {threads.one_line(line.text, 180)}{differs(line)}{file}"
+    return f"{word} · {line.unit}{where}{read} · {since(now - line.notice.when)} ago · {threads.one_line(line.progress or line.text, 180)}{differs(line)}{file}"
 
 
 def _all_the_same(text: str, *asks: Ask) -> str:
@@ -2208,7 +2452,7 @@ def _for_lead(
     }
     own = {name: text for name, text in own.items() if not found.mark(name).seen}
     unread = [ask for ask in asks if not found.read(ask, lead)]
-    fresh = [line for line in lines if not found.read(line, lead)]
+    fresh = [line for line in (x.notice for x in lines) if not found.read(line, lead)]
     sent = {x.id: x.when for x in unread if x.kind in KINDS}
     named = came(lead[1], sent | {x.short: x.when for x in fresh})
     known = [ask for ask in unread if ask.id in named]

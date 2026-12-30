@@ -49,7 +49,7 @@ type Said = tuple[Row, list[str]]
 
 NAMES: Final = 30
 ANYBODY: Final = ("stop", "go-on", "who-read")
-_DEFAULT: Final = "By default, each new hand-in with a commit gets an available reader under [review]. You have three minutes to assign one by hand first."
+_DEFAULT: Final = "By default, each new hand-in with a commit gets an available reader under [review]. You have three minutes to assign one by hand first. Repairs go back to the original open reader. When a completed review is confirmed closed, one fresh independent reader gets the orders, findings and both revisions automatically. A busy reader waits."
 
 
 def add(sub: Any) -> Mapping[str, Any]:
@@ -63,7 +63,7 @@ def add(sub: Any) -> Mapping[str, Any]:
         "--successor",
         nargs=4,
         metavar=("FIX", "SOURCE", "TIP", "CAPTAIN"),
-        help="project lead only, with one --unit and a named --reader. Appoint one independent review of the frozen repair after an explicitly closed FIX. Give both full commits.",
+        help="optional project lead appointment for one exact closed FIX with --unit and a named --reader. Give both full commits. Automatic replacement needs no appointment.",
     )
     stop = sub.add_parser(
         "stop", allow_abbrev=False, help="drop a piece by its name: it leaves every desk and the page. Without a name no reader begins any more"
@@ -91,7 +91,7 @@ def _who_read(opts: argparse.Namespace, state: Path, mine: Address, now: float) 
         raise desk.No("no_commit", "Nothing lies between these two. The older one stands first: BASE..TIP.")
     words_, missing = who_read.known(state, now)
     reads = readings.known(state, desk.world(state, mine[0]), now, commits)
-    found = who_read.answers(state, repo, commits, below, who_read.with_verdicts(words_, reads), now, answered=reads.answered())
+    found = who_read.answers(state, repo, commits, below, who_read.with_verdicts(words_, reads), now, answered=reads.with_history(words_).answered())
     here = neighbours.name_here(state) or "this machine"
 
     def told(w: who_read.Word) -> Row:
@@ -129,6 +129,34 @@ def _units(given: Collection[str]) -> list[str]:
     return [desk.clean(unit, "the unit", 60) for unit in given]
 
 
+def _unit_leads(state: Path, mine: Address, units: Collection[str], *, resume: bool = False) -> dict[str, set[Address]]:
+    if not units:
+        return {}
+    world = desk.world(state, mine[0])
+    repos = set(world.repos.get(mine, ()))
+    leads = {unit: set[Address]() for unit in units}
+    for one in (*world.newest.values(), *world.asks):
+        if one.unit not in leads:
+            continue
+        if isinstance(one, desk.Line):
+            if one.note or world.dealt(one) and not world.dropped(one):
+                continue
+        elif one.kind not in desk.KINDS or one.route == desk.ONCE or not (world.open(one) or world.dropped(one)):
+            continue
+        lead = world.now(one.lead) if one.lead[1] else who_hears.leads(world, one.sender)
+        if not lead:
+            continue
+        if lead != mine and repos and (other := world.repos.get(lead)) and repos.isdisjoint(other):
+            continue
+        leads[one.unit].add(lead)
+    for unit, owners in leads.items():
+        affected = {lead for lead in owners if lead == mine or resume and (not mine[1] or who_hears.over(world, mine, lead))}
+        if owners and not affected:
+            raise desk.No("reading_not_yours", f"{unit} is on another desk. Nothing changed. Ask the captain responsible for that unit.")
+        leads[unit] = affected or {mine}
+    return leads
+
+
 def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
     units, named = _units(opts.unit), ", ".join(opts.unit) or "all your units"
     if opts.successor:
@@ -147,6 +175,7 @@ def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
             raise desk.No("reading_joined", f"{joined} can't be read together with itself. Name the others with --unit.")
         if joined and not units:
             raise desk.No("reading_joined", f"Say with --unit which units are read together with {joined}.")
+        _unit_leads(state, mine, [*units, joined] if joined else units)
         readings.planned(state, mine, units, target, joined, now)
         desk.spread(state, now)
         if target:
@@ -204,21 +233,27 @@ def _dropped(world: desk.World, units: Collection[str]) -> list[str]:
 
 def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stops: bool) -> Said:
     units = _units(opts.units)
+    leads = {} if stops else _unit_leads(state, mine, units, resume=True)
     readings.says(state, mine, units, stops, now)
     its = readings.known(state, desk.world(state, mine[0]), now)
-    answered = [] if stops else _answered(state, its, mine, units, now)
+    still = {unit for unit, owners in leads.items() if any(its.stopped(lead, unit) for lead in owners)}
+    resumed = [unit for unit in units if unit not in still]
+    answered = [] if stops or units and not resumed else _answered(state, its, mine, resumed, now)
     desk.spread(state, now)
     whose = "" if mine[1] else ", whoever leads it"
     named = ", ".join(units) or ("every unit" if whose else "all your units")
     if not stops:
-        still = [unit or "all of it" for unit in units or [""] if its.stopped(mine, unit)]
-        out = [f"Readers may begin again for {named}{whose}, with {readings.ROUNDS} new rounds."]
+        if not units and its.stopped(mine, ""):
+            still.add("all of it")
+        out: list[str] = []
+        if resumed or not still:
+            out.append(f"Readers may begin again for {', '.join(resumed) or named}{whose}, with {readings.ROUNDS} new rounds.")
         out += answered
         if not units and (left := its.dropped_by(mine)):
             out.append(f"Still dropped: {', '.join(left)}. `harness desk go-on NAME` takes that back.")
         if still:
-            out.append(f"But {', '.join(still)} was also stopped by a lead over you or at a shell. Only they lift that.")
-        return {"ok": True, "units": units, "stopped": bool(still)}, out
+            out.append(f"Still stopped: {', '.join(sorted(still))}. Only whoever set each remaining stop can lift it.")
+        return {"ok": not still, "units": units, "stopped": bool(still)}, out
     out = [f"No reader begins any more for {named}{whose}. `harness desk go-on` lifts it."]
     if units:
         out = _dropped(its.world, units)

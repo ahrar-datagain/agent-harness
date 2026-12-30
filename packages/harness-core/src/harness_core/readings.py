@@ -9,7 +9,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
@@ -30,6 +30,7 @@ from harness_core.threads import Address
 
 if TYPE_CHECKING:
     from harness_core.places import Place
+    from harness_core.who_read import Word
 
 OPEN: Final = "open"
 GO: Final = "go"
@@ -37,7 +38,7 @@ FIX: Final = "fix"
 VOID: Final = "void"
 STATES: Final = (OPEN, GO, FIX, VOID)
 ROUNDS: Final = 3
-ORIGINAL: Final = "waiting for the original reader on the required provider"
+ORIGINAL: Final = "waiting for the original reader or proof that it closed before assigning an independent reader"
 UNKNOWN: Final = "waiting for proof of which finding, writer and reader this repair belongs to"
 CAPTAIN: Final = "the captain checks this LOW repair, without starting another reader"
 GIVEN_UP: Final = "it was given up"
@@ -47,6 +48,7 @@ TAKEN: Final = "another reader has it now"
 OURS: Final = "harness:reading:"
 MOST: Final = 1000
 SOON_S: Final = 2 * 86_400
+KEPT_S: Final = 90 * 86_400
 WEIGHTS: Final = ("CRITICAL", "HIGH")
 ALL_WEIGHTS: Final = (*WEIGHTS, "MEDIUM", "LOW")
 FOUND: Final = 12
@@ -82,6 +84,7 @@ CREATE TABLE IF NOT EXISTS reading_hands(
 CREATE INDEX IF NOT EXISTS reading_hands_open ON reading_hands(over, due);
 CREATE INDEX IF NOT EXISTS readings_unit ON readings(thread, unit, at);
 CREATE INDEX IF NOT EXISTS readings_at ON readings(at);
+CREATE INDEX IF NOT EXISTS readings_repo ON readings(repo, at) WHERE state IN ('go','fix');
 CREATE UNIQUE INDEX IF NOT EXISTS readings_once ON readings(tip) WHERE state <> 'void';
 CREATE TABLE IF NOT EXISTS reading_findings(
   repo TEXT NOT NULL, number TEXT NOT NULL, reading TEXT NOT NULL, tip TEXT NOT NULL, writer TEXT NOT NULL, reader TEXT NOT NULL,
@@ -139,6 +142,28 @@ _WEIGHED: Final = re.compile(rf"\b({'|'.join(ALL_WEIGHTS)})\b", re.IGNORECASE)
 _NAME: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 
 
+class Assignment(NamedTuple):
+    id: str
+    writer: Address
+    lead: Address
+    repo: str
+    unit: str
+    tip: str
+    state: str
+    at: float
+    completed: float
+    shift: float
+    replacement: str
+
+    @property
+    def when(self) -> float:
+        return self.at + self.shift
+
+    @property
+    def ended(self) -> float:
+        return self.completed + self.shift
+
+
 class Reading(NamedTuple):
     id: str
     writer: Address
@@ -163,6 +188,8 @@ class Reading(NamedTuple):
     handed: float = 0.0
     ticket: str = ""
     also: tuple[str, ...] = ()
+    replacement: str = ""
+    receipt: str = ""
 
     def counted(self) -> str:
         return _counted(self.found)
@@ -216,11 +243,14 @@ class Known:
     waits: dict[tuple[Address, str], str] = field(default_factory=dict[tuple[Address, str], str])
     repositories: dict[tuple[Address, str], set[_HandIn]] = field(default_factory=dict[tuple[Address, str], set[_HandIn]])
     successors: dict[str, list[Row]] = field(default_factory=dict[str, list[Row]])
+    retained: tuple[Assignment, ...] = ()
 
     def of(self, tip: str, writer: Address | None = None) -> Reading | None:
         return self.tips.get((tip, writer))
 
     def add(self, one: Reading) -> None:
+        if one.state == GO and one.replacement == "invalid":
+            one = one._replace(state=VOID, why=UNKNOWN)
         self.readings.append(one)
         rank = (VOID, OPEN, GO, FIX).index
         for whose in (None, one.writer):
@@ -288,16 +318,44 @@ class Known:
         ]
         return sorted(its, key=lambda one: one.when)
 
+    def with_history(self, words: Sequence[Word]) -> Known:
+        active = {one.id for one in self.readings}
+        copies = Counter(word.place for word in words)
+        retained = list[Assignment]()
+        for word in words:
+            if (past := word.order) and past.id not in active and copies[word.place] == 1:
+                lead = who_hears.brought(self.world, past.writer, past.lead, past.when, unit=past.unit, tip=past.tip)
+                if all(lead):
+                    retained.append(past._replace(lead=lead))
+        return replace(self, retained=tuple(retained))
+
     def answered(self) -> set[tuple[str, str]]:
-        now, given = self.world.now, dict[str, set[str]]()
-        before = defaultdict[tuple[str, str, Address], list[Reading]](list)
-        its = [one for one in self.readings if one.state in (GO, FIX) and one.ended]
-        for one in sorted(its, key=lambda one: one.when):
-            there = before[one.repo, one.unit, now(one.lead)]
-            last = next((x for x in reversed(there) if x.ended <= one.when), None)
-            given[one.id] = {last.id, *given[last.id]} if last and last.state == FIX else set()
+        before = defaultdict[tuple[str, str, Address], list[Reading | Assignment]](list)
+        prior = dict[str, str]()
+        answered = set[tuple[str, str]]()
+        orders: list[Reading | Assignment] = [*self.readings, *self.retained]
+        copies = Counter(one.id for one in orders)
+        issued = dict[str, Reading | Assignment]()
+        for one in sorted(orders, key=lambda one: one.when):
+            if one.state not in (GO, FIX) or not one.ended or copies[one.id] != 1 or (one.state == GO and one.replacement == "invalid"):
+                continue
+            there = before[one.repo, one.unit, self.world.now(one.lead)]
+            if one.replacement:
+                last = issued.get(one.replacement)
+                if last and (last.repo != one.repo or last.writer[0] != one.writer[0] or last.ended > one.when or last.when >= one.when):
+                    last = None
+            else:
+                last = next((x for x in reversed(there) if x.ended <= one.when), None)
+            issued[one.id] = one
+            if last and last.state == FIX:
+                prior[one.id] = last.id
+                if one.state == GO:
+                    fix = last.id
+                    while fix:
+                        answered.add((fix, one.id))
+                        fix = prior.get(fix, "")
             there.append(one)
-        return {(no, one.id) for one in its if one.state == GO for no in given[one.id]}
+        return answered
 
     def taken_over(self) -> dict[Address, str]:
         now, last = self.world.now, dict[Address, Reading]()
@@ -360,7 +418,9 @@ def _returns(db: sqlite3.Connection, rows: Sequence[Row]) -> list[Row]:
         one["found"], one["why"], one["mends"] = [], "", cast(list[str], numbers)
         wanted.update((one["repo"], number) for number in one["mends"])
         history.append(one)
-    if not wanted:
+    active = {row["id"] for row in rows}
+    returning = {one["reader"] for one in history if one["state"] == FIX and one["id"] not in active}
+    if not wanted and not returning:
         return []
     ask = """SELECT f.repo, f.number, f.reading, f.weight, f.tip, f.writer, f.reader, f.at, length(trim(f.what))
                FROM json_each(?) k CROSS JOIN reading_findings f ON f.repo = k.value ->> 0 AND f.number = k.value ->> 1"""
@@ -371,7 +431,6 @@ def _returns(db: sqlite3.Connection, rows: Sequence[Row]) -> list[Row]:
         if not size or not source or (source["repo"], source["tip"], source["thread"], source["reader"], source["ended"]) != (repo, tip, writer, reader, at):
             id_ = ""
         links[repo, number].append((id_, weight))
-    returning = set[str]()
     for one in history:
         evidence = list[list[str]]()
         for number in one["mends"]:
@@ -401,6 +460,9 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
             one = dict(row)
             one |= {name: json.loads(one[name]) for name in ("found", "target")}
             found["readings"].append(one)
+        from harness_core import review_replacement
+
+        review_replacement.verify(db, found["readings"])
         for row in db.execute("SELECT * FROM reading_plans ORDER BY at DESC LIMIT ?", (MOST,)):
             found["plans"].append({**dict(row), "target": json.loads(row["target"])})
         for row in db.execute("SELECT * FROM reading_stops ORDER BY at DESC LIMIT ?", (MOST,)):
@@ -435,7 +497,7 @@ def reported(machine: str, row: Row, shift: float) -> Reading:
         "model": model,
     }
     whose |= {name: row[name] + shift if row.get(name) else 0.0 for name in ("ended", "handed")}
-    about: Row = {"ticket": ""} | row | whose | {"also": tuple(row.get("also", ()))}
+    about: Row = {"ticket": "", "replacement": "", "receipt": ""} | row | whose | {"also": tuple(row.get("also", ()))}
     return Reading(**{name: about[name] for name in Reading._fields})
 
 
@@ -589,11 +651,19 @@ class Piece(NamedTuple):
     mends: Mapping[str, Sequence[str]] | None = None
 
 
+class Earlier(NamedTuple):
+    order: Reading
+    first: str
+    second: str
+
+
 class Repair(NamedTuple):
     before: Reading | None = None
     why: str = ""
     points: tuple[str, ...] = ()
     successor: Row | None = None
+    evidence: str = ""
+    earlier: Earlier | None = None
 
 
 class Step(NamedTuple):
@@ -698,6 +768,8 @@ def thread_provider(thread: str, now: float) -> str:
 def recheck(its: Known, mine: Address, before: Sequence[Reading], repair: Repair) -> Repair:
     latest = next((one for one in reversed(before) if one.state in (GO, FIX)), None)
     old = repair.before
+    if repair.earlier and (old != latest or repair.earlier.order not in before):
+        return Repair(why=UNKNOWN)
     if latest and latest.state == FIX:
         if old and old.reader != latest.reader:
             return Repair(why=UNKNOWN)
@@ -706,10 +778,14 @@ def recheck(its: Known, mine: Address, before: Sequence[Reading], repair: Repair
             repair = Repair()
     if old and (
         old.writer != mine
-        or its.world.now(old.writer) != mine
+        and not (repair.evidence and old == repair.before)
+        or its.world.now(old.writer) != old.writer
         or its.world.now(old.reader) != old.reader
         or old.reader == mine
         or not old.reader[1].startswith(OURS)
+        or old.state not in (GO, FIX)
+        or not old.began
+        or not old.ended
     ):
         return Repair(why=ORIGINAL)
     if old and its.stopped(its.world.now(old.lead), old.unit):
@@ -723,10 +799,11 @@ def chosen(
     lead: Address,
     unit: str,
     piece: Piece,
-    place: Callable[[Row, set[str]], Place],
+    place: Callable[[Row, set[str], Reading | None], Place],
     *,
     repair: Repair,
     returning: Mapping[Address, tuple[str, str]],
+    replace_closed: bool = False,
 ) -> Step:
     here, now = its.world.here, its.world.now
     before = its.piece(mine, now(lead), unit, piece.repo, piece.older)
@@ -744,11 +821,17 @@ def chosen(
     repair = recheck(its, mine, verdicts, repair)
     if repair.why:
         return Step(repair.why)
+    if repair.earlier and not replace_closed:
+        return Step(ORIGINAL)
     old = repair.before
     if repair.successor:
         if not old or old != latest or old.id != repair.successor["fix"]:
             return Step(UNKNOWN)
         named = repair.successor["target"]
+        old = None
+    elif old and replace_closed:
+        if old.reader in returning:
+            return Step(ORIGINAL)
         old = None
     elif old:
         if not (current := returning.get(old.reader)):
@@ -757,7 +840,7 @@ def chosen(
         named = {**old.target, "environmentId": old.reader[0]}
         if (named.get("providerInstanceId"), named.get("model")) != current:
             named = {"environmentId": old.reader[0], "providerInstanceId": provider, "model": model}
-    got = place(named, failed)
+    got = place(named, failed, old)
     if not got.machine:
         return Step(got.why, place=got)
     there = {"environmentId": got.machine, "projectId": got.project} if got.machine != here else {}
@@ -880,10 +963,15 @@ def lies(piece: Piece, there: bool, called: str) -> str:
     folder = shlex.quote(str(piece.folder))
     if not there:
         return f"It lies in the folder {folder}. The writer goes on working there, so read the commit and not the open files: git -C {folder} show {piece.tip}:<path>"
+    return remote_location(piece.folder, piece.tip, called)
+
+
+def remote_location(path: Path, tip: str, called: str) -> str:
+    folder = shlex.quote(str(path))
     git = f"ssh ADDRESS git -C {folder}"
     return (
         f"It lies on another machine, in the folder {folder}. Your `~/.config/agent-harness/host.toml` has that machine as [machines.{called}], and its line `ssh` is the ADDRESS."
-        f" Read it there, for example `{git} show {piece.tip}:<path>`, and write nothing there. If your own checkout of the repository has the commit, read it in that one."
+        f" Read it there, for example `{git} show {tip}:<path>`, and write nothing there. If your own checkout of the repository has the commit, read it in that one."
     )
 
 
@@ -1029,7 +1117,7 @@ def _for_people(lines: list[str]) -> board.Shown:
     return board.Shown(people, rows=tuple(rows))
 
 
-def verdict(answer: str, id_: str, tip: str) -> Verdict:
+def verdict(answer: str, id_: str, tip: str, *, complete: bool = False) -> Verdict:
     rows = [re.sub(r"[`*]", "", line).strip(" \t_>#-") for line in answer.splitlines()]
     hits = [(n, hit) for n, row in enumerate(rows) if (hit := _VERDICT.fullmatch(row))]
     hits = [(n, hit) for n, hit in hits if hit[1] == id_]
@@ -1046,7 +1134,7 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
         return Verdict(VOID, [], NAMELESS)
     return Verdict(
         GO if hit[2] == "GO" and not open_ else FIX,
-        open_[:FOUND],
+        open_ if complete else open_[:FOUND],
         _beside(answer),
         shown=_for_people(answer.splitlines()[:at]),
     )
@@ -1372,7 +1460,7 @@ def _next(its: Known, one: Reading) -> str:
     found = "; ".join(one.found[: desk.SHOWN]) + more or "its answer has the findings"
     return (
         f"{one.unit} is read: FIX by {by} on {commit}, {one.counted() or 'nothing named'}, round {one.round} of {ROUNDS}: {found}. Do the steps of each,"
-        f" repair what really happens here, commit, and say {again}. The same reader then reads only what is new. What doesn't happen here gets"
+        f" repair what really happens here, commit, and say {again}. An open reader checks the repair. If it closed, a fresh independent reader gets the original orders, decisions and both revisions. What doesn't happen here gets"
         " no code: write what you counted into `--not-done`, and its reader decides. If that is all of it, ask your lead with `--word`."
     )
 

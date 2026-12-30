@@ -16,7 +16,10 @@ from harness_core import (
     files,
     late,
     listener_cost,
+    machines,
+    migration_view,
     neighbours,
+    neighbours_list,
     neighbours_meet,
     noticed,
     paths,
@@ -24,6 +27,7 @@ from harness_core import (
     radar,
     t3_runs,
     threads,
+    version_there,
     versions,
     ways_try,
     who_hears,
@@ -39,6 +43,9 @@ MACHINES: Final = "machines"
 _INSTALLS: Final = re.compile(r"onboard|doctor --fix|skills install")
 _OF: Final = {"claude": "claudeAgent", "codex": "codex", "antigravity": "antigravity"}
 _QUESTIONS: Final = (late.ASKS, "rules.rules.")
+_REPORTS: Final = {"readings": "review waits", "roster": "plain model list"}
+_REMOVAL: Final = late.ASKS + "unused-reports"
+_DAY: Final = 86_400
 
 
 class Line(NamedTuple):
@@ -72,6 +79,7 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
     except (HarnessError, sqlite3.Error, OSError, ValueError) as exc:
         why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
     slept = gone >= PAUSE_S and kept["at"]
+    proposed = kept.get("proposed", {})
     if not slept:
         found = _joined(lines(config))
         for code in told.keys() - found.keys():
@@ -82,13 +90,91 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
             unit = "OUR MACHINES" if one.about else one.folder.name if one.folder else "THE HARNESS"
             if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind, folder=one.folder):
                 told[one.code] = one.text
+        with suppress(*neighbours.broken(), TypeError, AttributeError, LookupError):
+            proposed = propose(config, now, proposed)
     at = now - SOON_S + SETTLED_S if slept else now
-    files.atomic_write(file, json.dumps({"at": at, "told": told, "noticed": why}).encode())
+    files.atomic_write(file, json.dumps({"at": at, "told": told, "noticed": why, "proposed": proposed}).encode())
     ways_try.clear(config)
     if slept:
         for one in (file, listener_cost.folder(config.state) / "hour"):
             with suppress(FileNotFoundError):
                 os.utime(one, (now, now - listener_cost.HOUR_S + SETTLED_S))
+    with suppress(OSError, ValueError):
+        version_there.retry()
+
+
+def _idle(config: paths.HarnessPaths, here: str, now: float, offered: dict[str, float]) -> dict[str, float] | None:
+    configured = machines.load(config)
+    with neighbours.opened(config.state) as db:
+        if not db or not here:
+            return None
+        db.execute("BEGIN")
+        known = {key: (name, heard) for key, name, heard in db.execute("SELECT id, name, heard FROM machines")}
+        if here not in known or configured.keys() - {name for name, _ in known.values()}:
+            return None
+        if (keeper := machines.keeper(configured)) and keeper != known[here][0]:
+            return None
+        refused = migration_view.kept(db, "refused").get("refused", {})
+        rows = neighbours_list.parts(db, neighbours_list.THREADS)
+    if known.keys() != {row.machine for row in rows}:
+        return None
+    last: dict[tuple[str, str], float] = {}
+    cutoff = min(row.said["made"] for row in rows) - 2 * late.WEEK_S
+    for row in rows:
+        called: dict[str, float] = row.said["called"]
+        since, made = called.get("since", 0), row.said["made"]
+        if "called" in row.said["since"] or neighbours_list.THREADS in refused.get(row.machine, {}):
+            return None
+        if not 0 <= now - known[row.machine][1] <= late.HOUR_S or not 0 <= now - made <= late.HOUR_S:
+            return None
+        if not 0 < since <= cutoff - _DAY:
+            return None
+        active = False
+        for name, at in called.items():
+            if not since <= at <= made:
+                return None
+            if target := _COMMANDS.get(name):
+                active |= at > cutoff
+                last[target] = max(last.get(target, 0), at)
+        if not active:
+            return None
+    idle: dict[str, float] = {}
+    for name in _REPORTS.keys() & _COMMANDS.keys():
+        at = last.get(_COMMANDS[name], 0)
+        if at < offered.get(name, 0):
+            return None
+        if at and at + _DAY + late.HOUR_S <= cutoff:
+            idle[name] = at
+    return idle
+
+
+def propose(config: paths.HarnessPaths, now: float, previous: dict[str, Any]) -> dict[str, Any]:
+    here = threads.machine()
+    before: dict[str, float] = previous.get("offered", {})
+    idle = _idle(config, here, now, before)
+    if idle is None:
+        return previous
+    shown = set(previous.get("shown", ()))
+    new = {name for name, at in idle.items() if at > before.get(name, 0)}
+    if not new and shown <= idle.keys():
+        return previous
+    world = desk.world(config.state, here)
+    if not (lead := who_hears.leads_part(config.state, "", world=world)) or lead[0] != here:
+        return previous
+    wanted = new
+    if shown:
+        if any(one.sender == (here, _REMOVAL) and world.open(one) for one in world.asks):
+            wanted = new | (idle.keys() & shown)
+        elif not new:
+            return {"offered": before}
+    names = ", ".join(f"`harness {name}` ({_REPORTS[name]}, {time.strftime('%Y-%m-%d', time.gmtime(idle[name]))})" for name in sorted(wanted))
+    why = (
+        f"Consider removing only the optional views. No calls recorded for 14 days. Last CLI calls (UTC) were {names}. "
+        "Who needs each view, what replaces it and why did use stop? Nothing changes automatically."
+    )
+    if who_hears.matter(config.state, _REMOVAL, "THE HARNESS", why if names else "", kind=desk.WORD, quiet=not new):
+        return {"offered": before | idle, "shown": sorted(wanted)}
+    return previous
 
 
 def _joined(all_: Iterable[Line]) -> dict[str, Line]:

@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 from invented import HOME, SHOP, git, harness, note, put, shop, t3
 
+from harness_cli import hourly
 from harness_core import desk, fresh_readers, move_t3, neighbours_look, paths, readings, t3_list, threads
 
 ABOUT = "A helper hands in an order list, hears the answer and moves to the lead who handles deliveries, and all open pieces stand in one graph."
@@ -317,3 +319,15 @@ harness(
     "You can download your orders.",
     me=helper,
 )
+
+desk.leads(config.state, desk.world(config.state, threads.machine()), (threads.machine(), lead), [desk.HARNESS[1]], time.time())
+then = time.time() - 21 * 86_400
+for command in ("since", "readings"):
+    os.utime(config.state / "called" / command, (then, then))
+neighbours_look.look(config, asked=())
+proposed = hourly.propose(config, time.time(), {})
+question = harness("reports", "desk", me=lead)
+if number := re.search(r"optional views.*?harness desk answer (\w+)", question):
+    harness("reports", "desk", "answer", number[1], "Keep the review wait report.", me=lead)
+hourly.propose(config, time.time(), proposed)
+harness("reports", "desk", me=lead)

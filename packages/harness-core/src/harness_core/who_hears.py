@@ -70,7 +70,7 @@ class _Known:
 
 
 def _now(world: World, address: Address) -> Address:
-    return threads.follow(world.moves, address)
+    return threads.follow(world.moves, address) if address in world.moves else address
 
 
 def _known(world: World) -> _Known:
@@ -124,7 +124,7 @@ def _known(world: World) -> _Known:
         there(lead, when)
     for writer, (_, lead, _) in found.words.items():
         found.leads[writer] = lead
-    found.desks.update(whose(world, lead) for lead in found.leads.values())
+    found.desks.update(whose(world, lead) for lead in set(found.leads.values()))
 
     def assigned(writer: Address, lead: Address) -> None:
         if found.leads.get(writer) != lead:
@@ -176,8 +176,8 @@ def _known(world: World) -> _Known:
         name, _, by = what.partition(".")
         if by:
             found.read[name] = max(found.read.get(name, 0), mark.seen)
-    found.desks.update(_now(world, lead) for lead in found.leads.values())
-    found.desks.update(_now(world, lead) for lead in world.led.values())
+    found.desks.update(_now(world, lead) for lead in set(found.leads.values()))
+    found.desks.update(_now(world, lead) for lead in set(world.led.values()))
     for one in (*world.lines, *world.asks):
         original = one.original or one.lead
         found.desks.add(_now(world, original))
@@ -189,7 +189,7 @@ def _known(world: World) -> _Known:
 
 
 def _listed(world: World, who: Address) -> bool:
-    return (who in world.states or who in world.done) and who not in world.moves and whose(world, who) == who
+    return (who in world.states or who in world.done) and who not in world.children and who not in world.moves and whose(world, who) == who
 
 
 def _listed_at(world: World, who: Address) -> float:
@@ -229,6 +229,14 @@ def _awaiting_moves(world: World, known: _Known) -> set[str]:
             continue
         room = 0 if who[0] == world.here else ROOM_S
         if left and _listed_at(world, who) >= left + room:
+            continue
+        if (
+            not world.trouble
+            and who not in world.moving
+            and world.listed_before_silence.get(who[0], 0) >= left + room
+            and any(world.moved.get(address) == who for address in old)
+            and all(world.left.get(address, 0) > 0 for address in old if address in world.moved)
+        ):
             continue
         if places := _place(world, who)[1]:
             repos.update(repo for repo in places if whose(world, (desk.PART, repo)) == lead)
@@ -363,6 +371,46 @@ def subjects(world: World, lead: Address, repos: Collection[str] = ()) -> dict[A
     if not project or any(whose(world, (desk.PART, repo)) != lead for repo in project):
         return {}
     return {who: subject for who, subject in _known(world).subjects.items() if leads(world, who) == lead and not project.isdisjoint(_place(world, who)[1])}
+
+
+def subject_name(rest: str) -> str:
+    return _trailing_tickets(rest.partition(" · ")[0].strip())[0]
+
+
+def for_subject(world: World, lead: Address, repos: set[str], subject: str) -> Address | None:
+    if not _current(world, lead) or lead in world.queue_held or reach(world, lead).how not in (STEP, WAKE):
+        return None
+    known = _known(world)
+    if not repos.isdisjoint(known.awaiting_moves or _awaiting_moves(world, known)):
+        return None
+    wanted, _ = _trailing_tickets(subject.strip())
+    if (
+        wanted != subject.strip()
+        or wanted.endswith("…")
+        or " · " in wanted
+        or threads.TICKET.fullmatch(wanted)
+        or (wanted and threads.one_line(f"CAPTAIN · {wanted} ·") != f"CAPTAIN · {wanted} ·")
+    ):
+        return None
+    matches: set[Address] = set()
+    for who, (title, _) in world.titles.items():
+        head, _, rest = title.partition(" · ")
+        if head.casefold() != "captain" or who in world.children or who in known.whole or world.now(who) != who:
+            continue
+        name = subject_name(rest)
+        if wanted and name.casefold() != wanted.casefold():
+            continue
+        places = _place(world, who)[1]
+        if not repos.isdisjoint(places) or (not places and leads(world, who) == lead):
+            matches.add(who)
+    if not matches:
+        return NOBODY if wanted else None
+    if len(matches) != 1:
+        return None
+    captain = next(iter(matches))
+    if captain not in subjects(world, lead, repos):
+        return None
+    return captain
 
 
 def for_ticket(world: World, lead: Address, repos: Collection[str], ticket: str) -> Address | None:
@@ -520,11 +568,11 @@ def answers(world: World, mine: Address, to: Address) -> bool:
     from harness_core.leading import reads
 
     known = _known(world)
+    sender, recipient = whose(world, mine), whose(world, to)
+    if recipient in known.subjects:
+        return sender in known.subjects and leads(world, sender) == leads(world, recipient)
     starter, other = (known.began.get(_now(world, x), NOBODY) for x in (mine, to))
     if starter == NOBODY or not same(world, starter, other):
-        return False
-    sender, recipient = whose(world, mine), whose(world, to)
-    if recipient in known.subjects and sender not in known.subjects:
         return False
     lead = {whose(world, by) for x, by in known.leads.items() if not reads(x, world.titles.get(x, ("",))[0])}
     return lead.isdisjoint((sender, recipient))
@@ -591,6 +639,8 @@ def whose(world: World, x: Address, at: float | None = None) -> Address:
 
 
 def _heir(heirs: Mapping[Address, tuple[float, Address]], now: Address, at: float | None) -> Address:
+    if now not in heirs:
+        return now
     first, seen = now, {now}
     while (then := heirs.get(now)) and (at is None or now[0] == desk.PART or at <= then[0]):
         if then[1] in seen:
@@ -913,9 +963,21 @@ def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
     return anybody and same(world, news.original or news.lead, whom)
 
 
-def fresh(world: World, *, also: Collection[str] = (), since: float | None = None) -> bool:
+def fresh(world: World, *, also: Collection[str] = (), since: float | None = None, prompt: str = "") -> bool:
     here, now = world.here, time.time()
-    look = threads.look(now)
+    if prompt:
+        roles = {who for who, (title, _) in world.titles.items() if title.casefold().startswith("captain · ")}
+        roles.update(world.moves)
+        roles.update(world.moves.values())
+        roles.update(lead for _, _, lead in world.heirs)
+        roles.update(word.lead for word in world.words)
+        roles.update(world.led.values())
+        roles.update(one.original or one.lead for one in (*world.lines, *world.asks))
+        roles.update(to for _, _, to in world.past)
+        also = {prompt, *also, *(name for machine, name in roles if machine == here and name)}
+        look = threads.look(now, prompt=prompt, also=also)
+    else:
+        look = threads.look(now)
     if look is None or look.trouble or look.machine != here:
         world.machines[here] = look.trouble if look and look.trouble else "it has no T3"
         world.fresh = False
@@ -927,8 +989,11 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
         world.fresh = False
         return False
     last = world.listed.get(here, 0)
-    lately = [who for table in (_known(world).came, world.alive) for who, at in table.items() if at > last]
-    known = {who[1] for who in (*world.states, *world.rested, *lately) if who[0] == here}
+    recent = (world.alive,) if prompt else (_known(world).came, world.alive)
+    lately = [who for table in recent for who, at in table.items() if at > last]
+    known = {who[1] for who in lately if who[0] == here}
+    if not prompt:
+        known.update(who[1] for who in (*world.states, *world.rested) if who[0] == here)
     open_ = {one.id for one in look.threads}
     gone = {(here, old): to for old, (to, _) in look.moved.items()}
     moves = world.moves | gone
@@ -951,12 +1016,15 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
     ):
         for who in [who for who in table if who[0] == here]:
             del table[who]
+    world.children = {who for who in world.children if who[0] != here}
     world.done = {who for who in world.done if who[0] != here}
     world.queue_held = {who for who in world.queue_held if who[0] != here} | held
     world.moving = {who for who in world.moving if who[0] != here}
     by_root = {one.folder or one.root: repos for one in look.threads if (one.folder or one.root) and (repos := world.repos.get((here, one.id)))}
     for one in (*look.threads, *rested):
         who = here, one.id
+        if one.parent or getattr(one, "helper", False) or one.id.startswith("thread:subagent:"):
+            world.children.add(who)
         if not world.repos.get(who) and (folder := one.folder or one.root) in by_root:
             world.repos[who] = by_root[folder]
         if one.id in open_:

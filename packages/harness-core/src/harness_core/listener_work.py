@@ -169,63 +169,60 @@ def _places(ask: Ask) -> str | Row:
     return answer
 
 
-def _captains(ask: Ask) -> str:
-    from harness_core import (
-        desk,
-        neighbours,
-        task_names,
-        threads,
-        waiting,
-        where_order,
-        who_hears,
-    )
+def _caller(ask: Ask) -> str:
+    from harness_core import neighbours
 
-    me = os.environ.get("T3CODE_THREAD_ID", "")
-    if not me or waiting._helper(ask.payload) or not neighbours.switched_on():  # pyright: ignore[reportPrivateUsage]
-        return ""
-    if not (folder := where_order.folder(ask.payload)) or not (here := threads.machine()):
-        return ""
+    return _thread(ask) if neighbours.switched_on() else ""
+
+
+def _has_captains(ask: Ask) -> bool:
+    from harness_core import desk, threads, where_order, who_hears
+
+    if not (me := _caller(ask)) or not (folder := where_order.folder(ask.payload)) or not (here := threads.machine()):
+        return False
     mine = here, me
     if not (world := desk.for_prompt(ask.state, mine)):
-        return ""
+        return False
     repos = world.roots.get(os.path.normpath(folder))
     if not repos or world.now(mine) != mine or set(repos) != set(world.repos.get(mine, ())):
+        return False
+    return bool(who_hears.subjects(world, mine, repos))
+
+
+def _captains(ask: Ask) -> str:
+    from harness_core import captains, threads, where_order, words
+
+    if not (me := _caller(ask)) or not (folder := where_order.folder(ask.payload)) or not (here := threads.machine()):
         return ""
-    subjects = who_hears.subjects(world, mine, repos)
-    if not subjects:
-        return ""
-    lines: list[str] = []
-    for who, subject in sorted(subjects.items(), key=lambda item: (item[1].casefold(), item[0])):
-        name = threads.one_line(subject)
-        title = world.titles[who][0]
-        state = world.states[who]
-        work = task_names.does(title.partition("·")[2])
-        report = world.last_line.get(who)
-        description = f" — {work}" if work else ""
-        doing = ""
-        if report and not report.ready and report.text and threads.follow(world.moves, report.sender) == who and not world.dealt(report):
-            doing = f" Latest report “{threads.one_line(report.text)}”"
-        destination = neighbours.send(*who, state, forward=True)
-        lines.append(f"- {name}{description} ({threads.one_line(state)}).{doing} {destination}")
-    return "\n".join(lines)
+    start = ask.event == "SessionStart"
+    prompt = where_order.asked(ask.payload)
+    compact = start and ask.payload.get("source") == "compact"
+    if compact or (not start and prompt.strip()):
+        owner = words.owner_prompt(me, None if compact else prompt)
+        if owner:
+            message, text = owner
+            return captains.request(ask.state, (here, me), text, message, folder, provider=ask.provider)
+    return captains.assigned(ask.state, (here, me), folder) if start else ""
 
 
-def _owner_prompt(ask: Ask) -> bool:
-    from harness_core import where_order, words
+def _launch(call: Row) -> bool:
+    from harness_core import places, waiting
 
-    if ask.event != "SessionStart" and (prompt := where_order.asked(ask.payload)):
-        with unsaid.noted("captains"):
-            return words.owner_prompt(os.environ["T3CODE_THREAD_ID"], prompt)
-    return False
+    name = call.get("tool_name") or waiting.given(call.get("toolCall")).get("name")
+    if name in ("mcp__t3_code__tool_call", "mcp__t3-code__tool_call", "mcp_t3-code_tool_call"):
+        return waiting.asked(call)[0] == places.LAUNCH
+    return isinstance(name, str) and bool(re.fullmatch(places.MATCHER, name)) and name.endswith(places.LAUNCH)
 
 
-def _routed(ask: Ask, addresses: str) -> str:
-    from harness_core import paths, rules_lead, said_once
+def _receipt(ask: Ask) -> str:
+    from harness_core import threads
 
-    if not _owner_prompt(ask):
-        return ""
-    advice = rules_lead.at_event(paths.resolve(), ask.provider, "routed", os.environ["T3CODE_THREAD_ID"])
-    return _joined((said_once.once(advice), addresses))
+    batch = (ask.payload,) if ask.provider == "antigravity" else calls(ask)
+    if (launches := [call for call in batch if _launch(call)]) and (me := _caller(ask)) and (here := threads.machine()):
+        from harness_core import captains
+
+        captains.receipt(ask.state, (here, me), launches)
+    return ""
 
 
 def _picture(ask: Ask) -> str:
@@ -241,7 +238,7 @@ def _picture(ask: Ask) -> str:
         if not step:
             return where_start.begins(Path(folder), who)
         text = where_start.later(Path(folder), who)
-        return "" if text and _captains(ask) else text
+        return "" if text and _has_captains(ask) else text
     return ""
 
 
@@ -523,12 +520,12 @@ def _dear(ask: Ask) -> str:
     rows = [*listener_cost.cost(ask.state).items()][-2:-1]
     told = listener_cost.folder(ask.state) / "told"
     ms, waited, steps = listener_cost.per_step([row for _, row in rows])
-    if steps < FEW:
-        return ""
     share = ms * steps / 3_600_000 / (os.cpu_count() or 1)
-    if share <= DEAR_SHARE and waited <= DEAR_WAIT_MS:
+    if steps > 0 and share <= DEAR_SHARE and waited <= DEAR_WAIT_MS:
         if told.exists():
             who_hears.matter(ask.state, "listener", "OUR CHECKS", "")
+        return ""
+    if steps < FEW:
         return ""
     with suppress(FileNotFoundError):
         if time.time() - told.stat().st_mtime < 86_400:
@@ -615,6 +612,7 @@ _SAME: Final = ("same file", _same)
 _RULES: Final = ("rules", _written)
 _STEP: Final = (_NEXT[0], _RULES, _SAME, *_NEXT[1:])
 _CAPTAINS: Final = ("captains", _captains)
+_RECEIPT: Final = ("captains", _receipt)
 _PROMPT: Final = (
     _NEXT[0],
     _RULES,
@@ -653,6 +651,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     "claude": {
         "PreToolUse": (("places", _places),),
         "PostToolBatch": (
+            _RECEIPT,
             *_STEP,
             ("commands", _commands),
             ("sent", _sent),
@@ -680,6 +679,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     },
     "codex": {
         "PostToolUse": (
+            _RECEIPT,
             *_STEP,
             ("sent", _sent),
             ("leads", _leads),
@@ -829,7 +829,13 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
         lambda: says({"ready": True}),
         cut,
     )
-    for name, part in PARTS.get(provider, {}).get(event, ()):
+    parts = PARTS.get(provider, {}).get(event, ())
+    if provider == "antigravity" and event == "PostToolUse":
+        from harness_core import waiting
+
+        if waiting.given(payload.get("toolCall")).get("name") == "mcp_t3-code_tool_call":
+            parts = (_RECEIPT,)
+    for name, part in parts:
         if part is _captains and payload.get("invocationNum"):
             continue
         if ask.routed and part in (_picture, _where, _drawn):
@@ -847,10 +853,9 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
             continue
         text, more = _apart(said)
         if part is _captains:
-            ask = ask._replace(routed=bool(text))
+            with unsaid.noted(name):
+                ask = ask._replace(routed=bool(text) or _has_captains(ask))
             more["routed"] = ask.routed
-            if ask.routed:
-                text = _routed(ask, text)
         row: Row = {"part": name, "said": text, "more": more}
         says({**row, "ms": round(_spent() - began, 3)})
         if part is _written:

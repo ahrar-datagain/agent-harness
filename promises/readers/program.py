@@ -9,7 +9,7 @@ ANEW = "lean --run Readers.lean"
 COMMIT, REPAIR, OTHER, NOT_THERE = "1234"
 
 
-def histories():
+def cases():
     small = (
         (1, False, True, COMMIT),
         (2, False, True, COMMIT),
@@ -31,7 +31,15 @@ def histories():
                 for i in size
             ]
         )
-    for rows in all_:
+    return all_
+
+
+def complete(rows):
+    return len(rows) == len(cases()) and all(row in ("false false", "false true", "true false", "true true") for row in rows)
+
+
+def histories():
+    for rows in cases():
         words = [
             who_read.Word(f"{'reading' if asked else 'message'} {i}", 1, 0, str(piece or ""), yes, tuple(ids), at, ("", str(who)), "")
             for i, (who, yes, asked, ids, at, piece) in enumerate(rows)

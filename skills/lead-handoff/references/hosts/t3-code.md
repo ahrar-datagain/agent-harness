@@ -69,3 +69,17 @@ the gap. Do not start workers from raw messages, a count or a timer.
 A fresh reviewer never replaces the writer. Replace a writer only after a
 recorded handback, or once the thread has ended for good. That it is silent
 is not enough. Check who has written a change before you count an approval.
+
+## Rechecking a repair
+
+Keep the original writer on the same repair if eligible. Keep the original
+reviewer while their thread is open. Wait if the reviewer is busy, waiting
+or unavailable, or if the match or the thread's status is uncertain.
+
+Leave a closed review closed. Once Harness verifies the exact repair
+against the original assignment, it automatically assigns one fresh
+independent reviewer. Harness passes along the original task, all findings,
+decisions, evidence and the exact revisions before and after the repair.
+
+Do not appoint or launch a replacement reviewer yourself or ask the owner
+to choose. Keep all refusals, stops and release holds in force until resolved.

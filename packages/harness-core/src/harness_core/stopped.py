@@ -119,15 +119,15 @@ def read(found: Collection[threads.Thread], state: Path, now: float, rested: Col
     rows: list[Row] = []
     for row in blocked:
         thread = row["thread"]
-        text = f"{goes_on.NAMES.get(row['by'], row['by'])} could not begin. {row['why']}"
+        text = f"{goes_on.NAMES.get(row['by'], row['by'])} could not begin. {row['why'].partition('\t')[0]}"
         about = {"id": desk.key(thread, row["run"])[:6], "thread": thread, "unit": desk.unit_of(names[thread])}
         rows.append(about | {"kind": desk.LIMIT, "text": text, "at": row["stopped"], "resets": 0, "to": _giver(world, thread)})
     if went:
         names.update((one.id, one.title) for one in rested)
-    for one, stood, whom, since in went:
+    for one, stood, whom, since, caller in went:
         if one in names and one not in failed:
             about = {"id": desk.key(one, f"went\n{since}")[:6], "thread": one, "unit": desk.unit_of(names[one])}
-            rows.append(about | {"kind": desk.WENT, "text": whom, "at": since, "resets": stood, "to": _giver(world, one)})
+            rows.append(about | {"kind": desk.WENT, "text": whom, "at": since, "resets": stood, "to": caller or _giver(world, one), "goes": bool(caller)})
     open_ = {
         name: one for name, one in failed.items() if not one.finished or who_hears.of(world, (here, name), waited=now - one.last).whom != (here, one.parent)
     }
@@ -171,6 +171,8 @@ def read(found: Collection[threads.Thread], state: Path, now: float, rested: Col
         news = f"{text}\n{resets // 3600}"
         if kind == desk.LIMIT:
             its = its or goes_on.Said(at_ + goes_on.LATE_S, "", True)
+            if its.research:
+                resets = 0.0
             more = {"until": its.until, "goes": its.goes, "to": _giver(world, thread)}
             more["text"] = f"{text}, and {its.why}" if its.why else text
             if at := typed.get(thread):
@@ -240,10 +242,16 @@ def _unheard(world: World) -> list[tuple[Ask, Hears]]:
 
 def _ready(state: Path, world: World) -> list[tuple[desk.Line, Address]]:
     found: list[tuple[desk.Line, Address]] = []
-    ready = [x for x in world.latest() if x.ready and not world.dealt(x) and world.at - x.said < who_hears.OLD_S]
-    for line in landing.later(state, world, ready):
+    cutoff = world.at - who_hears.OLD_S
+    ready = [
+        line
+        for line in world.latest()
+        if line.ready and not world.dealt(line) and (line.said > cutoff or line.when > line.said and world.verdicts.get(line.tip) == readings.GO)
+    ]
+    for original, line in zip(ready, landing.later(state, world, ready), strict=True):
         hears = world.hears(line)
-        if hears.how == who_hears.WAKE and hears.whom and _acts_for(world, line.sender, hears) and not world.read(line, hears.whom):
+        notice = line if original.said > cutoff else original
+        if hears.how == who_hears.WAKE and hears.whom and _acts_for(world, line.sender, hears) and not world.read(notice, hears.whom):
             found.append((line, hears.whom))
     return found
 

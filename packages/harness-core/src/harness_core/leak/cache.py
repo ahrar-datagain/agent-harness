@@ -7,7 +7,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Final, Self, final
 
-from harness_core import files
+from harness_core import files, trial_sqlite
 from harness_core.errors import HarnessError
 
 from .model import LeakError
@@ -40,12 +40,7 @@ class ScanCache:
             parent = _private_parent(path)
             fd = files.open_private_append(path)
             try:
-                conn = sqlite3.connect(
-                    path.as_uri() + "?mode=rw",
-                    uri=True,
-                    timeout=BUSY_TIMEOUT_S,
-                    isolation_level=None,
-                )
+                conn = trial_sqlite.connect(path, timeout=BUSY_TIMEOUT_S)
                 opened = os.fstat(fd)
                 if (
                     not os.path.samestat(parent, _private_parent(path))

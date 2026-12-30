@@ -202,6 +202,7 @@ try:
     owner = {"createdBy": "user", "creationSource": "web"}
     first = "Fix the SQL queries in src/prices.py."
     quoted = f"{header}\n\n{report}\n\n{order}"
+    subject = "Start a visible captain for Returns. Show when each refund reaches the customer."
     notice = "The background command has finished."
     diagram = {"id": "diagram", "type": "image", "name": "diagram.png"}
     url = urlunsplit(("t3-citation", "v1", "here/notes/m1", "text=Draft&start=0&end=5&prefix=&suffix=", ""))
@@ -235,6 +236,7 @@ try:
                 (linked, report),
                 (owner, quoted),
                 ({**owner, "attachments": [diagram]}, f"{reply_to} {follow_up}"),
+                (owner, subject),
             ),
             2,
         ):
@@ -263,14 +265,14 @@ try:
             "orchestration_v2_projection_turn_items",
             **lead,
             turn_item_id="notice",
-            ordinal=5,
+            ordinal=6,
             type="notification",
             status="pending",
             payload_json=json.dumps({"text": notice}),
         )
     for provider in ("claude", "codex", "antigravity"):
         shows(provider, "the project lead starts", asks(provider, "SessionStart", "lead", source="startup"))
-        for prompt in (first, f"{header}\n\n{report}", quoted, expanded, notice):
+        for prompt in (first, f"{header}\n\n{report}", quoted, expanded, notice, subject):
             if provider == "antigravity":
                 reply = asks(
                     provider,
@@ -282,6 +284,7 @@ try:
             else:
                 reply = asks(provider, "UserPromptSubmit", "lead", prompt=prompt)
             shows(provider, follow_up if prompt == expanded else prompt, reply)
+        shows(provider, "the same request after a summary", asks(provider, "SessionStart", "lead", source="compact"))
     page = HOME / "page"
     page.mkdir()
     (HOME / ".local/bin").mkdir(parents=True, exist_ok=True)

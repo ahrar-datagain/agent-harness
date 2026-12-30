@@ -24,6 +24,7 @@ from harness_core import (
     shared,
     start_provider,
     t3_list,
+    version_there,
 )
 from harness_core.errors import HarnessError, render
 from harness_core.late import day
@@ -309,11 +310,23 @@ def _broken(config: paths.HarnessPaths, name: str, text: str) -> str:
     return f"{reads} can't read it: {said[-1]}" if done.returncode else ""
 
 
-def _load(config: paths.HarnessPaths, one: Source, name: str, goal: Goal, along: Mapping[str, tuple[str, everywhere.Row]]) -> Row:
+def _lists(config: paths.HarnessPaths) -> tuple[str, bytes, str]:
+    raw = host.read(config.config / everywhere.NAME) or b""
+    limited = _NOBODY
+    with suppress(*_PROBLEMS):
+        if raw and not everywhere.parsed(raw)[1]:
+            limited = version_there.declaration(raw.decode()) or _NOBODY
+    return rules_source.me(config), raw, limited
+
+
+def _load(
+    config: paths.HarnessPaths, one: Source, name: str, goal: Goal, along: Mapping[str, tuple[str, everywhere.Row]], lists: tuple[str, bytes, str]
+) -> Row:
     given = {path: text for path, (text, row) in along.items() if everywhere.here(row, name)}
-    if raw := host.read(config.config / everywhere.NAME):
-        given[f"list:{everywhere.NAME}"] = _NOBODY if goal.empty else raw.decode()
-    said: Row = {"you": name, "from": rules_source.me(config), "home": str(config.home), "files": given, "rules": None if goal.own else one.raw}
+    me, raw, limited = lists
+    if raw:
+        given[f"list:{everywhere.NAME}"] = raw.decode() if not goal.empty else _NOBODY if goal.own else limited
+    said: Row = {"you": name, "from": me, "home": str(config.home), "files": given, "rules": None if goal.own else one.raw}
     return {**said, "has": _sha(json.dumps(said, sort_keys=True).encode())}
 
 
@@ -327,7 +340,8 @@ def bring(config: paths.HarnessPaths, only: list[str] | None = None, *, due: boo
         raise Wrong(f"no machine is called {min(odd)}. There are: {', '.join(known)}")
     kept, now = rules_source.said(config, "brought"), time.time()
     rows: Row = {name: row for name, row in kept.get("to", {}).items() if name in known}
-    loads = {name: _load(config, one, name, known[name], along) for name in only or known}
+    lists = _lists(config)
+    loads = {name: _load(config, one, name, known[name], along, lists) for name in only or known}
     if due:
         loads = {name: load for name, load in loads.items() if _is_due(rows.get(name, {}), load["has"], now)}
 
