@@ -210,6 +210,18 @@ def _state(window: Report, checked: datetime, now: datetime, thresholds: dict[st
 _STATES = ("abundant", "unknown", "tight", "exhausted")
 
 
+def _weekly_scopes(suffixes: list[str]) -> Callable[[str], list[str]]:
+    from harness_core.leak.ac import Automaton
+
+    index = Automaton([suffix.encode() for suffix in suffixes])
+
+    def matching(slug: str) -> list[str]:
+        token = re.sub("[^a-z0-9]+", "_", slug)
+        return list(dict.fromkeys(suffixes[i] for _, i in index.find(token.encode())))
+
+    return matching
+
+
 class _Capacity:
     def __init__(
         self,
@@ -224,6 +236,7 @@ class _Capacity:
         now = snapshot.now
         self.limits: dict[str, str] = {}
         self.windows: dict[str, list[Report]] = {}
+        self.weekly: Callable[[str], list[str]] | None = None
         if not usage or usage.get("code") or usage["needs_access"] or usage["unavailable"]:
             return
         checked = datetime.fromisoformat(usage["checked_at"])
@@ -231,6 +244,7 @@ class _Capacity:
             return
         windows: list[Report] = usage["windows"]
         ids = {w.get("id") for w in windows}
+        suffixes: dict[str, None] = {}
         for window in windows:
             key = window.get("id", "")
             models: list[str] | None = window.get("modelIds")
@@ -242,7 +256,11 @@ class _Capacity:
                     continue
             scope = ""
             if driver == "claudeAgent" and key.startswith("seven_day_"):
-                scope = "scope:" + key.removeprefix("seven_day_") + ":"
+                suffix = key.removeprefix("seven_day_")
+                if not suffix:
+                    continue
+                suffixes[suffix] = None
+                scope = "scope:" + suffix + ":"
             state = state_of(window, checked, now, thresholds)
             if models is not None:
                 allowed = None if vendors is None else set(vendors)
@@ -262,6 +280,8 @@ class _Capacity:
                 self._add("scope:" + key.split("-")[0], state, window)
             else:
                 self._add(scope + "general", state, window)
+        if suffixes:
+            self.weekly = _weekly_scopes(list(suffixes))
 
     def _add(self, key: str, state: str, window: Report) -> None:
         self.windows.setdefault(key, []).append(window)
@@ -274,9 +294,8 @@ class _Capacity:
     def _keys(self, slug: str) -> list[str]:
         slug = catalog.version_key(slug)
         keys = ["general", "model:" + slug, *("provider:" + vendor for vendor in self._vendors(slug))]
-        if self.driver == "claudeAgent":
-            tokens = re.split("[^a-z0-9]+", slug)
-            keys += [f"scope:{token}:{key}" for token in (*tokens, "_".join(tokens)) if token for key in keys]
+        if self.weekly:
+            keys += [f"scope:{suffix}:{key}" for suffix in self.weekly(slug) for key in keys]
         elif self.driver == "antigravity":
             if slug.startswith("gemini-"):
                 keys.append("scope:gemini")
