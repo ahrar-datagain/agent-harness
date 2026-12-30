@@ -415,6 +415,13 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
     ):
         raise No("native placement needs a clean worktree")
     try:
+        continuing = False
+        if reading and (prior := asked.get("prior")):
+            from harness_core import fresh_readers, readings
+
+            if not fresh_readers.assigned(config.state, prior, asked["project"], asked["target"]):
+                raise Stays(readings.ORIGINAL)
+            continuing = True
         target = places.admit(
             config,
             asked["target"],
@@ -424,6 +431,7 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
             native=native,
             physical=asked.get("physical"),
             reading=reading,
+            continuing=continuing,
             pinned=asked.get("pinned") is True,
             research=research,
             helper=asked.get("v") == HELPER or (asked.get("v") == ROOT and asked.get("helper") is True),
