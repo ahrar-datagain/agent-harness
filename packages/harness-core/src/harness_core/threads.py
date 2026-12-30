@@ -47,6 +47,11 @@ _INDEXES: Final = {
     _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
     _REQUESTS + "_thread_status_idx": ("thread_id", "status"),
 }
+_PROMPT_INDEXES: Final = {
+    **_INDEXES,
+    _THREADS + "_project_updated_idx": ("project_id", "updated_at"),
+    _RUNS + "_recovery_idx": ("status", "thread_id"),
+}
 
 
 _END_COLUMNS: Final[dict[str, Mapping[str, str]]] = {
@@ -140,6 +145,18 @@ DEPARTED: Final = f"""{_json("t", "handoff.state")} IS 'departed'"""
 OPEN_THREAD: Final = f"""{_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
     AND coalesce({_json("t", "settledOverride")}, '') <> 'settled'"""
 _OPEN: Final = _which(f"{DEPARTED} OR {OPEN_THREAD}")
+_FOR_PROMPT: Final = _which(f"""
+    t.thread_id IN (
+        SELECT value FROM json_each(?1)
+        UNION ALL
+        SELECT c.thread_id FROM {_THREADS} c INDEXED BY {_THREADS}_project_updated_idx
+         WHERE c.project_id = (SELECT project_id FROM {_THREADS} WHERE thread_id = ?2)
+           AND (c.title LIKE '%captain%' OR {_json("c", "handoff.state")} IS NOT NULL
+                OR c.thread_id IN (SELECT r.thread_id FROM {_RUNS} r INDEXED BY {_RUNS}_recovery_idx
+                                    WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting'))
+                OR EXISTS (SELECT 1 FROM {_REQUESTS} q INDEXED BY {_REQUESTS}_thread_status_idx
+                            WHERE q.thread_id = c.thread_id AND q.status = 'pending' AND q.kind = 'user_input'))
+    ) AND ({DEPARTED} OR {OPEN_THREAD})""")
 _NAMED: Final = _which("t.thread_id IN (SELECT value FROM json_each(?))")
 _SHUT: Final = f"""
     SELECT t.thread_id FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
@@ -326,13 +343,15 @@ def _times(db: sqlite3.Connection, ids: str) -> dict[str, tuple[float, float]]:
     return {thread: (_seconds(created), _seconds(typed)) for thread, created, typed in db.execute(sql, (ids,))}
 
 
-def look(since: float) -> Look | None:
+def look(since: float, *, prompt: str = "", also: Collection[str] = ()) -> Look | None:
     if not (here := machine()):
         return None
-    functions = ("coalesce", "glob", "json_extract", "json_valid", "max")
+    functions = ["coalesce", "glob", "json_extract", "json_valid", "max"]
+    if prompt:
+        functions.append("like")
     try:
-        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=functions, queries=("open",)) as db:
-            rows = db.execute(_OPEN).fetchall()
+        with t3_runs.table_reader(_COLUMNS, _PROMPT_INDEXES if prompt else _INDEXES, functions=functions, queries=("open",)) as db:
+            rows = db.execute(_FOR_PROMPT, (json.dumps([*also]), prompt)).fetchall() if prompt else db.execute(_OPEN).fetchall()
             begin = datetime.fromtimestamp(since, UTC).isoformat()[:19]
             ids = json.dumps([row[0] for row in rows])
             wrote = db.execute(_HEARD, (ids, begin)).fetchall()
