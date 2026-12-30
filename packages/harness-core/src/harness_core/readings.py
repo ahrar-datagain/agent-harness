@@ -213,6 +213,7 @@ class Plan(NamedTuple):
     target: Row
     joined: str
     when: float
+    at: float
 
 
 class Stop(NamedTuple):
@@ -540,7 +541,7 @@ def _add(known: Known, machine: str, said: Row, shift: float) -> None:
         known.add(reported(machine, row, shift))
     for row in said.get("plans", ()):
         lead, when = (machine, row["lead"]), row["at"] + shift
-        known.plans.append(Plan(lead, row["unit"], row["target"], row["joined"], when))
+        known.plans.append(Plan(lead, row["unit"], row["target"], row["joined"], when, row["at"]))
     for row in said.get("successors", ()):
         known.successors.setdefault(row["tip"], []).append({**row, "machine": machine})
     for row in said.get("stops", ()):

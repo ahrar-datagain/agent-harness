@@ -221,7 +221,7 @@ def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
         for one in sorted(plans, key=lambda one: one.unit):
             how = f"read with {one.joined}" if one.joined else _who(one.target) or "nobody has to read it"
             out.append(f"{one.unit or 'All others'}: {how}")
-    rows = [one._asdict() for one in plans]
+    rows = [dict(lead=one.lead, unit=one.unit, target=one.target, joined=one.joined, when=one.when) for one in plans]
     return {"ok": True, "plans": rows}, out or [_DEFAULT]
 
 
