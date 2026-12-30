@@ -292,12 +292,14 @@ class _Capacity:
             scope = ""
             if driver == "claudeAgent" and key.startswith("seven_day_"):
                 suffix = key.removeprefix("seven_day_")
-                if window["kind"] != "weekly" or not re.fullmatch("[a-z0-9]+(?:_[a-z0-9]+)*", suffix):
+                valid = re.fullmatch("[a-z0-9]+(?:_[a-z0-9]+)*", suffix)
+                if window["kind"] != "weekly" or not valid:
                     self.unverified.update(filters)
-                if not suffix:
+                if valid:
+                    suffixes[suffix] = None
+                    scope = "scope:" + suffix + ":"
+                elif models is None and vendors is None:
                     continue
-                suffixes[suffix] = None
-                scope = "scope:" + suffix + ":"
             state = state_of(window, checked, now, thresholds)
             for item in filters:
                 self._add(scope + item, state, window)
