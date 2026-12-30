@@ -187,6 +187,11 @@ class _Piece(NamedTuple):
     handed: float
 
 
+class _Picked(NamedTuple):
+    last_patch: float
+    seen: float
+
+
 class Look:
     def __init__(self, state: Path, world: desk.World, project: str, repos: Collection[str]) -> None:
         self.state, self.world, self.now = state, world, world.at
@@ -234,6 +239,7 @@ class Look:
         self.landed: set[str] = set()
         self.goes: set[str] = set()
         self.unseen: set[str] = set()
+        self.recorded: dict[tuple[Address, str], Came] = {}
         self.came: dict[str, Came] = {}
         self.back: set[str] = set()
         self.went_in: set[str] = set()
@@ -352,29 +358,161 @@ class Look:
                 own = self._own(there & above.keys())
                 self.own |= {name: (repo, runs.repo, own[one]) for name, one in full.items() if one in own}
                 waits = parity.outside(runs.repo, there, [runs.tip]) if runs.sees and runs.tip and runs.tip != runs.line else {}
+                merges = {part: parents for part, parents in above.items() if len(parents) > 1}
                 pairs = set[tuple[str, str]]()
                 for one, parts in own.items():
                     targets = {runs.line, *later.get(one, ())}
                     if one in waits:
                         targets.add(runs.tip)
-                    pairs.update((part, new) for part in parts if len(above[part]) < 2 for new in targets)
+                    pairs.update((part, new) for part in parts if part not in merges for new in targets)
                 has = self._asks_git(runs.repo, runs.line, pairs)
-                landed: dict[str, list[str]] = {}
+                candidates: dict[str, list[str]] = {}
                 for name, one in full.items():
-                    if one and (one not in above or _stands(has, own[one], runs.line)):
+                    if one and (one not in above or _stands(has, own[one], runs.line, merges)):
                         self.landed.add(name)
-                        landed[name] = own.get(one) or [one]
+                        candidates[name] = own.get(one) or [one]
                         if runs.sees and not runs.tip:
                             self.unseen.add(name)
-                        if one in waits and (one not in above or not _stands(has, own[one], runs.tip)):
+                        if one in waits and (one not in above or not _stands(has, own[one], runs.tip, merges)):
                             self.goes.add(name)
-                    elif any(_stands(has, own.get(one, ()), new) for new in later.get(one, ())):
+                    elif any(_stands(has, own.get(one, ()), new, merges) for new in later.get(one, ())):
                         self.went_in.add(name)
-                handed = {hand.tip: hand.began for hand in self.hands.values() if hand.tip in landed and self.now - hand.when < _BACK_S}
-                its = older_git.files_of(runs.repo, {part for name in handed for part in landed[name]})
-                pieces = {name: _Piece(landed[name], {path for part in landed[name] for path in its.get(part, ())}, when) for name, when in handed.items()}
-                self.came |= _came(runs, was, pieces)
-                self.back |= self._taken(runs, pieces)
+                partial = {name: own[one] for name, one in full.items() if name not in candidates and one in own and _enough(has, own[one], runs.line)}
+                if partial and runs.tip and running.took_out(runs, ""):
+                    candidates.update(partial)
+                receipts: dict[tuple[Address, str], desk.Line] = {}
+                if partial and runs.sees:
+                    surviving = {name for name, parts in partial.items() if len(parts) > 1 and has.get((parts[0], runs.line), (0, 0))[0]}
+                    receipts = self._receipts(repo, surviving) if surviving else {}
+                handed = {hand.tip: hand.began for hand in self.hands.values() if hand.tip in candidates and self.now - hand.when < _BACK_S}
+                for line in receipts.values():
+                    candidates[line.tip] = partial[line.tip]
+                    handed[line.tip] = min(line.when, handed.get(line.tip, line.when))
+                its = older_git.files_of(runs.repo, {part for name in handed for part in candidates[name]})
+                pieces = {
+                    name: _Piece(candidates[name], {path for part in candidates[name] for path in its.get(part, ())}, when) for name, when in handed.items()
+                }
+                back = self._taken(runs, pieces)
+                self.back |= back
+                recorded = {line.tip for line in receipts.values()}
+                dated = {name: one for name, one in pieces.items() if name not in partial or name in back or name in recorded}
+                picks = {line.tip for line in receipts.values() if not self.world.mark(line.key).said}
+                came, proven = self._came(runs, was, dated, merges, recorded, picks)
+                self.came |= {name: when for name, when in came.items() if name not in recorded}
+                for key, line in receipts.items():
+                    mark = self.world.mark(line.key)
+                    if not (when := came.get(line.tip)) or when.line < line.when:
+                        continue
+                    if mark.said == desk.LANDED:
+                        if when.line > mark.first:
+                            continue
+                        seen = when.line
+                    elif (pick := proven.get(line.tip)) and pick.last_patch >= line.when:
+                        seen = pick.seen
+                    else:
+                        continue
+                    if not runs.tip:
+                        self.recorded[key] = Came(seen)
+                    elif when.line <= when.ran <= self.now:
+                        self.recorded[key] = when
+
+    def _receipts(self, repo: str, surviving: set[str]) -> dict[tuple[Address, str], desk.Line]:
+        found: dict[tuple[Address, str], desk.Line] = {}
+        counts = Counter((line.key, line.at) for line in self.world.lines if line.ready)
+        for key, line in self.lines.items():
+            if not line.ready or line.tip not in surviving or counts[line.key, line.at] != 1 or self.now - line.when >= _BACK_S:
+                continue
+            hand, mark = self.hands.get(key), self.world.mark(line.key)
+            if not hand or hand.tip != line.tip or hand.when != line.when or mark.over != line.at:
+                continue
+            if mark.said != desk.LANDED:
+                read = self.reads.of(line.tip, line.sender)
+                if mark.said or not read or read.state != readings.GO or read.ended != line.when:
+                    continue
+                if (read.repo, read.unit, read.lead) != (repo, line.unit, line.lead):
+                    continue
+            known = desk.repo_of(self.world, line)
+            places = {known} if known else set(self.world.repos.get(key[0], ()))
+            if places == {repo}:
+                found[key] = line
+        return found
+
+    def _came(
+        self, runs: running.Runs, was: Mapping[str, float], pieces: Mapping[str, _Piece], merges: Mapping[str, list[str]], recorded: set[str], picks: set[str]
+    ) -> tuple[dict[str, Came], dict[str, _Picked]]:
+        proven: dict[str, _Picked] = {}
+        if not pieces:
+            return {}, proven
+        rows = older_git.line_of(runs.repo, runs.line, _LINE)
+        at = {commit: n for n, (commit, *_) in enumerate(rows)}
+        moves = [(at[tip], when) for tip, when in was.items() if tip in at]
+        ran = [(at[tip], when) for tip, when in runs.versions if tip in at]
+        changes = {
+            name: [n for n, (_, when, paths_) in enumerate(rows) if when >= one.handed and not paths_.isdisjoint(one.files)]
+            for name, one in pieces.items()
+            if len(one.own) > 1
+        }
+        pairs = {(part, rows[n][0]) for name, indices in changes.items() for part in pieces[name].own if part not in merges for n in indices}
+        has = self._asks_git(runs.repo, runs.line, pairs) if pairs else {}
+        reverted, reversals = older_git.taken_back(runs.repo, runs.line, self.now) if recorded else (set[str](), set[str]())
+        found: dict[str, Came] = {}
+        picked: dict[str, int] = {}
+        for name, one in pieces.items():
+            present: Collection[int]
+            if name in changes:
+                versions = set[int]()
+                end = 0
+                complete = name in recorded
+                for n in changes[name]:
+                    if _stands(has, one.own, rows[n][0], merges, complete=complete):
+                        versions.update(range(end, n + 1))
+                    end = n + 1
+                if not versions:
+                    continue
+                present = versions
+                n = max(versions)
+                if name in recorded and (
+                    rows[n][1] > self.now
+                    or not reverted.isdisjoint(one.own)
+                    or rows[n][0] in reverted
+                    or any(rows[i][0] in reversals for i in changes[name] if i < n)
+                ):
+                    continue
+            else:
+                after = [(len(one.files & paths_), n) for n, (commit, when, paths_) in enumerate(rows) if commit in one.own or when >= one.handed]
+                most = max(after, default=(0, 0))[0]
+                if not most:
+                    continue
+                n = max(n for count_, n in after if 2 * count_ >= min(len(one.files), 2 * most))
+                present = range(n + 1)
+            there = min((when for tip, when in moves if tip in present), default=rows[n][1])
+            release = min((when for tip, when in ran if tip in present), default=0.0)
+            if name in recorded and runs.tip:
+                if at.get(runs.tip, _LINE) > n or release < rows[n][1]:
+                    continue
+                if there > release:
+                    there = rows[n][1]
+            if name in picks:
+                picked[name] = n
+            found[name] = Came(max(there, one.handed), release)
+        if not picked:
+            return found, proven
+        parts = {part for name in picked for part in pieces[name].own}
+        try:
+            matches = older_git.publication(runs.repo, rows[min(picked.values())][0], parts)
+        except HarnessError, OSError, ValueError:
+            return found, proven
+        published = {part: at[commit] for part, commit in matches.items() if commit in at and commit not in reverted}
+        sightings = [(i, when) for i, when in moves if rows[i][1] <= when <= self.now] if not runs.tip else []
+        for name, n in picked.items():
+            positions = {published.get(part, -1) for part in pieces[name].own}
+            last = min(positions)
+            introduced = rows[n][1]
+            if len(positions) != len(pieces[name].own) or last < n or rows[last][1] > introduced:
+                continue
+            seen = min((when for i, when in sightings if i <= n and when >= introduced), default=introduced)
+            proven[name] = _Picked(rows[last][1], seen)
+        return found, proven
 
     def _taken(self, runs: running.Runs, pieces: Mapping[str, _Piece]) -> set[str]:
         file = self.state / "graph" / "back.json"
@@ -478,6 +616,8 @@ class Look:
             return came, _BACK
         if mark and taken and mark.said == desk.LIVE:
             return mark.first or mark.over, desk.LIVE
+        if recorded := self.recorded.get(key):
+            return (recorded.ran, desk.LIVE) if recorded.ran else (recorded.line, _UNSEEN)
         if self._goes(key):
             return 0.0, ""
         if hand.tip in self.landed and not (hand.tip in self.bare and line and line.ready):
@@ -871,25 +1011,23 @@ def _tips(repo: Path, ref: str) -> dict[str, float]:
     return {oid: float(when.rpartition("@{")[2].rstrip("}")) for oid, when in rows}
 
 
-def _came(runs: running.Runs, was: Mapping[str, float], pieces: Mapping[str, _Piece]) -> dict[str, Came]:
-    if not pieces:
-        return {}
-    rows = older_git.line_of(runs.repo, runs.line, _LINE)
-    at = {commit: n for n, (commit, *_) in enumerate(rows)}
-    moves = [(at[tip], when) for tip, when in was.items() if tip in at]
-    ran = [(at[tip], when) for tip, when in runs.versions if tip in at]
-    found: dict[str, Came] = {}
-    for name, one in pieces.items():
-        after = [(len(one.files & paths_), n) for n, (commit, when, paths_) in enumerate(rows) if commit in one.own or when >= one.handed]
-        most = max(after, default=(0, 0))[0]
-        if most:
-            n = max(n for has, n in after if 2 * has >= min(len(one.files), 2 * most))
-            there = min((when for tip, when in moves if tip <= n), default=rows[n][1])
-            found[name] = Came(max(there, one.handed), min((when for tip, when in ran if tip <= n), default=0.0))
-    return found
+def _stands(
+    has: Mapping[tuple[str, str], tuple[int, int]], own: Sequence[str], there: str, merges: Mapping[str, list[str]] | None = None, *, complete: bool = False
+) -> bool:
+    heads = set(own if complete else own[:1])
+    for part in own:
+        if part not in heads:
+            continue
+        if merges and part in merges:
+            heads.update(merges[part])
+            continue
+        kept, total = has.get((part, there), (0, 0))
+        if not total or kept < _STANDS * total or complete and part == own[0] and kept != total:
+            return False
+    return _enough(has, own, there)
 
 
-def _stands(has: Mapping[tuple[str, str], tuple[int, int]], own: Iterable[str], there: str) -> bool:
+def _enough(has: Mapping[tuple[str, str], tuple[int, int]], own: Iterable[str], there: str) -> bool:
     its = [has[one, there] for one in own if (one, there) in has]
     many = sum(n for _, n in its)
     return many >= _ENOUGH and sum(n for n, _ in its) >= _STANDS * many
