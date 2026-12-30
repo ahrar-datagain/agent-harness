@@ -1154,18 +1154,22 @@ class _Go:
         return FAILED if one.why.startswith(readings.BROKE) else SILENT, "", 0
 
     @cached_property
-    def manual(self) -> tuple[dict[str, list[who_read.Word]], list[set[str]]]:
+    def manual(self) -> tuple[dict[str, list[who_read.Word]], list[set[str]], set[str]]:
         world = self.its.world
         known = {world.now(one.reader): one.unit for one in sorted(self.its.readings, key=lambda r: r.when)}
-        titles = [_names(known.get(who, title)) for who, (title, _) in world.titles.items() if world.states.get(who) in desk.WORKS and goes_on.reads(title)]
-        return _by_tip(self.state, self.now), titles
+        active = {who: title for who, (title, _) in world.titles.items() if world.states.get(who) in desk.WORKS and goes_on.reads(title)}
+        titles = [_names(known.get(who, title)) for who, title in active.items()]
+        named = {desk.heading(title).casefold() for who, title in active.items() if who not in known}
+        return _by_tip(self.state, self.now), titles, named
 
     def by_hand(self, hand: Hand) -> str:
-        words, titles = self.manual
+        words, titles, named = self.manual
         if word := next((w for w in reversed(words.get(hand.tip[:7], [])) if w.at >= hand.at and _names_it(w, hand.tip)), None):
             _notes(self.state, hand, over=self.now, began=word.at, why="")
             return "it was read by somebody whom its lead has asked"
         if (about := _names(hand.unit)) and any(about <= title for title in titles):
+            if (ticket := threads.TICKET.search(hand.unit)) and (hand.unit == ticket[0] or hand.unit.casefold() not in named):
+                return "waiting while a reader is active on the same ticket"
             return "somebody whom its lead has asked reads it"
         return ""
 
