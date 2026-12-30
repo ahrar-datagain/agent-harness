@@ -10,7 +10,7 @@ from unittest.mock import patch
 from invented import HOME, SHOP, git, harness, note, put, shop, t3
 
 from harness_cli import hourly
-from harness_core import desk, fresh_readers, move_t3, neighbours_look, paths, readings, t3_list, threads
+from harness_core import desk, fresh_readers, host, machine_sample, move_t3, neighbours_look, paths, readings, t3_list, threads
 
 ABOUT = "A helper hands in an order list, hears the answer and moves to the lead who handles deliveries, and all open pieces stand in one graph."
 
@@ -177,7 +177,18 @@ def launch(new: move_t3.New) -> bool:
     return True
 
 
-with patch.object(move_t3, "launch", launch):
+quiet_host = {
+    "at": time.time(),
+    "cores": 12,
+    "cpu_pct": 15,
+    "memory_free_gb": 18,
+    "memory_total_gb": 24,
+    "disk_free_gb": 300,
+    "disk_total_gb": 450,
+    "disk_wait": 0,
+    **host.machine_settings(config)[1],
+}
+with patch.object(move_t3, "launch", launch), patch.object(machine_sample, "cached", return_value=quiet_host):
     fresh_readers.look(config)
 prices = fresh_readers._hands(config.state, "unit = ?", "PRICES")[0]
 harness("9-reader", "readings", "--reservation", prices.tip, me=helper)
