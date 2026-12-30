@@ -5,7 +5,7 @@ import time
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from harness_core import desk, leading, migration_view, neighbours, places, radar, t3_runs, task_names, threads, waiting, who_hears, words
 from harness_core.threads import Address
@@ -192,22 +192,53 @@ _STARTED: Final = f"""
 """
 
 
+def _launch_result(call: Row) -> Row:
+    fields = ("threadId", "projectId", "runId")
+    values = [call.get(name) for name in ("tool_response", "toolResponse", "result")]
+    result: Row = {}
+    for _ in range(5):
+        nested: list[object] = []
+        for value in values:
+            if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
+                try:
+                    value = json.loads(value)
+                except ValueError, RecursionError:
+                    continue
+            if radar.tool_failed({"tool_response": value}):
+                return {}
+            if isinstance(value, list):
+                nested.extend(cast(list[object], value))
+            elif isinstance(value, dict):
+                row = cast(Row, value)
+                if row.get("isError") or row.get("status") in ("error", "failed", "cancelled", "interrupted", "rolled_back"):
+                    return {}
+                if all(name in row for name in fields):
+                    if result and any(row[name] != result[name] for name in fields):
+                        return {}
+                    result = row
+                else:
+                    nested.extend(row[name] for name in ("structuredContent", "result", "content", "text") if name in row)
+        if not nested:
+            return result
+        values = nested
+    return {}
+
+
 def _launched(me: Address, calls: Iterable[Row]) -> dict[str, tuple[str, str]]:
     found: dict[str, tuple[str, str, str, str]] = {}
     for call in calls:
         name, args = waiting.asked(call)
         if name != places.LAUNCH and not (re.fullmatch(places.MATCHER, name) and name.endswith(places.LAUNCH)):
             continue
-        if radar.tool_failed(call) or args.get("environmentId", me[0]) != me[0]:
+        if radar.tool_failed(call) or call.get("isError") or args.get("environmentId", me[0]) != me[0]:
             continue
         if any(args.get(k) for k in ("scratch", "delegatedFrom", "workflowRun", "reviewPullRequest", "generateTitle")):
             continue
         title, key = str(args.get("title", "")), str(args.get("clientRequestId", ""))
         if not args.get("message") or not title.casefold().startswith(("captain · ", "writer · ", "reviewer · ")):
             continue
-        response = [call.get("tool_response"), call.get("toolResponse"), call.get("result")]
-        row = waiting._answer(response, has=frozenset(("threadId", "projectId", "runId")))  # pyright: ignore[reportPrivateUsage]
-        if not row.get("runId") or row.get("status") in ("failed", "cancelled", "interrupted", "rolled_back"):
+        row = _launch_result(call)
+        if not row.get("runId"):
             continue
         if row.get("projectId") != args.get("projectId", row.get("projectId")):
             continue
