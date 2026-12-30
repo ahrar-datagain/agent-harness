@@ -788,24 +788,32 @@ def _index_entries(slot: Path, *, repair: bool = False) -> list[str]:
     return valid
 
 
-def _record_thread_workspace(config: paths.HarnessPaths, thread_id: str, workspace: Path) -> None:
+def _record_thread_workspaces(config: paths.HarnessPaths, thread_id: str, workspaces: Sequence[Path]) -> None:
     from harness_core.errors import render
 
     slot = _thread_index_slot(config, thread_id)
-    try:
-        ws_str = str(canonical_workspace(workspace))
+    roots: list[str] = []
+    for ws in workspaces:
         try:
-            if ws_str in _index_entries(slot):
+            roots.append(str(canonical_workspace(ws)))
+        except (OSError, HarnessError) as exc:
+            print("warning radar index " + render(exc), file=sys.stderr)
+    try:
+        try:
+            if set(roots).issubset(_index_entries(slot)):
                 return
         except HarnessError as exc:
             if exc.code != "state_file_invalid":
                 raise
         files.ensure_private_dir(slot.parent, base=config.state)
         with files.exclusive_lock(slot.parent / f".{slot.name}.lock", timeout_s=1.0):
-            current = _index_entries(slot, repair=True)
-            if ws_str not in current:
-                current.append(ws_str)
-                files.atomic_write(slot, json.dumps({"workspaces": current[-16:]}).encode())
+            before = _index_entries(slot, repair=True)
+            recent = before.copy()
+            for root in roots:
+                if root not in recent:
+                    recent = [*recent, root][-16:]
+            if recent != before:
+                files.atomic_write(slot, json.dumps({"workspaces": recent}).encode())
     except (OSError, HarnessError) as exc:
         print("warning radar index " + render(exc), file=sys.stderr)
 
@@ -868,6 +876,7 @@ def claim_paths(
     goal: str = "",
     source: str = "manual",
     now: int | None = None,
+    committed: dict[str, list[Path]] | None = None,
 ) -> tuple[list[str], list[ClaimRecord]]:
     ws = workspace.resolve()
     normalized = sorted({p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None})
@@ -935,7 +944,10 @@ def claim_paths(
             (payload, actor.thread_id, cutoff),
         ).fetchall()
         peers, contact = _claim_records(conn, rows, ts, actor.thread_id)
-    _record_thread_workspace(config, actor.thread_id, ws)
+    if committed is None:
+        _record_thread_workspaces(config, actor.thread_id, [ws])
+    else:
+        committed.setdefault(actor.thread_id, []).append(ws)
     mine = actor_ids(actor)
     peers += [c for c in _around_for_a_hook(config, ws, ts) if c.path in normalized and c.thread_id not in mine]
     peers = [c for c in _let_go(peers, cutoff) if c.updated_at >= cutoff]
@@ -2508,8 +2520,8 @@ def _edit_target(cfg: paths.HarnessPaths, ws: Path, parent: Path) -> Path:
     return target if _db_path(cfg, target).exists() else ws
 
 
-def _auto_claim(cfg: paths.HarnessPaths, target: Path, actor: Actor, names: list[str]) -> list[ClaimRecord]:
-    _, collisions = claim_paths(cfg, target, actor, names, source="auto")
+def _auto_claim(cfg: paths.HarnessPaths, target: Path, actor: Actor, names: list[str], committed: dict[str, list[Path]] | None = None) -> list[ClaimRecord]:
+    _, collisions = claim_paths(cfg, target, actor, names, source="auto", committed=committed)
     if not collisions:
         return []
     from harness_core import neighbours
@@ -2538,11 +2550,16 @@ def edit_batch(calls: Sequence[dict[str, Any]]) -> str:
             session = call.get("session_id")
             groups.setdefault((target, session if isinstance(session, str) else ""), []).extend(names)
     notices: list[str] = []
-    for (target, session), changed in groups.items():
-        by_path: dict[str, list[ClaimRecord]] = {}
-        for record in _auto_claim(cfg, target, current_actor(session_id=session), changed):
-            by_path.setdefault(record.path, []).append(record)
-        notices.extend(_format_collision_hint(records) for records in by_path.values())
+    committed: dict[str, list[Path]] = {}
+    try:
+        for (target, session), changed in groups.items():
+            by_path: dict[str, list[ClaimRecord]] = {}
+            for record in _auto_claim(cfg, target, current_actor(session_id=session), changed, committed):
+                by_path.setdefault(record.path, []).append(record)
+            notices.extend(_format_collision_hint(records) for records in by_path.values())
+    finally:
+        for thread, roots in committed.items():
+            _record_thread_workspaces(cfg, thread, roots)
     return "\n\n".join(notices)
 
 
