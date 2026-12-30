@@ -37,14 +37,18 @@ _USAGE = """harness older ABC-12                      the open faults of a ticke
        harness older [--json]                    all that is open"""
 
 
-def _pending(state: Path, world: desk.World) -> list[str]:
-    reports: Row = older.kept(state, "read")["read"].get("pending_reports", {})
-    if not reports:
-        return []
+def _pending(state: Path, world: desk.World) -> tuple[list[str], list[str]]:
+    saved = older.kept(state, "read", "unverified")
+    reports: Row = saved["read"].get("pending_reports", {})
+    waiting = older.writes(state).get("unverified", {}) | saved["unverified"]
+    if not reports and not waiting:
+        return [], []
     thread = os.environ.get("T3CODE_THREAD_ID", "")
     mine = world.here, thread
     reader = "\t".join(mine) if all(mine) else ""
     pinned = {item["repo"] for item in reports.values() if item.get("matched") and item.get("repo")}
+    words = older.told({"out": {key: item["word"] for key, item in waiting.items()}})
+    pinned.update(word.repo for word in words.values() if older.separate(word))
     visible = {repo for repo in pinned if reader and world.now((desk.PART, repo)) == mine}
     if pinned - visible:
         with suppress(*neighbours.broken()):
@@ -53,11 +57,17 @@ def _pending(state: Path, world: desk.World) -> list[str]:
                 stores: dict[str, Path] = {}
                 places_trip.repositories(paths.resolve(), Path.cwd(), stores)
                 visible.update(repo for repo in pinned & stores.keys() if known.get(repo) == stores[repo].parent)
-    return sorted(
+    orders = sorted(
         key
         for key, item in reports.items()
         if re.fullmatch("[0-9a-f]{16}", key) and (reader and item.get("reader") == reader or item.get("matched") and item.get("repo") in visible)
     )
+    revisions = sorted(
+        key
+        for key, word in words.items()
+        if re.fullmatch("[0-9a-f]{16}", key) and (reader and tuple(word.who) == mine or older.separate(word) and word.repo in visible)
+    )
+    return orders, revisions
 
 
 def _list(state: Path, world: desk.World) -> Answer:
@@ -82,9 +92,15 @@ def _list(state: Path, world: desk.World) -> Answer:
         out.append("The lines of one: `harness older KEY`, and everything about them stands on the ticket.")
     trouble = sorted({one for part in parts for one in part.get("trouble", ())})
     data: Row = {"faults": [one._asdict() for one in its], "who": who, "alone": [*alone], "trouble": trouble}
-    if pending := _pending(state, world):
-        data["pending"] = pending
+    pending, revisions = _pending(state, world)
+    if pending or revisions:
+        data["pending"] = [*pending, *revisions]
+    if pending:
         out.append(f"Waiting for proof of the original review and repository — {', '.join(pending)}")
+    if revisions:
+        out.append(
+            f"Waiting for the revision of a report after a repair — {', '.join(revisions)}. Repeat the same report with the commit in Where using `harness older add FILE`."
+        )
     return data, [*out, *trouble]
 
 
@@ -132,12 +148,20 @@ def _answer(args: argparse.Namespace) -> Answer:
     if args.verb == "add":
         said = older_read.Said(me, now, "", pieces.read_report(args.file), str(Path.cwd()), args.file.name)
         words, wrong = older_take.take(state, world, [said], now)
-        _says(state, now, [word._replace(told=True) for word in words])
-        ids = [word.id for word in words]
+        words = [word._replace(told=True) for word in words]
+        sent = set(_says(state, now, words, world=world))
+        ids, waiting = list[str](), list[str]()
+        for word in words:
+            if older.source(word) in sent:
+                ids.append(word.id)
+            else:
+                waiting.append(older.observation(word))
         rows = [f"Taken: {', '.join(ids) or 'nothing'}", *(why for _, why in wrong)]
         if ids:
             rows.insert(1, "Whoever is to repair them hears it from you, with these numbers. The program tells nobody.")
-        return {"ok": not wrong, "ids": ids, "wrong": [why for _, why in wrong]}, rows
+        if waiting:
+            rows.append(f"Waiting for a verified revision — {', '.join(waiting)}. Add the commit to Where and submit the same report again.")
+        return {"ok": not wrong, "ids": ids, "wrong": [why for _, why in wrong], **({"pending": waiting} if waiting else {})}, rows
 
     def about(kind: str, one: Open, **more: Any) -> Word:
         return Word(kind, now, one.id, one.weight, repo=one.repo, by=name, who=me, **more)
@@ -156,10 +180,10 @@ def _answer(args: argparse.Namespace) -> Answer:
     return _show(state, world, args.what) if args.what else _list(state, world)
 
 
-def _says(state: Path, now: float, words: Sequence[Word]) -> None:
+def _says(state: Path, now: float, words: Sequence[Word], *, world: desk.World | None = None) -> list[str]:
     if not threads.machine():
         raise desk.No("older_no_machine", "This machine has no address in T3, so nobody would hear of it.")
-    older.says(state, now, words)
+    return older.says(state, now, words, world=world)
 
 
 def _reason(text: str) -> str:

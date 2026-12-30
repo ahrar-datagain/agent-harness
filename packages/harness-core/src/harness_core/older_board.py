@@ -392,6 +392,10 @@ class _Board:
                 continue
             if not old.done and not ticket.shut:
                 return self.again(ticket, old, one)
+            if old.how == LIVE:
+                older.observe(self.row.setdefault("unverified", {}), word, ticket.key)
+                if not word.verified:
+                    return None if word.base else set()
             if old.how == NONE or one.base in ("", old.base):
                 return set()
         for ticket in self.there.values():
