@@ -14,6 +14,7 @@ from harness_core import (
     handed,
     kept_messages,
     machines,
+    migration_view,
     move_t3,
     neighbours,
     neighbours_list,
@@ -315,6 +316,7 @@ class Starts:
         self.config, self.state, self.world, self.now = config, config.state, world, now
         self.place, self.rows, self.keep, self.clean = place, rows, keep, clean
         self._offers: neighbours_list.World | None = None
+        self._checked_replies = False
 
     def rules(self, key: str) -> Rules | None:
         return rules(self.place, key.rpartition("-")[0])
@@ -413,8 +415,27 @@ class Starts:
         who = _address(row)
         return who in self.world.states or bool(self.world.machines.get(who[0]))
 
-    def _order_replies(self) -> dict[str, desk.Mark]:
+    def _order_replies(self, words: Mapping[str, Row]) -> dict[str, desk.Mark]:
+        incoming = {
+            name: one["key"]
+            for name, one in words.items()
+            if "sent" not in one
+            and not one.get("lead")
+            and (row := self.rows.get(one["key"]))
+            and row["stage"] == SAYS
+            and not row.get("over")
+            and one["kind"] != "transitioned"
+            and one["at"] > row["marked"]
+        }
+        waiting = set(incoming.values())
         replies: dict[str, desk.Mark] = {}
+        queued: dict[str, tuple[str, str, str]] = {}
+
+        def candidate(key: str, reply: str, stage: str) -> None:
+            order = self.rows[key]
+            id_, _ = ticket_back.instruction_ids(_operation(key, order, reply), _address(order))
+            queued[id_] = key, reply, stage
+
         for question in self.world.asks:
             key = question.unit
             row = self.rows.get(key)
@@ -425,10 +446,46 @@ class Starts:
             mark = self.world.mark(question.id)
             if mark.said and (key not in replies or mark.first < replies[key].first):
                 replies[key] = mark
+            if mark.said and not (_STOP.match(mark.said) or _NO.match(mark.said)):
+                candidate(key, f"desk:{question.id}", BUILDS if _YES.match(mark.said) else PLANS)
+        for name, key in incoming.items():
+            if (mark := replies.get(key)) and _STOP.match(mark.said):
+                answer = _answer(words[name]["text"].strip())
+                candidate(key, f"ticket:{name}", BUILDS if _YES.match(answer) else PLANS)
+        for key in waiting | replies.keys():
+            candidate(key, "silence", BUILDS)
+        if queued:
+            restored = self._restore_queued(queued, waiting, replies)
+            if restored and not words:
+                self.keep()
+        self._checked_replies = True
         return replies
 
+    def _restore_queued(self, queued: dict[str, tuple[str, str, str]], waiting: set[str], replies: dict[str, desk.Mark]) -> bool:
+        saved = kept_messages._rows(self.state, "id IN (SELECT value FROM json_each(?))", json.dumps(list(queued)))  # pyright: ignore[reportPrivateUsage]
+        restored = wake = False
+        for message in saved:
+            key, reply, stage = queued[message.id]
+            row = self.rows[key]
+            if row["stage"] != SAYS or message.wrote < row["since"]:
+                continue
+            if threads.follow(self.world.moves, (message.machine, message.dest)) != threads.follow(self.world.moves, _address(row)):
+                continue
+            mark = replies.get(key)
+            if reply.startswith("ticket:") and not (mark and mark.seen <= message.wrote < mark.first):
+                continue
+            self._stage(key, stage, since=message.wrote, approval_id=reply, **({"agreed": message.wrote} if stage == BUILDS else {}))
+            restored = True
+            if mark and _STOP.match(mark.said):
+                self._stage_stop(key, f'Whoever leads the project said "{threads.one_line(mark.said, 120)}"', mark.first)
+            elif key not in waiting and message.how == kept_messages.OPEN:
+                wake = True
+        if wake:
+            migration_view.away("from harness_core.kept_messages import goes; goes()")
+        return restored
+
     def takes(self, words: dict[str, Row]) -> None:
-        replies = self._order_replies()
+        replies = self._order_replies(words)
         for name, one in list(words.items()):
             row, text = self.rows.get(one["key"]), one["text"].strip()
             if not row or "sent" in one or one.get("lead"):
@@ -475,24 +532,33 @@ class Starts:
             self.agrees(key, f"{by} has said yes", rest, reply=reply)
         else:
             self.gives(key, _changes(key, by, text), reply=reply)
-            self.asks_lead(key, "")
-            self.to(key, PLANS)
+            self._record_reply(key, PLANS, reply)
 
     def agrees(self, key: str, by: str, more: str = "", *, reply: str) -> None:
         self.gives(key, _yes(key, by, more), reply=reply)
-        if not reply.startswith("desk:"):
-            self.asks_lead(key, "")
-        self.to(key, BUILDS, agreed=self.now, approval_id=reply)
+        self._record_reply(key, BUILDS, reply, agreed=self.now)
 
-    def _close_approvals(self) -> None:
+    def _record_reply(self, key: str, stage: str, reply: str, **more: object) -> None:
+        if reply.startswith("ticket:"):
+            self.asks_lead(key, "")
+        self.to(key, stage, approval_id=reply, **more)
+
+    def _close_replies(self) -> None:
         answered = [
             (ask.id, ask.sender[1], ask.at)
             for ask in self.world.asks
             if not ask.over
             and ask.sender == (self.world.here, _part(ask.unit))
             and (row := self.rows.get(ask.unit))
-            and row.get("approval_id") == f"desk:{ask.id}"
-            and ask.at <= row["agreed"]
+            and (
+                (row.get("approval_id") in ("silence", f"desk:{ask.id}") and ask.at <= row.get("agreed", row["since"]))
+                or (
+                    row["stage"] == STOPPED
+                    and row.get("was") in (PLANS, BUILDS)
+                    and (mark := self.world.mark(ask.id)).first == row.get("stopped_at")
+                    and _STOP.match(mark.said)
+                )
+            )
         ]
         if answered:
             with desk.writing(self.state) as db:
@@ -511,7 +577,7 @@ class Starts:
         if restart is not None:
             what = f"restart:{key}:{restart}"
         else:
-            what = neighbours_list.text(["start", key, row["marked"], row.get("order"), row["since"], reply])
+            what = _operation(key, row, reply)
         ticket_back.hands(self.state, self.world, [_address(row)], what, text, self.now)
 
     def stops(self, key: str, why: str, at: float | None = None) -> None:
@@ -599,6 +665,8 @@ class Starts:
         self.keep()
 
     def goes(self, facts: Mapping[str, Facts], paused: Collection[str]) -> None:
+        if not self._checked_replies:
+            self._order_replies({})
         self.catches()
         for key, row in sorted(self.rows.items(), key=lambda one: one[1]["marked"]):
             its = self.rules(key)
@@ -614,7 +682,7 @@ class Starts:
             except (HarnessError, *neighbours_list.ODD) as exc:
                 self.waits(key, _reason(exc))
                 break
-        self._close_approvals()
+        self._close_replies()
 
     def _one(self, key: str, row: Row, its: Rules | None, facts: Mapping[str, Facts], paused: Collection[str]) -> bool:
         stage, known = row["stage"], facts.get(key)
@@ -1043,6 +1111,10 @@ def _reason(exc: Exception) -> str:
 
 def leads_of(world: desk.World, repos: Collection[str]) -> Address | None:
     return who_hears.hears(world, who_hears.belongs(world, repos)).whom if repos else None
+
+
+def _operation(key: str, row: Row, reply: str) -> str:
+    return neighbours_list.text(["start", key, row["marked"], row.get("order"), row["since"], reply])
 
 
 def _address(row: Row) -> Address:
