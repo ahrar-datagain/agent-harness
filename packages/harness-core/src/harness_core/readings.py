@@ -82,6 +82,11 @@ CREATE TABLE IF NOT EXISTS reading_hands(
   PRIMARY KEY(thread, tip)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS reading_hands_open ON reading_hands(over, due);
+CREATE TABLE IF NOT EXISTS reading_shares(
+  thread TEXT NOT NULL, tip TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL, at REAL NOT NULL, source TEXT NOT NULL,
+  PRIMARY KEY(thread, tip, unit)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS reading_shares_at ON reading_shares(at);
 CREATE INDEX IF NOT EXISTS readings_unit ON readings(thread, unit, at);
 CREATE INDEX IF NOT EXISTS readings_at ON readings(at);
 CREATE INDEX IF NOT EXISTS readings_repo ON readings(repo, at) WHERE state IN ('go','fix');

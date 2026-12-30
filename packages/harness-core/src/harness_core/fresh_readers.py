@@ -134,6 +134,10 @@ def _hold_failed_hosts(db: sqlite3.Connection, holds: Sequence[tuple[str, str, s
     return {(thread, tip): json.loads(avoid) for thread, tip, avoid in db.execute(ask, (json.dumps(now), json.dumps(holds)))}
 
 
+def _source(here: str, project: str, one: Reading) -> str:
+    return json.dumps([here, project, one.repo, one.tip, one.writer, one.id])
+
+
 def keeps(
     state: Path,
     mine: Address,
@@ -146,20 +150,47 @@ def keeps(
     merged: Collection[str] = (),
     *,
     integration: Row | None = None,
+    shared: Reading | None = None,
 ) -> None:
-    about = {
+    project = threads.about(mine[1])[0]
+    about: Row = {
         **({"integration": integration} if integration else {}),
         "said": now,
         "merged": sorted(merged),
         "piece": {**piece._asdict(), "folder": str(piece.folder), "older": sorted(piece.older)},
         "provider": readings.thread_provider(mine[1], now),
         "models": models,
-        "project": threads.about(mine[1])[0],
+        "project": project,
         "ticket": ticket,
     }
     with readings.writing(state) as db:
+        if shared:
+            if not project or shared.state != OPEN or shared.repo != piece.repo or shared.tip != piece.tip:
+                raise desk.No("reading_unconfirmed", readings.UNKNOWN)
+            source = about["sharing"] = _source(mine[0], project, shared)
+            db.execute(
+                """INSERT OR IGNORE INTO reading_shares(thread, tip, unit, lead, at, source)
+                   SELECT thread, tip, unit, lead, coalesce(about ->> '$.said', at), ? FROM reading_hands
+                   WHERE thread=? AND tip=? AND NOT over AND next='' AND ends='[]' AND about ->> '$.sharing' IS NULL
+                     AND about ->> '$.piece.repo'=? AND about ->> '$.project'=?
+                     AND coalesce(about ->> '$.said', at) BETWEEN ? AND ?""",
+                (source, mine[1], piece.tip, piece.repo, project, shared.when, now),
+            )
+            db.execute(
+                """INSERT INTO reading_shares(thread,tip,unit,lead,at,source) VALUES(?,?,?,?,?,?)
+                   ON CONFLICT(thread,tip,unit) DO UPDATE SET lead=excluded.lead, at=excluded.at, source=excluded.source
+                   WHERE excluded.at >= reading_shares.at""",
+                (mine[1], piece.tip, unit, "\t".join(lead), now, source),
+            )
+        db.execute(
+            """DELETE FROM reading_shares WHERE (thread,tip,unit) IN
+               (SELECT thread,tip,unit FROM reading_shares WHERE at < ? ORDER BY at LIMIT ?)""",
+            (now - desk.KEPT_S, readings.MOST),
+        )
         db.execute(
             """UPDATE reading_hands SET over = ? WHERE thread = ? AND unit = ? AND tip <> ? AND over = 0
+                AND NOT EXISTS (SELECT 1 FROM reading_shares s WHERE s.thread=reading_hands.thread AND s.tip=reading_hands.tip
+                                AND s.source=reading_hands.about ->> '$.sharing' AND s.unit<>reading_hands.unit)
                 AND NOT EXISTS (SELECT 1 FROM readings r WHERE r.tip = reading_hands.tip AND r.thread = reading_hands.thread AND r.state = 'open' AND r.began > 0)""",
             (now, mine[1], unit, piece.tip),
         )
@@ -181,6 +212,7 @@ def keeps(
             raise desk.No("reading_reserved", f"The previous order remains reserved. Check `harness readings --reservation {piece.tip}` before retrying.")
         db.execute(
             """DELETE FROM reading_hands WHERE at < ?1
+                AND (about ->> '$.sharing' IS NULL OR about ->> '$.said' < ?1)
                 AND (began OR (ends='[]' AND next='') OR json_type(about,'$.integration.returns') IS NULL)
                 AND (thread,tip) NOT IN (
                 SELECT thread,tip FROM readings WHERE at >= ?1 AND own GLOB 'replacement:*')""",
@@ -672,6 +704,12 @@ def look(config: paths.HarnessPaths, now: float | None = None) -> None:
 
 
 @dataclass
+class _Deliveries:
+    pending: int = 0
+    ready: Hand | None = None
+
+
+@dataclass
 class _Go:
     config: paths.HarnessPaths
     here: str
@@ -686,6 +724,7 @@ class _Go:
     keep: set[str] = field(default_factory=set[str])
     writers: set[str] = field(default_factory=set[str])
     previous_shares: set[str] | None = field(default_factory=set[str])
+    sharing: dict[review_repairs.Key, Hand] = field(default_factory=dict[review_repairs.Key, Hand])
     older: dict[review_repairs.Key, OlderProof] = field(default_factory=dict[review_repairs.Key, OlderProof])
 
     def __post_init__(self) -> None:
@@ -989,10 +1028,59 @@ class _Go:
                 ask = "UPDATE readings SET told = 2 WHERE id IN (SELECT value FROM json_each(?))"
                 db.execute(ask, (json.dumps(heard_),))
 
+        self.sharing = {(h.thread, h.tip): h for h in hands if not h.over and h.about.get("sharing")}
         try:
-            self.previous_shares = self.shared_before(hands)
+            self.previous_shares = self.shared_before([h for h in hands if not h.about.get("sharing")])
         except OSError, sqlite3.Error, HarnessError:
             self.previous_shares = None
+
+    @cached_property
+    def deliveries(self) -> tuple[_Go, dict[review_repairs.Key, _Deliveries]]:
+        current = _Go(self.config, self.here, self.now)
+        current.its = readings.known(self.state, desk.world(self.state, self.here), self.now, {tip for _, tip in self.sharing})
+        if current.required != self.required:
+            return current, {}
+        current.writers = self.writers
+        groups = current.waiting_shares(self.sharing)
+        current.previous_shares = current.shared_before([group.ready for group in groups.values() if group.ready])
+        return current, groups
+
+    def waiting_shares(self, pending: dict[review_repairs.Key, Hand]) -> dict[review_repairs.Key, _Deliveries]:
+        world = self.its.world
+        recipients = {key: world.now((self.here, key[0])) for key in pending}
+        originals = {(line.sender, line.unit): line for line in world.lines if (line.sender[1], line.tip) in pending}
+        table = "orchestration_v2_projection_threads"
+        names = {who for machine, who in recipients.values() if machine == self.here}
+        with t3_runs.table_reader({table: {"thread_id": "TEXT", "project_id": "TEXT"}}, {}, functions=()) as db:
+            projects = dict(
+                db.execute(f"SELECT thread_id, project_id FROM {table} WHERE thread_id IN (SELECT value FROM json_each(?))", (json.dumps([*names]),))
+            )
+        ask = """SELECT s.thread, s.tip, s.unit, s.lead, s.at FROM json_each(?) k CROSS JOIN reading_shares s
+                 ON s.thread=k.value ->> 0 AND s.tip=k.value ->> 1 AND s.source=k.value ->> 2
+                 WHERE s.at>=? ORDER BY s.at, s.unit"""
+        with migration_view.opened(readings.store(self.state)) as db:
+            if not db:
+                return {}
+            rows = db.execute(ask, (json.dumps([[*key, h.about["sharing"]] for key, h in pending.items()]), self.now - desk.KEPT_S)).fetchall()
+        result = {key: _Deliveries() for key in pending}
+        for thread, tip, unit, lead, at in rows:
+            key = thread, tip
+            hand, to, group = pending[key], recipients[key], result[key]
+            line = world.newest.get((to, unit))
+            if line and line.sender != (self.here, thread):
+                line = originals.get(((self.here, thread), unit))
+            if line and (line.said > at or line.said == at and (not self.ready(line, tip) or world.dropped(line))):
+                continue
+            group.pending += 1
+            if group.ready or not line or line.said != at:
+                continue
+            if to[0] != self.here or projects.get(to[1]) != hand.about["project"] or desk.repo_of(world, line) != hand.about["piece"]["repo"]:
+                continue
+            owner = who_hears.brought(world, line.sender, neighbours.address(lead), at, unit=unit, tip=tip)
+            item = hand._replace(unit=unit, lead=owner, about={**hand.about, "said": at})
+            if not self.held(item._replace(thread=to[1])):
+                group.ready = item
+        return result
 
     def share_key(self, hand: Hand, one: Reading) -> str:
         submitted = float(hand.about.get("said", hand.at))
@@ -1063,7 +1151,40 @@ class _Go:
         _notes(self.state, hand, about={**about, "checked": later})
         return False
 
+    def deliver(self, hand: Hand, one: Reading | None) -> None:
+        current, groups = self.deliveries
+        group = groups.get((hand.thread, hand.tip))
+        if group is None or current.its.of(hand.tip) != one:
+            self.rests(hand, readings.UNKNOWN, self.now + AGAIN_S, receiving=True)
+            return
+        if not group.pending:
+            self.over(hand, None, receiving=True)
+            return
+        if not one or hand.about["sharing"] != _source(self.here, hand.about["project"], one):
+            _notes(self.state, hand, receiving=True, why=readings.UNKNOWN, due=self.now + AGAIN_S)
+            return
+        item = group.ready
+        if not item or one.state not in (GO, FIX) or not current.shares(item, one):
+            self.rests(hand, "", self.now + 30, receiving=True)
+            return
+        with readings.writing(self.state) as db:
+            if not db.execute(
+                "DELETE FROM reading_shares WHERE thread=? AND tip=? AND unit=? AND at=? AND source=?",
+                (item.thread, item.tip, item.unit, item.about["said"], item.about["sharing"]),
+            ).rowcount:
+                return
+        if group.pending > 1:
+            self.rests(hand, "", self.now + SHORT_S, receiving=True)
+        else:
+            self.over(hand, None, receiving=True)
+
     def one(self, hand: Hand) -> None:
+        if hand.about.get("sharing") and not hand.over:
+            try:
+                self.deliver(hand, self.its.of(hand.tip))
+            except readings.broken():
+                self.rests(hand, readings.UNKNOWN, self.now + AGAIN_S, receiving=True)
+            return
         lead = who_hears.brought(
             self.its.world,
             (self.here, hand.thread),
