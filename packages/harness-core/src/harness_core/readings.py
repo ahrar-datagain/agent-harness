@@ -237,6 +237,8 @@ type _HandIn = tuple[str, Address, float, str]
 class ReviewedHand(NamedTuple):
     project_id: str
     mends: dict[str, list[str]]
+    prompt: str
+    history: str
 
 
 type Reviewed = dict[tuple[str, str], ReviewedHand]
@@ -675,12 +677,18 @@ class Piece(NamedTuple):
     mends: Mapping[str, Sequence[str]] | None = None
 
 
+class Correction(NamedTuple):
+    order: Reading
+    commit: str
+    point: str
+
+
 class Earlier(NamedTuple):
     order: Reading
     first: str
     second: str
     refused: Reading | None = None
-    third: str = ""
+    following: tuple[Correction, ...] = ()
     project_name: str = ""
 
 
@@ -799,7 +807,8 @@ def recheck(its: Known, mine: Address, before: Sequence[Reading], repair: Repair
         return Repair(why=UNKNOWN)
     if repair.earlier and repair.earlier.refused:
         decisions = [one for one in before if one.state in (GO, FIX)]
-        if decisions[-3:] != [repair.earlier.order, repair.earlier.refused, old]:
+        required = [repair.earlier.order, repair.earlier.refused, *(step.order for step in repair.earlier.following)]
+        if decisions[-len(required) :] != required:
             return Repair(why=UNKNOWN)
     if latest and latest.state == FIX:
         if old and old.reader != latest.reader:
@@ -884,7 +893,7 @@ def chosen(
     return Step(
         *("", None, {**got.target, **there}, got, old if same else None),
         last=old or latest,
-        had=_looked(verdicts),
+        had=looked(verdicts),
         drops=tuple(one.id for one in before if one.state == OPEN and not one.began),
         gives_up=tuple(one.id for one in [*before, *([last] if last else [])] if one.why == GIVEN_UP),
         round=rounds(latest if repair.successor else ended) + 1,
@@ -901,7 +910,7 @@ def matches(target: Row, place: Place) -> bool:
     )
 
 
-def _looked(verdicts: Iterable[Reading]) -> tuple[str, ...]:
+def looked(verdicts: Iterable[Reading]) -> tuple[str, ...]:
     return tuple(one.tip for one in verdicts if not anew(one))
 
 

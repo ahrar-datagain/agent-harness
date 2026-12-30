@@ -287,21 +287,47 @@ def answered(ask: Row, state: Path | None = None) -> Row:
     issued: dict[str, str] = ask.get("issued", {})
     assigned: dict[str, tuple[str, str, float]] = {}
     projects: set[Key] = set()
-    if (issued or ask.get("assignment")) and state:
+    chain: dict[str, str] = ask.get("chain", {})
+    receipts: dict[str, str] = {}
+    if (issued or ask.get("assignment") or chain) and state:
         with suppress(*readings.broken()):
             projects = projects_here(state)
-            assigned = assignments(state, names)
+            assigned = assignments(state, names, local=bool(chain))
+            if chain:
+                from harness_core import review_replacement
+
+                receipts = review_replacement.received(state, names)
+    if chain and (not ask.get("history") or names != receipts.keys() or names != chain.keys()):
+        return {}
     offered = {project for project, repo in projects if repo == ask["repo"]}
     seen: set[str] = set()
     found: Row = {}
     records: Row = {}
     confirmed: set[str] = set()
     last = local = ""
+    sequence: defaultdict[str, list[str]] = defaultdict(list)
     for name, project, title, root, checkout, run, ordinal, status, start, asked, prompt, message, answer in rows:
         prompt = prompt or ""
         again = prompt.startswith(who_hears.OURS) and prompt.endswith("Write it again in its form, under the same heading.")
         id_ = last if again else readings.marked(prompt) if prompt.startswith("[reading ") else ""
         last = ""
+        if chain:
+            if (
+                id_ not in orders
+                or orders[id_].thread != name
+                or name not in assigned
+                or asked != run
+                or again
+                or status != "completed"
+                or not answer
+                or (project, ask["repo"]) not in projects
+            ):
+                return {}
+            lead, called, since = assigned[name]
+            stamp = digest([lead, called, ask["repo"], project, threads.one_line(title, 80), receipts[name]])
+            if not 0 < since <= orders[id_].began or stamp != chain[name] or ordinal != len(sequence[name]) + 1 or ordinal == 1 and name != readings.OURS + id_:
+                return {}
+            sequence[name].append(id_)
         if id_ not in orders or (order := orders[id_]).thread != name:
             if ask.get("history") and prompt.startswith("[reading ") and status == "completed":
                 return {}
@@ -360,6 +386,10 @@ def answered(ask: Row, state: Path | None = None) -> Row:
             confirmed.add(id_)
             stamp = digest([stamp, issued[id_], assigned[name]])
         found[id_] = [[number, stamp] for number in matches]
+    if chain:
+        if found.keys() != orders.keys() or seen != orders.keys():
+            return {}
+        return {**reply, "records": records, "sequence": dict(sequence)}
     if ask.get("history"):
         return {**reply, "records": {key: records[key] for key in found if key in records}, "last": last, "assignment": ask.get("assignment")}
     return {
@@ -621,6 +651,71 @@ def recover(
                     if issuer_projects is not None and verified_order.earlier:
                         issuer_projects[id_] = verified_order.project_name
                 result[repo, number].append(source)
+    return result
+
+
+def successive(
+    state: Path, its: readings.Known, hand: readings.Hand, earlier: readings.Earlier, called: str, there: Callable[[str, Row], Row]
+) -> dict[str, tuple[readings.Piece, str, str]]:
+    orders = {step.order.id: step.order for step in earlier.following}
+    repo = hand.about["piece"]["repo"]
+    rows, raw = historical_orders(state, {repo}, its.world.at - readings.KEPT_S, orders)
+    peers = kept_messages.places(state)
+    here = its.world.here
+    readers = {join(o.reader) for o in orders.values()}
+    selected = sorted((row for row in rows if row[6] in readers), key=lambda row: row[17])
+    if [row[0] for row in selected] != list(orders):
+        return {}
+    requests: dict[str, Row] = {}
+    pieces_by_id: dict[str, readings.Piece] = {}
+    by_thread: defaultdict[str, list[str]] = defaultdict(list)
+    previous = earlier.refused
+    for row in selected:
+        id_, writer, _, base, tip, vote, reader, began, ended, target, found, project, ticket, at, said, lead, unit, when, folder, form = row
+        one = orders[id_]
+        machine, name = one.reader
+        if (
+            not called
+            or (machine != here and machine not in peers)
+            or not previous
+            or previous.ended >= said
+            or (writer, project, ticket, lead, unit, folder)
+            != (hand.thread, hand.about["project"], hand.about["ticket"], join(hand.lead), hand.unit, selected[0][18])
+            or (base, tip, vote, reader, began, ended, at, when, form)
+            != (one.base, one.tip, one.state, join(one.reader), one.began, one.ended, one.handed, one.at, one.form)
+            or json.loads(target) != one.target
+            or json.loads(found) != one.found
+            or one.target.get("environmentId", machine) != machine
+            or ended > hand.about["said"]
+            or not rooted(folder)
+        ):
+            return {}
+        previous = one
+        request = requests.setdefault(machine, dict(machine=machine, repo=repo, history=True, chain={}, orders={}, wanted={}))
+        if one.receipt:
+            reviewed = its.reviewed[writer, tip]
+            request["chain"][name] = digest([join(one.writer), "" if machine == here else called, repo, reviewed.project_id, earlier.project_name, one.receipt])
+        if name not in request["chain"]:
+            return {}
+        by_thread[name].append(id_)
+        request["orders"][id_] = Order(name, tip, base, vote, began, ticket, unit, one.target.get("projectId", ""), digest(one.found))
+        if form:
+            request.setdefault("forms", {})[id_] = form
+        fields = json.loads(raw[id_])
+        pieces_by_id[id_] = readings.Piece(**(fields | {"folder": Path(folder)}))
+    result: dict[str, tuple[readings.Piece, str, str]] = {}
+    for machine, request in requests.items():
+        reply = there(machine, {"do": "reader-stands", "readers": [], "evidence": request}).get("evidence", {})
+        if (
+            reply.get("request") != digest(request)
+            or reply.get("forms") != request.get("forms")
+            or reply.get("sequence") != {name: by_thread[name] for name in request["chain"]}
+            or reply["records"].keys() != request["orders"].keys()
+        ):
+            return {}
+        for id_, records in reply["records"].items():
+            ((_, prompt, answer),) = records
+            result[id_] = pieces_by_id[id_], prompt, answer
     return result
 
 
