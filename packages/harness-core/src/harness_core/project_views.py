@@ -77,8 +77,9 @@ def _homes(state: Path) -> dict[str, Path]:
     return {repo: root for repo, root in older.repositories(state).items() if root.is_dir()}
 
 
-def _drawings(state: Path) -> list[Project]:
-    homes = _homes(state)
+def _drawings(state: Path, homes: dict[str, Path] | None = None) -> list[Project]:
+    if homes is None:
+        homes = _homes(state)
     found: list[Project] = []
     new = set[str]()
     for at in _drawn(state):
@@ -106,10 +107,42 @@ def _drawings(state: Path) -> list[Project]:
 
 
 def projects(state: Path) -> list[Project]:
+    from harness_core.where_shared import _group, _tips, _valid  # pyright: ignore[reportPrivateUsage]
+
+    homes = _homes(state)
     best: dict[str, Project] = {}
-    for one in sorted(_drawings(state), key=lambda x: (-len(x.repos), -x.made)):
+    for one in sorted(_drawings(state, homes), key=lambda x: (-len(x.repos), -x.made)):
         if not any(one.repos.keys() <= other.repos.keys() for other in best.values()):
             best.setdefault(one.name, one)
+    alone: dict[str, Project] = {}
+    for one in best.values():
+        if len(one.commits) == 1 and one.made > 0:
+            repo = next(iter(one.commits))
+            if one.repos == {repo: ""}:
+                alone[repo] = one
+    if not alone or len(homes) < 2:
+        return sorted(best.values())
+    known = {_group(one.commits, kind) for one in best.values() for kind in ("parts", "ways")}
+    for at in (state / "where" / "ours").glob("*.last"):
+        if at.stem in known:
+            continue
+        with suppress(*_BROKEN, AttributeError, RecursionError):
+            row = cast(Row, files.read_state(at))
+            prefixes = cast(dict[str, str], row["prefixes"])
+            if row.get("busy") or len(prefixes) < 2 or not prefixes.keys() <= homes.keys():
+                continue
+            overlap = alone.keys() & prefixes.keys()
+            if not overlap or not all(prefix.endswith("/") for prefix in prefixes.values()):
+                continue
+            tips = _tips(row)
+            if at.stem != _group(tips, "parts") or not _valid(row, "parts", tips, exact=True):
+                continue
+            for repo in overlap:
+                one = alone[repo]
+                if one.made < row["made"] and one.commits[repo] == tips[repo]:
+                    del best[one.name], alone[repo]
+        if not alone:
+            break
     return sorted(best.values())
 
 
