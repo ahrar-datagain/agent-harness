@@ -5,10 +5,13 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Final, NamedTuple
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from harness_core import calm_git, screen
 from harness_core.errors import HarnessError
+
+if TYPE_CHECKING:
+    from ast_grep_py import SgNode
 
 type Key = tuple[str, str]
 type Lines = tuple[int, int]
@@ -84,12 +87,26 @@ _WEIGHTS: Final = {"relative": 1.0, "rare": 1.0, "lines": 1.0, "calls": 0.5}
 _SAME_FILE: Final = 0.3
 
 
+class Load(NamedTuple):
+    path: str
+    names: tuple[tuple[str, str], ...]
+    namespace: str
+    top: bool
+
+    def targets(self) -> tuple[str, ...]:
+        if is_program(self.path):
+            return (self.path,)
+        return tuple(f"{self.path}.{ext}" for ext in _CODE if not ext.startswith("py"))
+
+
 class Place(NamedTuple):
     path: str
     name: str
     line: int
     names: frozenset[str]
     told: frozenset[str]
+    loads: tuple[Load, ...] = ()
+    local: frozenset[str] = frozenset()
 
 
 class Found(NamedTuple):
@@ -212,21 +229,27 @@ def _python_remarks(text: str) -> Iterator[tuple[int, int]]:
                 yield part.span()
 
 
-def _script_remarks(path: str, text: str) -> Iterator[tuple[int, int]]:
-    from ast_grep_py import Rule, SgRoot
+def _script_root(path: str, text: str) -> SgNode:
+    from ast_grep_py import SgRoot
 
     language = "javascript"
     if path.lower().endswith((".ts", ".cts", ".mts")):
         language = "typescript"
     elif path.lower().endswith(".tsx"):
         language = "tsx"
+    return SgRoot(text, language).root()
+
+
+def _script_remarks(path: str, text: str) -> Iterator[tuple[int, int]]:
+    from ast_grep_py import Rule
+
     literals: list[Rule] = [{"kind": "string"}, {"kind": "template_string"}]
     rules: list[Rule] = [
         {"kind": "comment"},
         {"kind": "hash_bang_line"},
         {"kind": "expression_statement", "has": {"any": literals}},
     ]
-    for node in SgRoot(text, language).root().find_all(any=rules):
+    for node in _script_root(path, text).find_all(any=rules):
         if node.kind() == "expression_statement":
             if node.text()[1:].startswith("use ") or node.find(kind="template_substitution"):
                 continue
@@ -323,6 +346,48 @@ def _script(lines: Sequence[str], raw: Sequence[str]) -> list[tuple[int, str]]:
     return found
 
 
+def _loads(path: str, text: str, local: dict[int, set[str]]) -> dict[int, list[Load]]:
+    found = defaultdict[int, list[Load]](list)
+    if not re.search(r"\bimport\s*\(", text):
+        return found
+    root = _script_root(path, text)
+    for call in root.find_all(kind="call_expression", has={"kind": "import"}):
+        args = call.field("arguments")
+        target = next((x for x in args.named_children() if x.kind() != "comment"), None) if args else None
+        if not target or target.kind() not in ("string", "template_string") or target.find(kind="template_substitution"):
+            continue
+        spec = target.text()[1:-1]
+        if not spec.startswith("."):
+            continue
+        source = posixpath.normpath(posixpath.join(posixpath.dirname(path), spec))
+        names, namespace = dict[str, str](), ""
+        parent = call.parent()
+        while parent and parent.kind() in ("await_expression", "parenthesized_expression"):
+            parent = parent.parent()
+        line = call.range().start.line + 1
+        top = False
+        if parent and parent.kind() == "variable_declarator" and (binding := parent.field("name")):
+            line = parent.range().start.line + 1
+            top = not any(node.kind() in ("statement_block", "arrow_function") for node in parent.ancestors())
+            if binding.kind() == "object_pattern":
+                for item in binding.named_children():
+                    if item.kind() == "shorthand_property_identifier_pattern":
+                        names[item.text()] = item.text()
+                    elif (key := item.field("key")) and (value := item.field("value")):
+                        names[value.text()] = key.text()
+            elif binding.kind() == "identifier":
+                namespace = binding.text()
+        elif parent and parent.kind() == "member_expression" and (prop := parent.field("property")):
+            names[prop.text()] = prop.text()
+        found[line].append(Load(source, tuple(names.items()), namespace, top))
+    if any(link.top for row in found.values() for link in row):
+        for declaration in root.find_all(any=[{"kind": "formal_parameters"}, {"kind": "variable_declarator"}]):
+            binding = declaration.field("name") or declaration
+            for term in binding.find_all(any=[{"kind": "identifier"}, {"kind": "shorthand_property_identifier_pattern"}]):
+                local.setdefault(term.range().start.line + 1, set()).add(term.text())
+    return found
+
+
 class File(NamedTuple):
     lines: list[str]
     places: list[tuple[Place, list[Lines]]]
@@ -332,9 +397,13 @@ def read(path: str, text: str) -> File:
     lines = _plain(path, text).split("\n")
     raw = () if _is_python(path) else text.removeprefix("\ufeff").split("\n")
     starts = _python(lines) if _is_python(path) else _script(lines, raw)
+    local: dict[int, set[str]] = {}
+    loads = _loads(path, text, local) if raw else {}
     ends = [*(n - 1 for n, _ in starts[1:]), len(lines)][: len(starts)]
     found: dict[str, tuple[int, list[Lines], set[str]]] = {}
     for (n, name), end in zip(starts, ends, strict=True):
+        if not name and n in loads:
+            name = f"import {loads[n][0].path}"
         if not name:
             continue
         while end > n and not lines[end - 1].strip():
@@ -349,14 +418,16 @@ def read(path: str, text: str) -> File:
         names = code | told
         tests = sum(one.startswith("test_") for one in names)
         if tests < 3 or 2 * tests < len(names):
-            one = Place(path, name, n, frozenset(names), frozenset(told - code))
+            imports = tuple(link for a, b in at for line in range(a, b + 1) for link in loads.get(line, ())) if loads else ()
+            hidden = frozenset(m for a, b in at for line in range(a, b + 1) for m in local.get(line, ())) if local else frozenset[str]()
+            one = Place(path, name, n, frozenset(names), frozenset(told - code), imports, hidden)
             places.append((one, at))
     return File(lines, places)
 
 
 _BRINGS_PYTHON: Final = re.compile(r"^[ \t]*(?:from[ \t]+([.\w]+)[ \t]+import[ \t]*(\([^)]{0,20000}+\)|[^\n]*)|import[ \t]+([^\n]+))", re.M)
 _BRINGS_SCRIPT: Final = re.compile(
-    r"^(?:import|export)\b([^;\"'`()]{0,20000}+)[\"']([^\"'\n]{1,300})[\"']|\b(?:import|require)\(\s*[\"'`]([^\"'`\n]{1,300})[\"'`]", re.M
+    r"^(?:import|export)\b([^;\"'`()]{0,20000}+)[\"']([^\"'\n]{1,300})[\"']|\brequire\(\s*[\"'`]([^\"'`\n]{1,300})[\"'`]\s*\)", re.M
 )
 
 
@@ -594,10 +665,20 @@ def compare(places: Mapping[Key, Place], work: Changed) -> tuple[list[tuple[str,
             tuple(shares[:4]),
         )
 
-    return new, [found(key) for key in order if key[1] not in asked]
+    loaded = {
+        key: Found(one.path, one.name, one.line, "", target, ())
+        for key, one in places.items()
+        if key not in work.places
+        for link in one.loads
+        for target in link.targets()
+        if target in work.files
+    }
+    return new, [*loaded.values(), *(found(key) for key in order if key not in loaded and key[1] not in asked)]
 
 
 def why(one: Found) -> str:
+    if not one.like and one.like_path:
+        return f"loads {screen.name(one.like_path)}."
     if not one.like:
         return "has a name in common with the changed lines."
     said = f"like {screen.name(one.like)}"

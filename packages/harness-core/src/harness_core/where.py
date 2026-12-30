@@ -822,9 +822,14 @@ def _file_place(maps: Sequence[Map], path: str) -> Place:
     if len(maps) != 1 or not path or COPIED.search(path):
         raise NoAnswer("where_no_place")
     [one] = maps
-    row = one.db.execute(
-        "SELECT id, lines, exports FROM files WHERE path = ? AND EXISTS (SELECT 1 FROM does WHERE place = -files.id)",
+    users = one.db.execute(
+        "SELECT f.path, p.name, p.a FROM names n JOIN through x ON x.of = n.id AND x.name = 0"
+        " JOIN places p ON p.id = x.place JOIN files f ON f.id = p.file WHERE n.name = ? AND f.path <> n.name ORDER BY f.path, p.a",
         (path,),
+    ).fetchall()
+    row = one.db.execute(
+        "SELECT id, lines, exports FROM files WHERE path = ? AND (? OR EXISTS (SELECT 1 FROM does WHERE place = -files.id))",
+        (path, bool(users)),
     ).fetchone()
     if not row:
         raise NoAnswer("where_no_place")
@@ -834,7 +839,7 @@ def _file_place(maps: Sequence[Map], path: str) -> Place:
         raise NoAnswer("where_no_place")
     doc = where_says.lookup(one.sentences, {(path, ""): exports}, note=True).get((path, ""), "")
     uses = where_steps.file_uses(one.db, file, (path, lines, exports))
-    return Place(repo, path, "", 1, lines, doc, uses, [], code)
+    return Place(repo, path, "", 1, lines, doc, uses, users, code)
 
 
 def show(maps: Sequence[Map], said: str) -> list[Place]:

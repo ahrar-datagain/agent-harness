@@ -3,13 +3,14 @@ import re
 import sqlite3
 import sys
 import threading
+from collections import defaultdict
 from collections.abc import Collection, Iterable, Iterator
 from pathlib import Path
 from typing import Final, NamedTuple, cast
 
 from harness_core import calm_git, reach, screen, where_facts, where_says
 
-FORM: Final = 8
+FORM: Final = 9
 SAID: Final = 4000
 _WORN: Final = 1.25
 _TOGETHER: Final = 30
@@ -18,14 +19,15 @@ _TABLES: Final = """
 CREATE TABLE about(name TEXT PRIMARY KEY, said) WITHOUT ROWID;
 CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE, module INT, blob TEXT, lines INT, exports TEXT);
 CREATE INDEX files_module ON files(module);
-CREATE TABLE brings(file INT, name INT, of INT, PRIMARY KEY(file, name, of)) WITHOUT ROWID;
+CREATE TABLE brings(file INT, name INT, of INT, via TEXT, PRIMARY KEY(file, name, of)) WITHOUT ROWID;
 CREATE TABLE places(id INTEGER PRIMARY KEY, file INT, name TEXT, last INT, a INT, b INT, size INT, source TEXT);
 CREATE INDEX places_file ON places(file);
 CREATE INDEX places_last ON places(last, file);
 CREATE TABLE names(id INTEGER PRIMARY KEY, name TEXT UNIQUE, defined INT DEFAULT 0, used INT DEFAULT 0);
 CREATE TABLE uses(name INT, place INT, PRIMARY KEY(name, place)) WITHOUT ROWID;
 CREATE INDEX uses_place ON uses(place);
-CREATE TABLE through(place INT, name INT, of INT, PRIMARY KEY(place, name, of)) WITHOUT ROWID;
+CREATE TABLE through(place INT, name INT, of INT, via TEXT, PRIMARY KEY(place, name, of)) WITHOUT ROWID;
+CREATE INDEX loads ON through(of, place) WHERE name = 0;
 CREATE TABLE weak(place INT, name INT, PRIMARY KEY(place, name)) WITHOUT ROWID;
 CREATE TABLE does(place INT, what TEXT, name TEXT, more TEXT, PRIMARY KEY(place, what, name, more)) WITHOUT ROWID;
 CREATE INDEX does_what ON does(what, name);
@@ -163,6 +165,62 @@ class _File(NamedTuple):
     brings: frozenset[tuple[str, str]]
     places: tuple[_Place, ...]
     alone: frozenset[where_facts.Fact]
+    via: frozenset[tuple[str, str]]
+
+
+class _Refs(NamedTuple):
+    plain: set[str]
+    fields: set[tuple[str, str]]
+    hidden: set[str]
+
+
+def _python_refs(path: str, text: str, whole: reach.File, via: dict[str, str]) -> dict[str, _Refs]:
+    import ast
+    import symtable
+
+    text = text.removeprefix("\ufeff")
+    try:
+        tree = ast.parse(text)
+        scopes = symtable.symtable(text, path, "exec").get_children()
+    except SyntaxError, ValueError, RecursionError:
+        return {}
+    owner = {n: place.name for place, spans in whole.places for a, b in spans for n in range(a, b + 1)}
+    local, visible = defaultdict[str, set[str]](set), defaultdict[str, set[str]](set)
+    while scopes:
+        scope = scopes.pop()
+        scopes.extend(scope.get_children())
+        if (name := owner.get(scope.get_lineno())) and scope.get_type() == symtable.SymbolTableType.FUNCTION:
+            for symbol in scope.get_symbols():
+                if symbol.is_global() or symbol.is_imported():
+                    visible[name].add(symbol.get_name())
+                else:
+                    local[name].add(symbol.get_name())
+    refs = {place.name: _Refs(set(), set(), local[place.name] - visible[place.name]) for place, _ in whole.places}
+    modules = set[str]()
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom) and statement.module and not statement.level:
+            modules.add(statement.module)
+            modules.update(f"{statement.module}.{a.name}" for a in statement.names if a.name != "*")
+        elif isinstance(statement, ast.Import):
+            modules.update(a.name for a in statement.names)
+    for module in modules:
+        short = module.rpartition(".")[2]
+        via[short] = "*" if short in via or short == module else f"*/{module.replace('.', '/')}.py*"
+    aliases = {a.asname: a.name for s in tree.body if isinstance(s, ast.ImportFrom) for a in s.names if a.asname}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (name := owner.get(node.lineno)) and name.rpartition(".")[2] == node.name:
+            for expr in (*node.decorator_list, *node.args.defaults, *node.args.kw_defaults):
+                if expr:
+                    refs[name].hidden.difference_update(item.id for item in ast.walk(expr) if isinstance(item, ast.Name))
+        if not isinstance(node, (ast.Name, ast.Attribute)) or not (name := owner.get(node.lineno)):
+            continue
+        ref = refs[name]
+        if isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Load) and node.id not in ref.hidden:
+                ref.plain.add(aliases.get(node.id, node.id))
+        else:
+            ref.fields.add((node.value.id if isinstance(node.value, ast.Name) else "", node.attr))
+    return refs
 
 
 def _parse(path: str, text: str) -> _File:
@@ -172,29 +230,56 @@ def _parse(path: str, text: str) -> _File:
     stands: dict[str, set[str]] = {name: {name} for name, _ in some}
     for name, of in some:
         stands[name].add(of)
+    imports = [link for one, _ in whole.places for link in one.loads]
+    imported = {alias: (name, link.targets()) for link in imports if link.top for alias, name in link.names}
+    for link in imports:
+        if link.namespace and link.top:
+            stands[link.namespace] = set(link.targets())
     left = set(range(1, len(lines) + 1))
     own = {one.name for one, _ in whole.places}
     mine = stands.keys() | {name.rpartition(".")[2] for name in own}
-    short = {name for name in (*own, *stands) if len(name) < 4}
+    via: dict[str, str] = {}
+    refs = _python_refs(path, text, whole, via) if path.lower().endswith((".py", ".pyi")) else {}
     for one, at, body, code in _bodies(path, lines, whole):
         a, b = at[0]
         left.difference_update(*(range(n, m + 1) for n, m in at))
         source = where_says.key(code)
-        goes = {(n, of) for m, n in _THROUGH.findall(body) if n in one.names or len(n) < 4 for of in stands.get(m, ()) if of}
+        ref = refs.get(one.name)
+        if not ref:
+            bare = reach.bare(path, body)
+            ref = _Refs((set(_PLAINLY.findall(bare)) | set(_SHORT.findall(bare))) - one.local, set(_THROUGH.findall(bare)), set(one.local))
+        plain = mine & ref.plain
+        goes = {(n, of) for m, n in ref.fields if m not in ref.hidden for of in stands.get(m, ()) if of}
         if "getattr(" in body:
-            goes |= {(n, of) for m, n in _BY_NAME.findall(body) for of in stands.get(m, ()) if of}
-        if short:
-            called = _SHORT.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at))
-            goes |= {(n, of) for n in short.intersection(called) for of in ((reach.module(path),) if n in own else stands[n]) if of and n != one.name}
-        weak: frozenset[str] = frozenset()
-        if maybe := one.names & mine - {n for n, _ in goes}:
-            plain = set(_PLAINLY.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at)))
-            weak = frozenset(maybe - plain)
+            goes |= {(n, of) for m, n in _BY_NAME.findall(body) if m not in ref.hidden for of in stands.get(m, ()) if of}
+        for link in one.loads:
+            members = {name for _, name in link.names}
+            if link.namespace:
+                members.update(name for m, name in ref.fields if m == link.namespace)
+            goes.update((name, target) for target in link.targets() for name in members)
+        for alias in imported.keys() & ref.plain:
+            name, targets = imported[alias]
+            goes.update((name, target) for target in targets)
+        owner = one.name.rpartition(".")[0]
+        for m, n in ref.fields:
+            if m in ("self", "cls") and (method := f"{owner}.{n}") in own:
+                goes.add((n, method))
+        qualified = {n for n, _ in goes}
+        for name in plain:
+            if name not in qualified and len(name) >= 4:
+                continue
+            if name in own:
+                goes.add((name, path))
+            else:
+                goes.update((name, of) for of in stands.get(name, ()) if of and of != name)
+        names = (one.names - ref.hidden - mine) | plain | {n for _, n in ref.fields if n in mine} | {n for n, _ in goes}
+        weak = names & mine - plain - qualified
+        goes.update(("", target) for link in one.loads for target in link.targets())
         terms = _body_words(path, body[:60_000])
-        places.append(_Place(one.name, a, b, source, one.names, frozenset(goes), weak, where_facts.of(path, body, some), terms))
+        places.append(_Place(one.name, a, b, source, names, frozenset(goes), weak, where_facts.of(path, body, some), terms))
     alone = where_facts.alone(path, "\n".join(lines[n - 1] for n in sorted(left) if lines[n - 1]))
-    exports = where_says.exports({p.name: p.source for p in places})
-    return _File(len(lines), exports, some, tuple(places), alone)
+    exports = where_says.exports({p.name: p.source for p in places if not p.name.startswith("import ")})
+    return _File(len(lines), exports, some, tuple(places), alone, frozenset(via.items()))
 
 
 _KEEP_BYTES: Final = 16 * 1024 * 1024
@@ -229,7 +314,8 @@ def _take(
     uses: list[tuple[int, frozenset[str]]] = []
     known: list[tuple[int, str, str, str, int, str]] = []
     brings: list[tuple[int, frozenset[tuple[str, str]]]] = []
-    through: list[tuple[int, str, str]] = []
+    through: list[tuple[int, str, str, str]] = []
+    via: dict[int, dict[str, str]] = {}
     words: list[tuple[int, str, str, str]] = []
     does: list[tuple[int, str, str, str]] = []
     weak: list[tuple[int, str]] = []
@@ -249,6 +335,7 @@ def _take(
             left -= size
         known.append((file, path, reach.module(path), blob, parsed.lines, parsed.exports))
         brings.append((file, parsed.brings))
+        via[file] = dict(parsed.via)
         said_path = apart(path)
         for one in parsed.places:
             place += 1
@@ -264,7 +351,7 @@ def _take(
                 )
             )
             uses.append((place, one.names))
-            through += [(place, n, of) for n, of in one.through]
+            through += [(place, n, of, via[file].get(of, "*")) for n, of in one.through]
             weak += [(place, n) for n in one.weak]
             does += [(place, fact.what, fact.name, fact.more) for fact in one.facts]
             words.append((place, apart(one.name), said_path, one.words))
@@ -276,17 +363,17 @@ def _take(
         (
             *(n for _, names in uses for n in names),
             *(n for _, some in brings for both in some for n in both if n),
-            *(n for _, *both in through for n in both),
+            *(n for _, name, of, _ in through for n in (name, of) if n),
             *(row[2].rpartition(".")[2] for row in rows),
             *(row[2] for row in known),
         ),
     )
     db.executemany("INSERT INTO files VALUES(?,?,?,?,?,?)", [(i, path, ids[module], *rest) for i, path, module, *rest in known])
-    db.executemany("INSERT INTO brings VALUES(?,?,?)", [(i, ids[n], ids[of] if of else 0) for i, some in brings for n, of in some])
+    db.executemany("INSERT INTO brings VALUES(?,?,?,?)", [(i, ids[n], ids[of] if of else 0, via[i].get(of, "*")) for i, some in brings for n, of in some])
     named = [(i, f, name, ids[name.rpartition(".")[2]], a, b, size, source) for i, f, name, a, b, size, source in rows]
     db.executemany("INSERT INTO places VALUES(?,?,?,?,?,?,?,?)", named)
     db.executemany("INSERT INTO uses VALUES(?,?)", sorted((ids[n], i) for i, names in uses for n in names))
-    db.executemany("INSERT INTO through VALUES(?,?,?)", [(i, ids[n], ids[of]) for i, n, of in through])
+    db.executemany("INSERT INTO through VALUES(?,?,?,?)", [(i, ids[n] if n else 0, ids[of], pattern) for i, n, of, pattern in through])
     db.executemany("INSERT INTO weak VALUES(?,?)", [(i, ids[n]) for i, n in weak])
     db.executemany("INSERT INTO does VALUES(?,?,?,?)", does)
     db.executemany("INSERT INTO words(rowid, name, path, body) VALUES(?,?,?,?)", words)
@@ -337,12 +424,18 @@ def make(db: sqlite3.Connection, repo: Path, commit: str) -> None:
     db.execute("COMMIT")
 
 
-_FROM_B: Final = """(x.of = f.module OR EXISTS(SELECT 1 FROM files g JOIN brings v ON v.file = g.id AND v.name = f.module
-    WHERE g.module = x.of AND NOT EXISTS(SELECT 1 FROM places o WHERE o.last = n.id AND o.file = g.id)))"""
-SURE: Final = f"""(a.file = b.file
-OR EXISTS(SELECT 1 FROM through x JOIN files f ON f.id = b.file WHERE x.place = a.id AND x.name = n.id AND {_FROM_B})
-OR NOT EXISTS(SELECT 1 FROM places o WHERE o.last = n.id AND o.file = a.file)
-    AND EXISTS(SELECT 1 FROM brings x JOIN files f ON f.id = b.file WHERE x.file = a.file AND x.name = n.id AND {_FROM_B}))"""
+_FROM_B: Final = """(x.of = f.module AND '/' || replace(f.path, '/__init__.py', '.py') GLOB x.via OR x.of = (SELECT id FROM names WHERE name = f.path)
+    OR EXISTS(SELECT 1 FROM files g JOIN brings v ON v.file = g.id AND v.name = n.id AND v.of = f.module
+    WHERE g.module = x.of AND '/' || replace(g.path, '/__init__.py', '.py') GLOB x.via AND '/' || replace(f.path, '/__init__.py', '.py') GLOB v.via
+    AND NOT EXISTS(SELECT 1 FROM places o WHERE o.last = n.id AND o.file = g.id)))"""
+SURE: Final = f"""(CASE WHEN EXISTS(SELECT 1 FROM through x WHERE x.place = a.id AND x.name = n.id)
+THEN EXISTS(SELECT 1 FROM through x JOIN files f ON f.id = b.file WHERE x.place = a.id AND x.name = n.id
+    AND (b.name = n.name AND {_FROM_B} OR b.name <> n.name AND a.file = b.file AND x.of = (SELECT id FROM names WHERE name = b.name)))
+ELSE a.file = b.file AND b.name <> n.name
+OR b.name = n.name AND NOT EXISTS(SELECT 1 FROM weak w WHERE w.place = a.id AND w.name = n.id) AND (
+    a.file = b.file
+    OR NOT EXISTS(SELECT 1 FROM places o WHERE o.last = n.id AND o.file = a.file)
+        AND EXISTS(SELECT 1 FROM brings x JOIN files f ON f.id = b.file WHERE x.file = a.file AND x.name = n.id AND {_FROM_B})) END)"""
 
 
 def between_files(db: sqlite3.Connection) -> dict[tuple[str, str], float]:
@@ -354,11 +447,18 @@ def between_files(db: sqlite3.Connection) -> dict[tuple[str, str], float]:
     db.create_function("weight", 1, worth, deterministic=True)
     rows = db.execute(
         "WITH away AS MATERIALIZED (SELECT a.id AS place, n.id AS name FROM names n JOIN uses u ON u.name = n.id JOIN places a ON a.id = u.place"
-        " WHERE n.defined BETWEEN 1 AND 40 AND NOT EXISTS(SELECT 1 FROM places o WHERE o.last = n.id AND o.file = a.file))"
+        " WHERE n.defined BETWEEN 1 AND 40 AND (EXISTS(SELECT 1 FROM through x WHERE x.name=n.id AND x.place=a.id)"
+        " OR NOT EXISTS(SELECT 1 FROM places o WHERE o.last = n.id AND o.file = a.file)))"
         " SELECT one.path, other.path, sum(weight(n.used)) FROM away w JOIN places a ON a.id = w.place JOIN names n ON n.id = w.name"
-        f" JOIN places b ON b.last = n.id JOIN files one ON one.id = a.file JOIN files other ON other.id = b.file WHERE {SURE} GROUP BY 1, 2"
+        f" JOIN places b ON b.last = n.id JOIN files one ON one.id = a.file JOIN files other ON other.id = b.file WHERE a.file <> b.file AND {SURE} GROUP BY 1, 2"
     )
-    return {(one, other): much for one, other, much in rows}
+    result = {(one, other): much for one, other, much in rows}
+    for pair in db.execute(
+        "SELECT a.path, b.path FROM through x JOIN places p ON p.id=x.place JOIN files a ON a.id=p.file"
+        " JOIN names n ON n.id=x.of JOIN files b ON b.path=n.name WHERE x.name=0 AND a.id<>b.id"
+    ):
+        result.setdefault(pair, 1.0)
+    return result
 
 
 def known(db: sqlite3.Connection) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
