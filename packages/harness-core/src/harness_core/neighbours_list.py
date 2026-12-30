@@ -57,6 +57,7 @@ NEW: Final = (
     "orders and findings behind a return to a linked reader",
     "the latest progress report beside a hand-in",
     "the original order for a fresh review after verified closure",
+    "the original assignment behind each retained review verdict",
 )
 DOOR: Final = 17 + len(NEW)
 HANDED: Final = "handed"
@@ -587,6 +588,12 @@ def _commits(said: object) -> str:
     return said
 
 
+def _assignment(item: Any) -> tuple[str, list[Any]]:
+    key, row = item
+    thread, lead, repo, at, replacement = row
+    return _id(key), [_id(thread), _addresses(lead), _id(repo), _time(at), _id_or_none(replacement)]
+
+
 def said_of(row: Any) -> list[Any]:
     place, line, nth, unit, yes, ids, at, who, model = row
     about = _texts(400)(place), _number(line), _number(nth), _texts(60)(unit)
@@ -754,10 +761,12 @@ def plain(name: str, said: Row) -> Row:
                 "published": _ids(said["published"]),
             }
         if name in (READ, READ_BEFORE):
+            assignments = said.get("assignments")
             return {
                 "of": _texts(200)(said.get("of", "")),
                 "why": _texts(200)(said.get("why", "")),
                 "words": _list(said.get("words", []), said_of),
+                "assignments": dict(_those(list(cast(Row, assignments).items()), _assignment)) if isinstance(assignments, dict) else {},
             }
         if name == NUMBERS:
             return _numbers(said)
