@@ -44,6 +44,7 @@ _CHANGING: Final = (
     *("environment", "thread", "link", "title", "machine", "state", "finished"),
     "places",
 )
+_CLAIM_SCOPE: Final = {"kind": "workspace_path", "verifies_project_ownership": False}
 
 
 def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
@@ -176,9 +177,9 @@ def run_radar(argv: Sequence[str]) -> int:
         "who",
         parents=[sub_common],
         allow_abbrev=False,
-        help="Show owners for specific paths (or full status when no paths given).",
+        help="Show path claims and reported changes, or full status when no paths are given.",
     )
-    who_p.add_argument("paths", nargs="*", help="Optional path(s) to look up active Radar owners for.")
+    who_p.add_argument("paths", nargs="*", help="Workspace paths to check for active claims and reported changes.")
     who_p.add_argument(
         "--commit",
         nargs="+",
@@ -461,6 +462,7 @@ def run_radar(argv: Sequence[str]) -> int:
                             "goal": h.goal,
                             "source": h.source,
                             "claimed": h.path,
+                            "claim_scope": _CLAIM_SCOPE,
                         }
                         for h in holders
                     ],
@@ -470,6 +472,8 @@ def run_radar(argv: Sequence[str]) -> int:
         if as_json:
             print(json.dumps({"workspace": str(ws), "paths": results}))
         else:
+            if any(row["holders"] for row in results):
+                print(radar.LOCAL_CLAIM_NOTE)
             for row in results:
                 holders_list = cast(list[dict[str, Any]], row["holders"])
                 if not holders_list:
@@ -478,7 +482,7 @@ def run_radar(argv: Sequence[str]) -> int:
                     desc = ", ".join(
                         f"{h['thread_id']} ({h['provider']}" + (f", has {h['claimed']}/)" if h["claimed"] != row["path"] else ")") for h in holders_list
                     )
-                    print(f"  {row['path']}: {desc}")
+                    print(f"  {row['path']}: claimed by {desc}")
                 for one in cast(list[dict[str, Any]], row["changing"]):
                     where = ", ".join(one["places"]) or "the file"
                     way = neighbours.send(one["environment"], one["thread"], one["state"])
@@ -490,6 +494,8 @@ def run_radar(argv: Sequence[str]) -> int:
     if as_json:
         if not check:
             snap["leftovers"] = parity.display_snapshot(snap["leftovers"])
+        if snap["claimed_count"]:
+            snap = {**snap, "local_claim_scope": _CLAIM_SCOPE}
         print(json.dumps(snap))
     else:
         print(radar.format_radar_text(snap))

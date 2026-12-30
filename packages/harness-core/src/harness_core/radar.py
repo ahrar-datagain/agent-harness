@@ -1705,6 +1705,9 @@ def _format_repo_chip(r: dict[str, Any]) -> str:
     return f"{r['name']}@{r['branch']}{wt} ({r['dirty_count']} dirty{drift})"
 
 
+LOCAL_CLAIM_NOTE: Final = "Local claims cover workspace paths and do not verify ownership in the current project."
+
+
 def format_radar_text(data: dict[str, Any]) -> str:
     checkout = str(data.get("checkout", "root"))
     canon = str(data.get("canonical_workspace", data["workspace"]))
@@ -1736,6 +1739,8 @@ def format_radar_text(data: dict[str, Any]) -> str:
         lines.append(f"Repos: none {'that can be read' if some else 'detected'}")
     threads = cast(list[dict[str, Any]], data["threads"])
     lines.append(f"Claims: {data['claimed_count']} files across {len(threads)} active thread(s); {data['unclaimed_dirty_count']} unclaimed dirty file(s)")
+    if data["claimed_count"]:
+        lines.append(LOCAL_CLAIM_NOTE)
     others = cast(dict[str, int], data["other_checkouts"])
     if others["dirty"]:
         lines.append(f"Other checkouts: {others['dirty']} uncommitted file(s) in {others['count']}, {others['unclaimed']} unclaimed")
