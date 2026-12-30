@@ -238,29 +238,58 @@ def records(
     return pages, names
 
 
-def _safe(shots: Row, pictures: dict[str, bytes], names: re.Pattern[str], rules: leak.Ruleset) -> bool:
+def _read(pictures: dict[str, bytes]) -> dict[str, str]:
     import subprocess
 
-    text = shots["route"]
-    for kind in ("before", "fold"):
-        for _, image in shots[kind]:
+    if not pictures:
+        return {}
+    unique = list(dict.fromkeys(pictures.values()))
+    text: dict[bytes, str] = {}
+    with tempfile.TemporaryDirectory() as path:
+        for index, image in enumerate(unique):
+            (Path(path) / f"{index}.png").write_bytes(image)
+
+        def check(indices: range) -> None:
             try:
                 read = subprocess.run(
-                    ["tesseract", "stdin", "stdout"],
-                    input=pictures[image],
+                    ["tesseract", "stdin", "stdout", "-c", "stream_filelist=1"],
+                    cwd=path,
+                    input="".join(f"{index}.png\n" for index in indices).encode(),
                     capture_output=True,
-                    timeout=20,
+                    timeout=20 * len(indices),
                     check=True,
                 )
-            except (OSError, subprocess.SubprocessError) as exc:
-                print(
-                    f"Could not check the picture ({type(exc).__name__}).",
-                    file=sys.stderr,
-                )
-                shots["unreadable"] = True
-                return False
-            text += "\n" + read.stdout.decode()
-    return not names.search(text) and not leak.scan_text(rules, text).hits
+                pages = read.stdout.decode().split("\f")
+                if len(pages) == len(indices):
+                    text.update((unique[i], page) for i, page in zip(indices, pages, strict=True))
+                    return
+            except subprocess.CalledProcessError:
+                pass
+            except OSError, UnicodeError, subprocess.TimeoutExpired:
+                return
+            if len(indices) > 1:
+                half = len(indices) // 2
+                check(indices[:half])
+                check(indices[half:])
+
+        check(range(len(unique)))
+    return {name: text[image] for name, image in pictures.items() if image in text}
+
+
+def _files(shots: Row) -> list[str]:
+    return [name for kind in ("before", "fold") for _, name in shots[kind]]
+
+
+def _safe(row: Row, label: str, images: Collection[str], text: dict[str, str], names: re.Pattern[str], rules: leak.Ruleset, *, saved: bool = False) -> bool:
+    what = "The saved pictures" if saved else "The pictures"
+    if not all(image in text for image in images):
+        omitted(row, f"{what} could not be read.")
+        return False
+    words = "\n".join([label, *(text[image] for image in images)])
+    if names.search(words) or leak.scan_text(rules, words).hits:
+        omitted(row, f"{what} contained private text or machine names.")
+        return False
+    return True
 
 
 def machine_names(names: set[str]) -> re.Pattern[str]:
@@ -277,6 +306,9 @@ def make(project: str, pages: dict[str, Row], names: set[str], pictures: dict[st
     rules = leak.Ruleset.local(leak.Denylist.load_optional(paths.resolve().leak_denylist))
     pattern = machine_names(names)
     sites: dict[str, dict[str, bytes]] = {}
+    pending: dict[str, bytes] = {}
+    previous: dict[str, list[str]] = {}
+    locations: dict[str, tuple[str, str]] = {}
     for c, row in pages.items():
         shown = row["shown"]
         earlier = row.get("earlier", {})
@@ -293,13 +325,23 @@ def make(project: str, pages: dict[str, Row], names: set[str], pictures: dict[st
             row["replaced"] = earlier["receipt"]
         if board.unnoticed(shown.people) or (shown.now and not shown.before) or (row.get("receipt") and row["receipt"] == row["replaced"]):
             row.pop("shots", None)
+        locations[c] = site, old_title
+        if row.get("unreadable"):
+            omitted(row, "The pictures could not be read.")
+        if row.get("shots"):
+            pending.update((name, pictures[name]) for shots in row["shots"] for name in _files(shots))
+        elif (
+            earlier.get("url")
+            and earlier.get("words") == row.get("words")
+            and not (row.get("omitted") or getattr(shown, "rows", ()) or board.unnoticed(shown.people))
+            and row.get("receipt", earlier.get("receipt")) == earlier.get("receipt")
+        ):
+            previous[c] = _saved(paths.resolve().state / "changes" / site, row, pending)
+    text = _read(pending)
+    for c, row in pages.items():
+        site, old_title = locations[c]
         if shots := row.get("shots"):
-            if not _safe(shots, pictures, pattern, rules):
-                omitted(
-                    row,
-                    "The pictures could not be read." if shots.get("unreadable") else "The pictures contained private text or machine names.",
-                )
-                row.pop("shots")
+            row["shots"] = [s for s in shots if _safe(row, s["route"], _files(s), text, pattern, rules)]
         html = draw(row, rules, pattern)
         if html and old_title and leak.scan_text(rules, old_title).hits:
             omitted(
@@ -309,12 +351,11 @@ def make(project: str, pages: dict[str, Row], names: set[str], pictures: dict[st
             html = ""
         if not html:
             row["withdrawn"] = True
-            if earlier.get("url"):
+            if row.get("earlier", {}).get("url"):
                 sites.setdefault(site, {})[f"change-{c[:7]}.html"] = b""
             continue
-        if earlier.get("url") and earlier.get("words") == row.get("words") and not (row.get("omitted") or row.get("shots") or getattr(shown, "rows", ())):
-            folder = paths.resolve().state / "changes" / site
-            html = _retain(folder, row, html, pattern, rules)
+        if previous.get(c) and not row.get("omitted"):
+            html = _retain(previous[c], row, html, text, pattern, rules)
         if row.get("private_model"):
             omitted(row, "Private text in the model comparison was left out.")
         row["title"] = unescape(html.partition("<title>")[2].partition("</title>")[0])
@@ -327,10 +368,8 @@ def make(project: str, pages: dict[str, Row], names: set[str], pictures: dict[st
         if name in group or leak.scan_text(rules, html).hits:
             raise Stop(f"Check the name and content of the page for {c[:12]} before publication.")
         group[name] = html.encode()
-        if shots := row.get("shots"):
-            for kind in ("before", "fold"):
-                for _, image in shots[kind]:
-                    group[image] = pictures[image]
+        for shots in row.get("shots", ()):
+            group.update((image, pictures[image]) for image in _files(shots))
     for group in sites.values():
         group["change.css"] = (STYLE / "tokens.css").read_bytes() + (STYLE / "change.css").read_bytes()
         group["fonts.css"] = (STYLE / "fonts.css").read_bytes()
@@ -362,44 +401,44 @@ def _images(html: str) -> set[str]:
     return set(re.findall(r'(?:src|srcset)="([a-zA-Z0-9_.-]+\.png)"', html))
 
 
-def _retain(folder: Path, row: Row, html: str, names: re.Pattern[str], rules: leak.Ruleset) -> str:
+def _saved(folder: Path, row: Row, pending: dict[str, bytes]) -> list[str]:
     name = row["earlier"]["url"].rsplit("/", 1)[-1]
     if not re.fullmatch(r"[a-z0-9-]+-" + row["tip"][:7] + r"\.html", name):
-        return html
+        return []
     path = folder / name
     if not path.is_file():
+        return []
+    sections = re.findall(r'<section(?: class="shots-section")?>.*?</section>', path.read_text(), re.S)
+    for section in sections:
+        for image in _images(section):
+            file = folder / image
+            if file.is_file(follow_symlinks=False):
+                pending[image] = file.read_bytes()
+    return sections
+
+
+def _retain(sections: list[str], row: Row, html: str, text: dict[str, str], names: re.Pattern[str], rules: leak.Ruleset) -> str:
+    keep: list[str] = []
+    for section in sections:
+        label = unescape(re.sub("<[^>]+>", " ", section))
+        if images := _images(section):
+            if _safe(row, label, images, text, names, rules, saved=True):
+                keep.append(section)
+        elif (
+            (row["earlier"].get("rows") and not row.get("expired"))
+            or (row["shown"].now and not ("<table>" in section or 'class="lines"' in section))
+            or "<table>" in html
+            or 'class="lines"' in html
+        ):
+            continue
+        elif names.search(label) or leak.scan_text(rules, label).hits:
+            omitted(row, "Private text in the saved comparison was left out.")
+        else:
+            keep.append(section)
+    if not keep:
         return html
-    section = re.search(r'<section(?: class="shots-section")?>.*?</section>', path.read_text(), re.S)
-    if not section:
-        return html
-    previous = section[0]
-    images = _images(previous)
-    if not images and (
-        (row["earlier"].get("rows") and not row.get("expired"))
-        or (row["shown"].now and not ("<table>" in previous or 'class="lines"' in previous))
-        or "<table>" in html
-        or 'class="lines"' in html
-    ):
-        return html
-    text = unescape(re.sub("<[^>]+>", " ", previous))
-    if names.search(text) or leak.scan_text(rules, text).hits:
-        omitted(
-            row,
-            "The saved pictures contained private text or machine names." if images else "Private text in the saved comparison was left out.",
-        )
-        return html
-    if images:
-        shots: Row = dict(route="", before=[(0, name) for name in images], fold=[])
-        assets = {name: (folder / name).read_bytes() for name in images if (folder / name).is_file()}
-        if len(assets) != len(images) or not _safe(shots, assets, names, rules):
-            omitted(
-                row,
-                "The saved pictures could not be read."
-                if shots.get("unreadable") or len(assets) != len(images)
-                else "The saved pictures contained private text or machine names.",
-            )
-            return html
-    if "<section>" not in html and (images or "<table>" in previous or 'class="lines"' in previous):
+    previous = "".join(keep)
+    if "<section>" not in html and (_images(previous) or "<table>" in previous or 'class="lines"' in previous):
         return html.replace("<section ", previous + "<section ", 1)
     return re.sub(r"<section>.*?</section>", lambda _: previous, html, count=1, flags=re.S)
 

@@ -185,7 +185,10 @@ def _screen(shots: Row) -> str:
     figures = ""
     for kind, caption in (("before", "Before"), ("fold", "Now")):
         images = shots[kind]
-        sources = "".join(f'<source media="(max-width:{max(480, width)}px)" srcset="{src}">' for width, src in images[:-1])
+        sources = "".join(
+            f'<source media="(max-width:{min(max(480, width), following - 1)}px)" srcset="{src}">'
+            for (width, src), (following, _) in zip(images, images[1:], strict=False)
+        )
         mark = ""
         if kind == "fold" and "focus" in shots:
             y, h, small_y, small_h = shots["focus"]
@@ -284,7 +287,7 @@ def draw(row: Row, rules: leak.Ruleset, names: re.Pattern[str]) -> str:
         row["hide_text"] = True
     comparison = f"<h2>{_EMPTY}</h2>"
     if row.get("shots"):
-        example = _screen(row["shots"])
+        example = "".join(_screen(shots) for shots in row["shots"])
     else:
         if rows:
             body = ""
