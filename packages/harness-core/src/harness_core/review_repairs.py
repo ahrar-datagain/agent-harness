@@ -102,6 +102,8 @@ def requests(state: Path, hands: Collection[Hand]) -> dict[Key, Marks]:
         piece = hand.about["piece"]
         if piece.get("mends") is None:
             legacy[piece["repo"]].append(hand)
+        elif integration := hand.about.get("integration"):
+            found[hand.thread, hand.tip] = {**integration.get("mends", {}), **piece["mends"]}
         else:
             found[hand.thread, hand.tip] = piece["mends"]
     repos = older.repositories(state) if legacy else {}
@@ -261,20 +263,60 @@ def point(source: Source) -> str:
     return f"{source.weight} {source.number} from {source.reading} on {source.tip}: {source.what}"
 
 
+def _integration(its: Known, hand: Hand, earlier: readings.Earlier | None, owner: Reading | None, proof: str) -> Repair:
+    saved = hand.about["integration"]
+    piece = hand.about["piece"]
+    parent = its.of(saved.get("parent", ""))
+    reviewed = its.reviewed.get((hand.thread, saved.get("parent", "")))
+    if (
+        not earlier
+        or not earlier.refused
+        or not owner
+        or not proof
+        or not parent
+        or parent.state != GO
+        or not reviewed
+        or not reviewed.approved_project
+        or reviewed.approved_project != hand.about.get("project")
+        or reviewed.older | {parent.tip} != frozenset(piece["older"])
+        or reviewed.mends != saved.get("mends")
+        or piece["mends"] != {hand.tip: []}
+        or (hand.tip, piece["base"], parent.id) != (saved.get("tip"), saved.get("base"), saved.get("order"))
+        or (parent.writer, parent.unit, parent.lead, parent.repo, parent.ticket) != (owner.writer, owner.unit, owner.lead, owner.repo, owner.ticket)
+        or parent.replacement != owner.id
+        or not parent.receipt
+        or not owner.ended <= parent.when <= parent.began <= parent.ended <= hand.about["said"]
+        or its.world.now(parent.reader) != parent.reader
+        or parent.reader in (parent.writer, hand.lead)
+        or sum(one.id == parent.id or one.tip == parent.tip and one.state != readings.VOID for one in its.readings) != 1
+        or its.stopped(hand.lead, hand.unit)
+        or its.world.trouble
+        or not submitted(its, hand)
+    ):
+        return Repair(why=UNKNOWN)
+    covered = (earlier.order, earlier.refused, *(step.order for step in earlier.following), parent)
+    if readings.receipts(covered) != saved.get("receipts"):
+        return Repair(why=UNKNOWN)
+    return Repair(evidence=digest([proof, covered]), covered=covered)
+
+
 def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, list[Source]], independent: set[Key]) -> Repair:
     if marks is None:
         return Repair(why=UNKNOWN)
+    integration = hand.about.get("integration")
+    if integration and not integration.get("mends"):
+        return Repair(why=UNKNOWN)
     older = set(hand.about["piece"]["older"])
     for tip in older:
-        if not (reviewed := its.reviewed.get((hand.thread, tip))):
+        if not (reviewed := its.reviewed.get((hand.thread, tip))) or reviewed.approved_project:
             continue
         covered = reviewed.mends
         if covered.keys() <= older and any(marks.get(oid) != names for oid, names in covered.items()):
             return Repair(why=UNKNOWN)
-    needed = [names for oid, names in marks.items() if not (prior := its.of(oid)) or prior.state != GO]
+    needed = [names for oid, names in marks.items() if integration or not (prior := its.of(oid)) or prior.state != GO]
     numbers = {number for names in needed for number in names}
     if not numbers:
-        return Repair()
+        return Repair(why=UNKNOWN) if integration else Repair()
     repo = hand.about["piece"]["repo"]
     orders: list[tuple[Source, Reading]] = []
     check: list[str] = []
@@ -330,4 +372,6 @@ def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, lis
         verified = [source for source, _ in orders]
     evidence = [source if earlier else source[:8] for source in verified]
     proof = digest([hand.thread, hand.tip, hand.unit, hand.lead, hand.about, evidence]) if verified else ""
+    if integration:
+        return _integration(its, hand, earlier, owner, proof)
     return Repair(owner, "" if owner or other else CAPTAIN, tuple(check), evidence=proof, earlier=earlier)

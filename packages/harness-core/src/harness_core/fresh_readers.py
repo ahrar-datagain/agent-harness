@@ -136,8 +136,11 @@ def keeps(
     now: float,
     ticket: str = "",
     merged: Collection[str] = (),
+    *,
+    integration: Row | None = None,
 ) -> None:
     about = {
+        **({"integration": integration} if integration else {}),
         "said": now,
         "merged": sorted(merged),
         "piece": {**piece._asdict(), "folder": str(piece.folder), "older": sorted(piece.older)},
@@ -633,6 +636,7 @@ class _Go:
         with suppress(*readings.broken()):
             links.update(review_evidence.recover(self.state, world, hands, self.marks, links, self.there, issuer_projects=issuer_projects))
         tips = {one.tip for one in hands} | {source.tip for rows in links.values() for source in rows}
+        tips.update(parent for h in hands if (parent := h.about.get("integration", {}).get("parent")))
         self.its = readings.known(self.state, world, self.now, tips)
         self.its.issuer_projects = issuer_projects
         with suppress(*readings.broken()):
@@ -1394,7 +1398,7 @@ class _Go:
                 (
                     *(its["id"], hand.thread, hand.unit, "\t".join(hand.lead)),
                     *(about["piece"]["repo"], about["piece"]["base"], hand.tip, its["round"], its["attempt"]),
-                    *(json.dumps(target), review_replacement.marker(its.get("successor")), its["at"], began or self.now),
+                    *(json.dumps(target), review_replacement.marker(its.get("successor"), hand), its["at"], began or self.now),
                     *(f"{machine}\t{its['new']['thread']}", model, because),
                 ),
             )
