@@ -17,6 +17,8 @@ from harness_core.catalog import Report
 from harness_core.errors import HarnessError
 from harness_core.roster_contract import KINDS
 
+from . import limits_read
+
 _FILE = "roster-facts.toml"
 _THRESHOLDS = {
     "tight_percent",
@@ -280,8 +282,6 @@ class _Capacity:
 
 
 def measured(snapshot: catalog.Catalog, instance: str) -> _Capacity:
-    from harness_core import limits_read
-
     return _Capacity(
         snapshot.instances.get(instance) or "",
         snapshot.usage_limits(instance),
@@ -300,13 +300,12 @@ def available(usage: list[list[float]], checked: float, now: float, age: float) 
 
 
 def reading(snapshot: catalog.Catalog, instance: str, model: str, since: float = 0) -> float | None:
-    from harness_core import limits_read
-
-    checked = limits_read.read_at(snapshot, instance)
-    if checked <= since or not any(i == instance and slug == model for i, _, slug in snapshot.models()):
+    status = limits_read.local(snapshot)
+    checked = status["read"].get(instance, 0.0)
+    if checked <= since:
         return None
     return available(
-        measured(snapshot, instance).windows_for(model),
+        status["capacity"].get(instance, {}).get(model, []),
         checked,
         snapshot.now.timestamp(),
         limits_read.OLD_S,
@@ -397,15 +396,23 @@ class Advice:
             )
         return self.limits[instance]
 
+    def _level(self, instance: str, model: str = "") -> str:
+        capacity = self._capacity(instance)
+        level = capacity.for_model(model) if model else capacity.limits.get("general", "unknown")
+        if level != "exhausted" and not limits_read.local(self.catalog)["read"].get(instance):
+            return "unknown"
+        return level
+
     def _instance(self, instance: str) -> Report:
         return {
             "billing_model": self.policy.billing.get(instance, "unknown"),
             "facts": self.facts.get((instance, ""), []),
-            "capacity": self._capacity(instance).limits.get("general", "unknown"),
+            "capacity": self._level(instance),
         }
 
     def inventory(self) -> Report:
         roster = self.catalog.roster()
+        limits_read.local(self.catalog, reread=True)
         by_provider: dict[str, list[Report]] = {}
         for fact in self.policy.facts.values():
             by_provider.setdefault(fact["provider"], []).append(fact)
@@ -415,17 +422,15 @@ class Advice:
             provider["facts"] = by_provider.get(instance, [])
             for line in provider["lines"]:
                 if line.get("target"):
-                    line["capacity"] = self._capacity(instance).for_model(line["target"]["model"])
+                    line["capacity"] = self._level(instance, line["target"]["model"])
         return roster
 
     def available(self, instance: str, result: Report) -> bool:
-        from harness_core import limits_read
-
         model = catalog.version_key(result["target"]["model"])
         capacity = self._capacity(instance)
         used = available(
             capacity.windows_for(model),
-            limits_read.read_at(self.catalog, instance),
+            limits_read.local(self.catalog)["read"].get(instance, 0.0),
             self.catalog.now.timestamp(),
             limits_read.OLD_S,
         )
@@ -437,7 +442,7 @@ class Advice:
         )
 
     def advise(self, kind: str) -> Report:
-        from harness_core import limits_read, places, selection, start_provider
+        from harness_core import places, selection, start_provider
 
         order: Report = self.policy.orders[kind].copy()
         now = self.catalog.now.timestamp()
@@ -445,13 +450,13 @@ class Advice:
         warnings = [wish.warning] if wish.warning else []
         reviewing = kind in ("review", "evaluate")
         provider = wish.at(Path.cwd()) if wish.required or not reviewing else ""
-        status: Report = {}
+        status = limits_read.local(self.catalog, reread=True)
         if wish.required:
             lines = [s for s in order["lines"] if s.startswith(provider + "/")]
             if not lines and order["source"] == "lead_working_order":
                 lines = [s for s in self.policy.orders["writer"]["lines"] if s.startswith(provider + "/")]
             order.update(lines=lines, owner_ruling=True, source="starts.toml")
-            status = {"providers": self.catalog.ready(), **limits_read.said(self.catalog, [provider])}
+            status = {"providers": self.catalog.ready(), **status}
         ready: set[str] = set()
         unconfirmed = False
         reserved: tuple[str, ...] = ()
@@ -509,7 +514,7 @@ class Advice:
             actual_line = catalog.model_line(slug)
             if evidence and (counts := evidence.get((instance, actual_line))):
                 entry["local_evidence"] = _samples(counts)
-            entry["capacity"] = self._capacity(instance).for_model(slug)
+            entry["capacity"] = self._level(instance, slug)
             entry["facts"] = entry["facts"] + self.facts.get((instance, actual_line), [])
             for prior in self.priors.get((instance, actual_line, kind), []):
                 flags: list[str] = []
