@@ -2487,6 +2487,65 @@ def _moved_here(folder: Path) -> str:
     return ""
 
 
+def _start(data: dict[str, Any]) -> Path:
+    raw = data.get("cwd")
+    return Path(raw) if isinstance(raw, str) and raw.strip() else Path.cwd()
+
+
+def _enabled(cfg: paths.HarnessPaths, ws: Path) -> bool:
+    with open_db(cfg, ws, write=False) as conn:
+        return bool(effective_settings(conn)["enabled"])
+
+
+def _edit_target(cfg: paths.HarnessPaths, ws: Path, parent: Path) -> Path:
+    if not parent.is_absolute():
+        return ws
+    target = resolve_workspace(parent)
+    if target == ws or not target.is_relative_to(ws) or target != parent.resolve():
+        return target
+    if _everybody_has(ws) or _is_container_excluded(ws) or is_workspace(target):
+        return target
+    return target if _db_path(cfg, target).exists() else ws
+
+
+def _auto_claim(cfg: paths.HarnessPaths, target: Path, actor: Actor, names: list[str]) -> list[ClaimRecord]:
+    _, collisions = claim_paths(cfg, target, actor, names, source="auto")
+    if not collisions:
+        return []
+    from harness_core import neighbours
+
+    folder = str(target.resolve())
+    held = [(c.thread_id, c.path, c.checkout == folder) for c in collisions]
+    news = neighbours.once(cfg.state, actor.thread_id, held, time.time())
+    return [c for c in collisions if (c.thread_id, c.path) in news]
+
+
+@one_look()
+def edit_batch(calls: Sequence[dict[str, Any]]) -> str:
+    cfg = paths.resolve()
+    workspace = cache(resolve_workspace)
+    enabled = cache(partial(_enabled, cfg))
+    destination = cache(partial(_edit_target, cfg))
+    groups: dict[tuple[Path, str], list[str]] = {}
+    for call in calls:
+        if tool_failed(call) or not (names := edited_paths(call)):
+            continue
+        ws = workspace(_start(call))
+        if not enabled(ws):
+            continue
+        target = destination(ws, Path(names[0]).parent)
+        if enabled(target):
+            session = call.get("session_id")
+            groups.setdefault((target, session if isinstance(session, str) else ""), []).extend(names)
+    notices: list[str] = []
+    for (target, session), changed in groups.items():
+        by_path: dict[str, list[ClaimRecord]] = {}
+        for record in _auto_claim(cfg, target, current_actor(session_id=session), changed):
+            by_path.setdefault(record.path, []).append(record)
+        notices.extend(_format_collision_hint(records) for records in by_path.values())
+    return "\n\n".join(notices)
+
+
 def context(
     event: str,
     data: dict[str, Any],
@@ -2500,8 +2559,7 @@ def context(
         return ""
     cfg = paths.resolve() if config is None else config
     actor = current_actor(session_id=data.get("session_id"))
-    raw_cwd = data.get("cwd")
-    start = Path(raw_cwd) if isinstance(raw_cwd, str) and raw_cwd.strip() else Path.cwd()
+    start = _start(data)
     came = _moved_here(start) if event == "SessionStart" and not data.get("agent_id") else ""
     ws = resolve_workspace(start)
 
@@ -2511,20 +2569,10 @@ def context(
         return ""
 
     paths_list = edited_paths(data) if event == "PostToolUse" else []
-    target_ws = ws
-    if paths_list and (first := Path(paths_list[0])).is_absolute():
-        target_ws = resolve_workspace(first.parent)
+    target_ws = _edit_target(cfg, ws, Path(paths_list[0]).parent) if paths_list else ws
     helper = bool(data.get("agent_id")) or is_native_child(conversation=data.get("conversationId"), root=data.get("rootConversationId"))
-    with open_db(cfg, ws, write=False) as conn:
-        ws_settings = effective_settings(conn)
-        if not ws_settings["enabled"]:
-            return came
-    target_settings = ws_settings
-    if target_ws != ws:
-        with open_db(cfg, target_ws, write=False) as target_conn:
-            target_settings = effective_settings(target_conn)
-            if not target_settings["enabled"]:
-                return ""
+    if not _enabled(cfg, ws) or (target_ws != ws and not _enabled(cfg, target_ws)):
+        return came
 
     if event == "SessionStart":
         from harness_core import workspace_policy
@@ -2554,14 +2602,7 @@ def context(
         paths_list = _recent_shell_dirty_paths(cfg, ws, actor)
         if not paths_list:
             return ""
-    _, collisions = claim_paths(cfg, target_ws, actor, paths_list, source="auto")
-    if collisions:
-        from harness_core import neighbours
-
-        folder = str(target_ws.resolve())
-        held = [(c.thread_id, c.path, c.checkout == folder) for c in collisions]
-        news = neighbours.once(cfg.state, actor.thread_id, held, time.time())
-        collisions = [c for c in collisions if (c.thread_id, c.path) in news]
+    collisions = _auto_claim(cfg, target_ws, actor, paths_list)
     if not collisions:
         return ""
     collision_text = _format_collision_hint(collisions)

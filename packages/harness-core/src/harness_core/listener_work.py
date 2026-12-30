@@ -304,7 +304,10 @@ def _same(ask: Ask) -> str:
 
     if ask.provider == "antigravity":
         return radar.acp_context(ask.event, ask.payload, ask.state / "radar")
-    return _joined(radar.context("PostToolUse", call, ask.state / "radar") for call in edits(ask))
+    changed = edits(ask)
+    if len(changed) > 1:
+        return radar.edit_batch(changed)
+    return _joined(radar.context("PostToolUse", call, ask.state / "radar") for call in changed)
 
 
 def _thread(ask: Ask) -> str:
