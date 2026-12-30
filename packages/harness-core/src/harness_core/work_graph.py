@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
-from itertools import batched, count, groupby
+from itertools import batched, groupby
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -45,14 +45,13 @@ READER, VERDICT, LANDING, RUNNING = "reader", "verdict", "landing", "live"
 ANSWER, PERSON, ACCOUNT = "answer", "person", "account"
 STOPPED, ERROR, SILENCE, START = "stopped", "error", "silence", "start"
 CAUSES: Final = {
-    **{READER: "Nobody reads it yet", VERDICT: "It is being read", NEEDS: "Another piece comes first"},
+    **{READER: "Nobody reads it yet", VERDICT: "The verdict is pending", NEEDS: "Another piece comes first"},
     **{LANDING: "Ready, and isn't on the main line yet", RUNNING: "On the main line, and doesn't run yet"},
     **{ANSWER: "It has asked whoever leads it", PERSON: "A question to the person", ACCOUNT: "Its account is empty"},
     **{STOPPED: "Somebody has stopped it", ERROR: "Its last turn ended with an error", SILENCE: "It rests, and nobody has said why"},
     START: "Its next turn hasn't begun",
 }
 THE_PERSON: Final = "the person"
-_AT_IT: Final = " is at it"
 _START_S: Final = 300
 QUIET_S: Final = 600
 OLD_S: Final = 43_200
@@ -112,6 +111,12 @@ class Came(NamedTuple):
         return max(self)
 
 
+class _Reader(NamedTuple):
+    who: Who
+    model: str
+    reads: str
+
+
 @dataclass
 class Unit:
     id: str
@@ -135,6 +140,9 @@ class Unit:
     over: Sequence[Address] = ()
     parts: list[int] = field(default_factory=list[int])
     people: str = ""
+    reader: _Reader | None = None
+    public_says: str = ""
+    public_name: str = ""
 
 
 class Link(NamedTuple):
@@ -173,6 +181,10 @@ class Graph:
     trouble: list[str] = field(default_factory=list[str])
     titles: dict[str, str] = field(default_factory=dict[str, str])
     live_tips: dict[str, str] = field(default_factory=dict[str, str])
+    subjects: dict[Address, str] = field(default_factory=dict[Address, str])
+    activity: dict[Address, str] = field(default_factory=dict[Address, str])
+    actors: set[Address] = field(default_factory=set[Address])
+    machines: set[str] = field(default_factory=set[str])
 
 
 class _Hand(NamedTuple):
@@ -190,6 +202,211 @@ class _Piece(NamedTuple):
 class _Picked(NamedTuple):
     last_patch: float
     seen: float
+
+
+class _Reporting:
+    def __init__(self, world: desk.World, repos: set[str], reads: readings.Known) -> None:
+        self.world, self.repos = world, repos
+        self.places = {who: set(places) for who, places in world.repos.items()}
+        for who, (_, places) in world.origins.items():
+            if not self.places.get(who):
+                self.places[who] = set(places)
+        self.current = {who for who in world.states if self._current(who)}
+        self.unclear = set[Address]()
+        self.appointed: dict[Address, desk.Assignment] = {}
+        owners: dict[tuple[Address, float], tuple[Address, Address]] = {}
+        for word in sorted(world.words, key=lambda one: one.when):
+            writer = threads.follow(world.moves, word.writer)
+            self.appointed[writer] = word
+            pair = threads.follow(world.moves, word.lead), threads.follow(world.moves, word.previous)
+            if owners.setdefault((writer, word.when), pair) != pair or word.when > world.at:
+                self.unclear.add(writer)
+        for when, old, new in world.heirs:
+            source = threads.follow(world.moves, old)
+            pair = threads.follow(world.moves, new), desk.NOBODY
+            if owners.setdefault((source, when), pair) != pair or when > world.at:
+                self.unclear.update((source, world.now(source)))
+        desks = {(desk.PART, repo) for repo in repos}
+        leads = {world.now(address) for address in desks}
+        lead = next(iter(leads)) if len(leads) == 1 and desks.isdisjoint(self.unclear) else None
+        self.lead = lead if lead in self.current and lead not in self.unclear else None
+        subjects = who_hears.subjects(world, self.lead, repos & self.places[self.lead]) if self.lead else {}
+        self.subjects = {who: name for who, name in subjects.items() if who in self.current and who not in self.unclear}
+        self.known = reads
+        self.disputed = set[tuple[Address, str, float]]()
+        sent: dict[tuple[Address, str, float], tuple[Address, str, str, str]] = {}
+        for line in world.lines:
+            if line.ready:
+                event = threads.follow(world.moves, line.sender), line.unit, line.said
+                receipt = threads.follow(world.moves, line.original or line.lead), line.tip, line.ticket, line.route
+                if sent.setdefault(event, receipt) != receipt:
+                    self.disputed.add(event)
+
+        self.reads: dict[tuple[Address, str, str], readings.Reading] = {}
+        self.conflicts = set[tuple[Address, str, str]]()
+        decisions: dict[tuple[Address, str, str, float], str] = {}
+        self.last: dict[Address, readings.Reading] = {}
+        self.placed = set[Address]()
+        self.reused = set[Address]()
+        for read in sorted(reads.readings, key=lambda one: one.when):
+            writer = threads.follow(world.moves, read.writer)
+            if read.reader[0] and read.reader[1]:
+                reader = threads.follow(world.moves, read.reader)
+                if read.reader[1] == readings.OURS + read.id:
+                    self.placed.add(reader)
+                before = self.last.get(reader)
+                if before and before != read and not self._continuation(before, read):
+                    self.reused.add(reader)
+                self.last[reader] = read
+            key = writer, read.unit, read.tip
+            previous = self.reads.get(key)
+            if previous and previous != read and previous.when == read.when:
+                self.conflicts.add(key)
+            elif not previous or previous.when < read.when:
+                self.conflicts.discard(key)
+            if read.state in (readings.GO, readings.FIX) and decisions.setdefault((*key, read.handed), read.state) != read.state:
+                self.conflicts.add(key)
+            self.reads[key] = read
+
+    def _continuation(self, before: readings.Reading, read: readings.Reading) -> bool:
+        return (
+            0 < before.when < before.ended <= read.when
+            and who_hears.same(self.world, before.writer, read.writer)
+            and (before.unit, before.repo) == (read.unit, read.repo)
+            and self.world.now(before.lead) == self.world.now(read.lead)
+            and not (before.ticket and read.ticket and before.ticket != read.ticket)
+        )
+
+    def _current(self, who: Address) -> bool:
+        return (
+            not self.repos.isdisjoint(self.places.get(who, ()))
+            and who[0] not in self.world.unseen
+            and (who[0] == self.world.here or who[0] in self.world.told)
+            and who_hears._current(self.world, who)  # pyright: ignore[reportPrivateUsage]
+            and who_hears.takes_work(self.world, who)
+        )
+
+    def over(self, unit: Unit) -> list[Address]:
+        writer, world = unit.who.address, self.world
+        if not self.lead or writer == self.lead or writer not in self.current or writer in self.unclear:
+            return []
+        if writer in self.subjects:
+            return [self.lead]
+        assigned = self.appointed.get(writer)
+        parent = assigned.lead if assigned else who_hears.started_by(world, writer)
+        if not parent or parent in self.unclear or world.now(parent) != who_hears.leads(world, writer):
+            return []
+        captain = who_hears.subject_captain(world, writer)
+        places = self.places[writer]
+        if not places <= self.repos or places.isdisjoint(self.places[self.lead]):
+            return []
+        if captain and captain in self.subjects and places & self.places[captain] & self.places[self.lead]:
+            if unit.ticket and (owner := who_hears.for_ticket(world, self.lead, places, unit.ticket)) and owner != captain:
+                return []
+            return [captain, self.lead]
+        return [self.lead] if who_hears.leads(world, writer) == self.lead else []
+
+    def began(self, read: readings.Reading) -> float:
+        machine = read.reader[0]
+        shift = self.world.readings[machine][0] if machine != self.world.here and machine in self.world.readings else 0
+        return read.began + shift if read.began else read.when
+
+    def _ordered(self, read: readings.Reading) -> bool:
+        end = read.ended or self.world.at
+        start = self.began(read)
+        if read.when <= start <= end:
+            return True
+        if read.reader[0] == read.writer[0] or not read.began or not read.handed <= start <= end:
+            return False
+        return 0 <= read.began - read.at <= end - read.when
+
+    def direct(self, writer: Address, unit: str, tip: str, line: desk.Line | None) -> readings.Reading | None:
+        world = self.world
+        key = writer, unit, tip
+        read = self.reads.get(key)
+        if not read or key in self.conflicts or read.repo not in self.repos or read.repo not in (self.places.get(writer) or self.repos):
+            return None
+        if not 0 < read.when <= world.at or not self._ordered(read):
+            return None
+        if read.state == readings.OPEN and read.ended:
+            return None
+        if read.state in (readings.GO, readings.FIX) and not read.when <= read.ended <= world.at:
+            return None
+        if not line or not line.ready:
+            return read
+        if not (line.tip == tip and 0 < line.said == read.handed <= read.when and line.said <= line.when <= world.at):
+            return None
+        if (writer, unit, line.said) in self.disputed or world.dropped(line) or not who_hears.same(world, line.sender, writer) or line.unit != unit:
+            return None
+        if line.ticket and read.ticket and line.ticket != read.ticket:
+            return None
+        if (repo := desk.repo_of(world, line)) and repo != read.repo:
+            return None
+        lead = world.now(line.lead)
+        original = line.original or line.lead
+        orders = self.known.repositories.get((writer, tip))
+        if orders and orders != {(unit, world.now(original), line.said, read.repo)}:
+            return None
+        if any(who in self.unclear for who in (writer, original, line.lead, lead)):
+            return None
+        if who_hears.whose(world, original, line.said) != world.now(original):
+            return None
+        if line.original:
+            assignment = self.appointed.get(writer)
+            if not assignment or assignment.when <= line.said or not who_hears.same(world, assignment.previous, original):
+                return None
+            if world.now(assignment.lead) != lead:
+                return None
+        if not who_hears.same(world, read.lead, original) and not who_hears.same(world, read.lead, line.lead):
+            return None
+        if any(read.repo not in self.places[who] for who in (original, lead) if self.places.get(who)):
+            return None
+        if read.reader[0] and read.reader[1]:
+            reader = threads.follow(world.moves, read.reader)
+            if read.state == readings.OPEN and (reader in self.reused or self.last.get(reader) != read):
+                return None
+            if any(read.repo not in self.places[who] for who in (reader, read.reader) if self.places.get(who)):
+                return None
+            if reader in (writer, self.lead, threads.follow(world.moves, original), lead, who_hears.leads(world, writer)):
+                return None
+        return read
+
+    def reader(self, line: desk.Line | None, read: readings.Reading) -> Address | None:
+        world = self.world
+        machine, thread = read.reader
+        if not line or not line.ready or not machine or not thread or read.state == readings.VOID or read.replacement == "invalid":
+            return None
+        writer = threads.follow(world.moves, line.sender)
+        if self.direct(writer, line.unit, line.tip, line) != read:
+            return None
+        original = line.original or line.lead
+        if any(read.repo not in self.places.get(who, ()) for who in (writer, original, world.now(line.lead))):
+            return None
+        reader = threads.follow(world.moves, read.reader)
+        if reader in self.reused or self.last.get(reader) != read or reader in world.moving:
+            return None
+        if reader in self.subjects or reader in self.unclear or reader in self.appointed:
+            return None
+        starter = world.led.get(reader) or who_hears.started_by(world, reader)
+        if starter and not any(who_hears.same(world, starter, source) for source in (writer, original, line.lead)):
+            return None
+        if reader not in self.placed and (not starter or thread.startswith(readings.OURS)):
+            return None
+        if read.state == readings.OPEN:
+            if reader not in self.current or writer not in self.current:
+                return None
+            observed = who_hears._listed_at(world, reader)  # pyright: ignore[reportPrivateUsage]
+            started = self.began(read)
+            if observed < started or (read.began and world.began.get(reader, started) < started):
+                return None
+            if read.began and world.states[reader] not in (threads.RUNNING, "completed"):
+                return None
+            return reader
+        if not read.began or reader != read.reader or world.began.get(reader, 0.0) > read.ended:
+            return None
+        if not self.places.get(reader) and (reader not in self.placed or reader in world.states and reader not in world.done):
+            return None
+        return reader if read.state in (readings.GO, readings.FIX) else None
 
 
 class Look:
@@ -214,7 +431,14 @@ class Look:
         self.lines: dict[tuple[Address, str], desk.Line] = {}
         self.fixes: defaultdict[tuple[Address, str], set[str]] = defaultdict(set)
         self.asks: defaultdict[Address, list[desk.Ask]] = defaultdict(list)
+        some = {threads.follow(world.moves, one.writer) for one in self.reads.readings}
+        some.update(threads.follow(world.moves, line.sender) for line in world.lines)
+        self.closed = desk.closed(world, self.its | some)
+        self.reporting = _Reporting(world, self.repos, self.reads)
         self._collect()
+        self.by_writer: defaultdict[Address, dict[str, _Hand]] = defaultdict(dict)
+        for (writer, name), hand in self.hands.items():
+            self.by_writer[writer][name] = hand
         self.reports: defaultdict[Address, list[desk.Line]] = defaultdict(list)
         for key, line in self.lines.items():
             if line.ready or key not in self.hands or not world.dropped(line):
@@ -232,8 +456,8 @@ class Look:
         self.unconfirmed: dict[tuple[Address, str], str] = {}
         self.read_in: defaultdict[tuple[Address, str], set[str]] = defaultdict(set)
         for reading in self.reads.readings:
-            self.read_in[world.now(reading.lead), reading.unit].add(reading.repo)
-        self.closed: dict[Address, str] | None = None
+            if reading.repo in self.repos:
+                self.read_in[world.now(reading.lead), reading.unit].add(reading.repo)
         self.old: list[str] = []
         self.keys = world.keys
         self.landed: set[str] = set()
@@ -260,9 +484,6 @@ class Look:
         return next((who for who, _ in gave.most_common()), None)
 
     def how(self, address: Address) -> str:
-        if self.closed is None:
-            some = {who for who, _ in self.hands} | {threads.follow(self.world.moves, one.reader) for one in self.reads.readings if one.reader[1]}
-            self.closed = desk.closed(self.world, self.its | some)
         return self.closed[address] if address in self.closed else desk.state_of(self.world, address)
 
     def who(self, address: Address) -> Who:
@@ -280,7 +501,7 @@ class Look:
         hangs = state == "failed" or interrupted and not stopped
         how = HANGS if hangs else ALIVE if state == threads.RUNNING else QUIET
         if not last:
-            last = max((line.when for (one, _), line in self.lines.items() if one == address), default=0.0)
+            last = max((line.when for line in self.reports[address]), default=0.0)
         return Who(
             address,
             title,
@@ -297,7 +518,7 @@ class Look:
             if line.note or line.sender[1].startswith(desk.NOTICED):
                 continue
             who = threads.follow(world.moves, line.sender)
-            read = self.reads.of(line.tip) if line.tip else None
+            read = self.reporting.reads.get((who, line.unit, line.tip))
             if not self._works_here(who, line.lead, read.repo if read else ""):
                 continue
             key = who, line.unit
@@ -305,6 +526,8 @@ class Look:
             if line.ready and line.tip:
                 self._hand(key, line.tip, line.when)
         for one in self.reads.readings:
+            if self.repos and one.repo and one.repo not in self.repos:
+                continue
             who = threads.follow(world.moves, one.writer)
             if not self._works_here(who, one.lead, one.repo):
                 continue
@@ -314,7 +537,11 @@ class Look:
             line = self.lines.get(key)
             if not line or not line.ready or line.tip == one.tip:
                 self._hand(key, one.tip, one.when, first=True)
-        for machine, (shift, said) in world.boards.items():
+        boards = world.boards
+        local = world.told.get(world.here, ("", 0.0))[1]
+        if world.here not in boards or any(line.sender[0] == world.here and line.said > local for line in self.lines.values()):
+            boards = {**boards, world.here: (0.0, board.everywhere(paths.resolve(state_dir=str(self.state))))}
+        for machine, (shift, said) in boards.items():
             for row in said.get("said", ()):
                 key = threads.follow(world.moves, (machine, row["thread"])), row["unit"]
                 if self.says.get(key, (0.0, ""))[0] < row["at"] + shift:
@@ -638,7 +865,7 @@ class Look:
         who = self.who(address)
         open_ = address in self.world.states and address not in self.world.done
         name = self.names.get(address, "")
-        mine = {unit: hand for (one, unit), hand in self.hands.items() if one == address}
+        mine = self.by_writer[address]
         left = {unit: hand for unit, hand in mine.items() if hand.tip not in self.went_in and not self.finished((address, unit))[0]}
         waiting = {unit: hand for unit, hand in left.items() if self._open((address, unit), hand, who)}
         self.old += [unit for unit, hand in left.items() if unit not in waiting and self.now - hand.when < desk.KEPT_S]
@@ -678,7 +905,7 @@ class Look:
         return not line and not handed and self.now - self.world.last.get(address, 0.0) < OLD_S
 
     def _open(self, key: tuple[Address, str], hand: _Hand, who: Who) -> bool:
-        read, age = self.reads.of(hand.tip), self.now - hand.when
+        read, age = self.reporting.reads.get((*key, hand.tip)), self.now - hand.when
         said = bool(read) and read.state != readings.VOID
         return age < (HANDED_S if said or who.state == ALIVE else UNREAD_S)
 
@@ -704,11 +931,18 @@ class Look:
         lead = who_hears.leads(self.world, who.address) or (self.world.now(line.lead) if line else None)
         called, ticket = self.named(who.address, name)
         said = self.says.get((who.address, name), (0.0, ""))[1]
+        public_name = ""
+        if line and name == line.unit and name not in (who.title, desk.unit_of(who.title)):
+            public_name = task_names.plain(name)
+        elif who.title.partition(" · ")[0].casefold() in desk.ROLES:
+            public_name = task_names.plain(desk.unit_of(who.title))
         return Unit(
             id=desk.key(who.address[1], "" if name == self.names.get(who.address) else name),
             name=called,
             who=who,
             says=said or task_names.does(who.title),
+            public_says=self._activity(who.address, line) if line and name == line.unit else "",
+            public_name=public_name,
             ticket=ticket,
             lead=lead,
             tip=line.tip if line else "",
@@ -727,16 +961,28 @@ class Look:
         name = called or (self.names.get(whom) or task_names.plain(desk.unit_of(self.world.titles.get(whom, ("its lead", 0.0))[0])) if whom else THE_PERSON)
         one.held = Held(cause, says or one.why, since_, name, _link(whom) if whom else one.who.link, does)
 
-    def over(self, one: Unit) -> list[Address]:
-        found: list[Address] = []
-        lead = self._hears(one)
-        seen = {one.who.address}
-        while lead and lead not in seen:
-            seen.add(lead)
-            if lead in self.world.titles or lead == self.lead:
-                found.append(lead)
-            lead = None if lead == self.lead else who_hears.leads(self.world, lead)
-        return found
+    def _activity(self, who: Address, line: desk.Line) -> str:
+        if who not in self.reporting.current or not self.reporting.places[who] <= self.repos or line.route == desk.ONCE:
+            return ""
+        when, text = self.says.get((who, line.unit), (0.0, ""))
+        if when < line.said or when > self.now or self.now - when > OLD_S or board.unnoticed(text) or self.world.dealt(line):
+            return ""
+        if (word := self.reporting.appointed.get(who)) and when <= word.when:
+            return ""
+        return text
+
+    def activity(self, leaders: set[Address]) -> dict[Address, str]:
+        latest: dict[Address, tuple[float, str]] = {}
+        for (who, _), line in self.lines.items():
+            if who not in leaders or line.route == desk.ONCE:
+                continue
+            text = self._activity(who, line)
+            last, before = latest.get(who, (0.0, ""))
+            if line.said > last:
+                latest[who] = line.said, text
+            elif line.said == last and before != text:
+                latest[who] = last, ""
+        return {who: text for who, (_, text) in latest.items() if text}
 
     def at(self, address: Address) -> str:
         its = self.tickets.get(address)
@@ -761,7 +1007,7 @@ class Look:
             repo = ""
             if len(reports) == 1:
                 name, chief, when, first = next(iter(reports))
-                if (name, chief, when) == (unit, lead, hand.when):
+                if first in self.repos and (name, chief, when) == (unit, lead, hand.when):
                     repo = first
             if not repo:
                 pending = {
@@ -779,6 +1025,7 @@ class Look:
                             hand.when,
                         )
                     )
+                    and found.tip != hand.tip
                 }
                 if pending:
                     self.unconfirmed[key] = (
@@ -790,20 +1037,31 @@ class Look:
                     )
                 return None
         older = set(commits)
-        older.update(tip for tip in self.fixes.get((writer, unit), ()) if (prior := self.reads.of(tip)) and prior.repo == repo)
+        older.update(tip for tip in self.fixes.get((writer, unit), ()) if (prior := self.reporting.reads.get((writer, unit, tip))) and prior.repo == repo)
         return readings.still_reading(self.reads, writer, lead, unit, repo, hand.tip, older, hand.when)
 
     def _handed(self, who: Who, unit: str, hand: _Hand, open_: bool) -> Unit:
-        line, read = self.lines.get((who.address, unit)), self.reads.of(hand.tip)
+        line = self.lines.get((who.address, unit))
+        read = self.reporting.direct(who.address, unit, hand.tip, line)
         one = self._unit(who, unit, line)
         one.people = self.sentence((who.address, unit))
         one.tip, one.since, one.now, one.closed = hand.tip, hand.began, False, not open_
         one.ticket = next((x.ticket for x in (line, read) if x and x.tip == hand.tip and x.ticket), one.ticket)
         lead, whom = one.lead or self.lead, self._hears(one)
         if lead and (not read or read.state == readings.VOID):
-            read = self._earlier(who.address, lead, unit, hand) or read
+            earlier = self._earlier(who.address, lead, unit, hand._replace(when=line.said) if line and line.ready else hand)
+            if earlier and earlier.tip != hand.tip:
+                read = earlier
         one.round = read.round if read else 0
         said = (read.ended or read.when) if read else 0.0
+        reader = self.reporting.reader(line, read) if read else None
+        if reader and read:
+            model = read.model.partition("/")[2]
+            if not model and read.target.get("model") == read.model:
+                model = read.model
+            person = Who(reader, "", "", QUIET, read.ended) if read.ended else self.who(reader)
+            status = "has read" if read.ended else "reads" if read.began and person.state == ALIVE else "waits"
+            one.reader = _Reader(person, model if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]*", model) else "", status)
         if self._goes((who.address, unit)):
             self.unconfirmed.pop((who.address, hand.tip), None)
             told = self.world.mark(line.key).first if line else 0.0
@@ -812,21 +1070,22 @@ class Look:
             self._hold(one, RUNNING, one.since, whom, "looks why it doesn't run yet", "it goes live by itself")
             return one
         if read and read.state == readings.OPEN:
-            reader = self.world.now(read.reader) if read.reader[1] else None
-            works = reader and self.how(reader) == "running"
             one.state = READING
-            machine = read.reader[0]
-            shift = self.world.readings[machine][0] if machine != self.world.here and machine in self.world.readings else 0
-            one.since = read.began + shift if read.began else read.when
-            its = f"its reader, {read.model}" if read.model else "its reader"
+            one.since = self.reporting.began(read)
+            began = time.strftime("reading began at %H:%M:%S %Z", time.localtime(one.since)) if read.began else ""
+            its = f"its reader, {one.reader.model}" if one.reader and one.reader.model else "its reader"
             one.next, one.by = "the verdict", its
-            one.why = "" if works else "its reader isn't at work right now" if reader else "its reader hasn't begun"
-            if works:
-                self._hold(one, VERDICT, one.since, reader, "says whether it may go, or what is wrong", its + _AT_IT, called=its)
-            elif reader:
-                self._hold(one, VERDICT, one.since, whom, "wakes its reader, or names another one")
+            if not read.began:
+                one.next, one.why = "a reader begins", "no start has been recorded"
+                self._hold(one, READER, one.since, whom, "names another reader if none begins")
+            elif not one.reader:
+                one.why = "the verdict is pending"
+                one.held = Held(VERDICT, f"{began}. Current activity is unknown", one.since, its, "", "returns the verdict")
+            elif one.reader.who.state == ALIVE:
+                self._hold(one, VERDICT, one.since, reader, "says whether it may go, or what is wrong", f"{began}. The reader is at work", called=its)
             else:
-                self._hold(one, READER, hand.began, whom, "names another reader if none begins")
+                one.why = "its reader isn't at work right now"
+                self._hold(one, VERDICT, one.since, whom, "wakes its reader, or names another one", f"{began}. The reader is idle")
         elif read and read.state == readings.FIX:
             one.state, one.since = REPAIR, said
             what = f"repairs {read.counted()}, then hands it in for round {read.round + 1}"
@@ -1045,7 +1304,10 @@ def _links(look: Look, units: Sequence[Unit]) -> list[Link]:
     of = {unit.tip: unit for unit in units if unit.tip}
     for unit in units:
         if unit.lead in now and unit.lead != unit.who.address:
-            found.append(Link(unit.id, now[unit.lead].id, PART, "it has its work from there"))
+            parent = now[unit.lead]
+            past = unit.closed and unit.lead in look.reporting.subjects and who_hears.leads(look.world, unit.who.address) == unit.lead
+            if not task_names.leads(parent.who.title) or unit.lead in unit.over or past:
+                found.append(Link(unit.id, parent.id, PART, "it has its work from there"))
         below = [of[tip] for tip in look._below(unit.tip) & of.keys() if of[tip].who.address != unit.who.address]  # pyright: ignore[reportPrivateUsage]
         under = {one.id for other in below for one in below if one.tip in look._below(other.tip)}  # pyright: ignore[reportPrivateUsage]
         found += [Link(unit.id, one.id, AFTER, "it has its commits") for one in below if one.id not in under]
@@ -1117,10 +1379,15 @@ def _today(now: float) -> float:
 
 def _numbered(names: Sequence[str]) -> list[str]:
     many = Counter(name.casefold() for name in names)
+    numbers = Counter[str]()
     taken, found = {*many}, list[str]()
     for name in names:
-        if many[name.casefold()] > 1:
-            name = next(one for n in count(1) if (one := f"{name} {n}").casefold() not in taken)
+        key = name.casefold()
+        if many[key] > 1:
+            numbers[key] += 1
+            while f"{key} {numbers[key]}" in taken:
+                numbers[key] += 1
+            name = f"{name} {numbers[key]}"
             taken.add(name.casefold())
         found.append(name)
     return found
@@ -1179,7 +1446,7 @@ def _first(graph: Graph, behind: Collection[Unit]) -> None:
         if one is unit or not unit.held:
             continue
         acts, link, does = (one.held.acts, one.held.link, one.held.does) if one.held else (one.name, one.who.link, "finishes it")
-        unit.held = unit.held._replace(acts=acts, link=link, does=f"{does} ({one.name})")
+        unit.held = unit.held._replace(acts=acts, link=link, does=f"{does} ({one.public_name or one.ticket})")
 
 
 def look(
@@ -1203,17 +1470,24 @@ def look(
     graph.units = [unit for unit in units if unit not in quiet]
     _apart(graph.units)
     graph.old = sorted({*its.old})
+    team = its.reporting
+    for unit in graph.units:
+        unit.over = team.over(unit)
     graph.links = _links(its, graph.units)
     if of:
         _where(its, graph.units, of)
     _inherit(graph)
     _helpers(graph)
-    for unit in graph.units:
-        unit.over = its.over(unit)
-    for address in {one for unit in graph.units for one in (unit.who.address, *unit.over)}:
+    graph.lead, graph.names = its.who(team.lead) if team.lead else None, its.names
+    graph.subjects, graph.actors = team.subjects, team.current
+    graph.machines = {name for name, _ in world.told.values() if name}
+    leaders = set(team.subjects)
+    if team.lead:
+        leaders.add(team.lead)
+    for address in leaders | {unit.who.address for unit in graph.units}:
         person = its.who(address)
         graph.people[address] = person, person.now or its.at(address)
-    graph.lead, graph.names = its.who(its.lead) if its.lead else None, its.names
+    graph.activity = its.activity(leaders)
     begins, told = _today(world.at), dict[str, float]()
     for key in its.lines:
         when, how = its.finished(key) if key in its.hands else (0.0, "")  # pyright: ignore[reportPrivateUsage]
@@ -1349,7 +1623,7 @@ def _helpers(graph: Graph) -> None:
 
 
 _IS: Final = {
-    **{WAITS: "waits", BUILDING: "is being built", READING: "is being read"},
+    **{WAITS: "waits", BUILDING: "is being built", READING: "awaits a verdict"},
     **{REPAIR: "is being repaired", READY: "is ready", GOING: "is going live", STUCK: "is stuck"},
 }
 
@@ -1517,13 +1791,16 @@ def piece(graph: Graph, unit: Unit, tickets: Mapping[str, str], me: Address) -> 
         who, at = graph.people[address]
         out.append(person("Lead" if address == top else "Captain", who, at))
     if not unit.over:
-        out.append(f"Lead: {THE_PERSON}, nobody else is known")
+        out.append("No reporting relationship is confirmed.")
+    if reader := unit.reader:
+        out.append(f"Reader: {reader.model or 'a reader'} · {reader.reads}, round {unit.round} · {reader.who.link}")
     out.append(f"Next: {unit.next}" + (f" ({unit.by})" if unit.by != unit.name else ""))
     if held := unit.held:
         who = "you" if held.link == _link(me) else held.acts
         says, cause = _more(unit), CAUSES[held.cause]
         out.append(f"Held back for {since(now - held.since)}: {cause[0].lower()}{cause[1:]}" + (f" ({says})" if says else ""))
-        out.append(f"  Now: {who} · {held.does}" + (f" · {held.link}" if who != "you" else ""))
+        if held.link:
+            out.append(f"  Now: {who} · {held.does}" + (f" · {held.link}" if who != "you" else ""))
     else:
         out.append("Held back: by nothing" + (f". But {unit.needs}" if unit.needs else ""))
 
@@ -1554,7 +1831,7 @@ def piece(graph: Graph, unit: Unit, tickets: Mapping[str, str], me: Address) -> 
 
 def _more(unit: Unit) -> str:
     says = unit.held.says if unit.held else ""
-    return "" if says in ("it rests", "read and right") or says.endswith(_AT_IT) else says
+    return "" if says in ("it rests", "read and right") else says
 
 
 def causes(graph: Graph) -> list[tuple[str, float, list[Unit]]]:
@@ -1650,52 +1927,156 @@ def _held(held: Held, say: Callable[[str, str], str]) -> Row:
     }
 
 
+_NOT_SHOWN: Final = "not shown"
+_PRIVATE_ID: Final = re.compile(
+    r"(?:t3-thread://|\b(?:mcp|thread|node|import|harness:reading):|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b|\b[0-9a-f]{8,64}\b)", re.I
+)
+
+
 def work(graph: Graph, *, inside: bool = False) -> Row:
     texts = (
-        [text for unit in graph.units for text in (unit.name, unit.says, unit.next, unit.by, unit.why, unit.who.title, unit.who.machine)]
+        [
+            text
+            for unit in graph.units
+            for text in (
+                unit.name,
+                unit.public_name,
+                unit.says,
+                unit.public_says,
+                unit.people,
+                unit.next,
+                unit.by,
+                unit.why,
+                unit.who.title,
+                unit.who.machine,
+                unit.who.now,
+            )
+        ]
+        + [unit.needs for unit in graph.units if unit.needs]
         + [link.why for link in graph.links]
         + [wait.asks for wait in graph.waits]
         + [text for unit in graph.units if unit.held for text in (unit.held.says, unit.held.acts, unit.held.does)]
+        + [*graph.subjects.values(), *graph.activity.values()]
+        + [unit.reader.model for unit in graph.units if unit.reader]
+        + ["Lead", "Captain", "Writer", "Reader", _NOT_SHOWN, *CAUSES.values()]
     )
-    fine = {text: text for text in texts if text} if inside else public(texts)
+    if inside:
+        fine = {text: text for text in texts if text}
+    else:
+        machines = graph.machines
+        private = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, machines)) + r")(?!\w)", re.I) if machines else None
+        fine = public([text for text in texts if not _PRIVATE_ID.search(text) and not (private and private.search(text))])
 
     def say(text: str, other: str = "") -> str:
         return fine.get(text, other)
 
-    names = _numbered([say(unit.name, unit.ticket or f"piece {unit.id[:4]}") for unit in graph.units])
+    def person(who: Who, title: str) -> Row:
+        now = say(graph.activity.get(who.address, ""))
+        return {
+            "title": title or _NOT_SHOWN,
+            "link": who.link,
+            "machine": who.machine if inside and who.machine else _NOT_SHOWN,
+            "state": who.state,
+            "last": round(who.last),
+            **({"now": now} if now else {}),
+        }
+
+    subjects = {who: desk.key(*who) for who, name in graph.subjects.items() if say(name)}
+    roles = {_link(who): "Captain" for who in subjects}
+    if graph.lead:
+        roles[graph.lead.link] = "Lead"
+    writers = {unit.who.link for unit in graph.units if not unit.closed and unit.who.address in graph.actors}
+
+    def holder(unit: Unit, held: Held) -> Row:
+        if inside:
+            return _held(held, say)
+        actor = roles.get(held.link, "Writer" if held.link in writers else "")
+        if held.cause == VERDICT and unit.reader and unit.reader.who.link == held.link:
+            actor = say(unit.reader.model, "Reader")
+        elif held.cause != NEEDS and held.link != unit.who.link and held.link not in {_link(who) for who in unit.over}:
+            actor = ""
+        reason = CAUSES[held.cause] if held.cause in (ACCOUNT, ANSWER, ERROR, SILENCE, STOPPED, PERSON, READER) else held.says
+        return _held(held._replace(acts=actor or _NOT_SHOWN, link=held.link if actor else "", says=reason), say)
+
+    def details(unit: Unit) -> Row:
+        row: Row = {}
+        if captain := next((who for who in (unit.who.address, *unit.over) if who in subjects), None):
+            row["subject"] = subjects[captain]
+        if reader := unit.reader:
+            model = say(reader.model)
+            detail = person(reader.who, model)
+            if not model:
+                detail.pop("title")
+            row["readers"] = [detail | {"round": unit.round, "reads": reader.reads}]
+        return row
+
+    def label(unit: Unit) -> str:
+        if inside:
+            return say(unit.name, unit.ticket or _NOT_SHOWN)
+        return say(unit.public_name, unit.ticket or say(unit.public_says, _NOT_SHOWN))
+
+    def by(unit: Unit, name: str) -> str:
+        if inside or unit.by in ("the harness", THE_PERSON, "its lead", "its reader") or unit.by.startswith("its reader, "):
+            return say(unit.by, _NOT_SHOWN)
+        if unit.by == unit.name:
+            return name
+        for who in unit.over:
+            if (role := roles.get(_link(who))) and (unit.held.link == _link(who) if unit.held else unit.by == graph.names.get(who)):
+                return say(role, _NOT_SHOWN)
+        return _NOT_SHOWN
+
+    names = _numbered([label(unit) for unit in graph.units])
     return {
         "format": FORMAT,
         "made": round(graph.at),
+        **({"lead": person(graph.lead, "Lead")} if graph.lead else {}),
+        **(
+            {
+                "subjects": [
+                    {"id": id_, "name": say(graph.subjects[who]), "says": say(graph.activity.get(who, "")), "captain": person(graph.people[who][0], "Captain")}
+                    for who, id_ in sorted(subjects.items())
+                ]
+            }
+            if subjects
+            else {}
+        ),
         "units": [
             {
                 "id": unit.id,
                 "name": name,
-                "says": say(unit.says),
+                "says": say(unit.says) if inside else say(unit.people) or say(unit.public_says),
                 "ticket": unit.ticket,
                 "state": unit.state,
                 "since": round(unit.since),
                 "round": unit.round,
                 "next": say(unit.next),
-                "by": say(unit.by, "its lead"),
-                "why": say(unit.why),
+                "by": by(unit, name),
+                "why": say(unit.why) if inside else say(unit.needs or (CAUSES[unit.held.cause] if unit.held else "")),
                 "who": None
                 if unit.closed
                 else {
-                    "title": say(unit.who.title, unit.ticket),
+                    "title": say(unit.who.title, unit.ticket) if inside else name,
                     "link": unit.who.link,
-                    "machine": say(unit.who.machine),
+                    "machine": say(unit.who.machine) if inside else _NOT_SHOWN,
                     "state": unit.who.state,
                     "last": round(unit.who.last),
-                    **({"now": unit.who.now} if unit.who.now else {}),
+                    **({"now": now} if (now := say(unit.who.now)) else {}),
                 },
                 "parts": unit.parts,
-                **({"held": _held(unit.held, say)} if unit.held else {}),
+                **details(unit),
+                **({"held": holder(unit, unit.held)} if unit.held else {}),
             }
             for unit, name in zip(graph.units, names, strict=True)
         ],
         "links": [{"from": link.one, "to": link.other, "kind": link.kind, "why": say(link.why)} for link in graph.links],
         "waits": [
-            {"id": wait.id, "asks": say(wait.asks, "A question in a conversation"), "since": round(wait.since), "answers": [*wait.answers], "link": wait.link}
+            {
+                "id": wait.id,
+                "asks": say(wait.asks, "A question in a conversation") if inside else "A question in a conversation",
+                "since": round(wait.since),
+                "answers": [*wait.answers],
+                "link": wait.link,
+            }
             for wait in graph.waits
         ],
     }
