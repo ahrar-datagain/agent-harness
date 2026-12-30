@@ -7,9 +7,10 @@ from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
+from secrets import token_hex
 from typing import Final, NamedTuple
 
-from harness_core import desk, landing, migration_view, own_changes, readings, review_evidence, review_repairs, t3_runs, who_read
+from harness_core import desk, landing, migration_view, neighbours_list, own_changes, readings, review_evidence, review_repairs, t3_runs, who_read
 from harness_core.neighbours import Row
 from harness_core.readings import Hand, Known, Piece
 from harness_core.review_repairs import Key
@@ -18,6 +19,69 @@ RETURN: Final = "verified_return"
 RETIRING: Final = "waiting for confirmation that the earlier review order was never delivered"
 RETIRED: Final = "the earlier reservation was retired after the receiving machine confirmed no delivery"
 _FIELDS: Final = {"said", "merged", "piece", "provider", "models", "project", "ticket"}
+
+
+def binding(machine: str, lead: Sequence[str], repo: str, tip: str, reservation: str, target: Row, new: Row) -> str:
+    return neighbours_list.digest([machine, lead, repo, tip, reservation, target, new])
+
+
+def offer(state: Path, machine: str, order: str, scope: str) -> Row:
+    if not machine or not order.startswith(readings.OURS) or not scope:
+        return {}
+    name = "placement:" + order
+    with readings.writing(state) as db:
+        saved = migration_view.kept(db, name).get(name, {})
+        if not saved or saved.get("declined") and saved["scope"] != scope:
+            saved = {"scope": scope, "permit": token_hex(16)}
+            neighbours_list.keep(db, time.time(), **{name: saved})
+        if saved["scope"] != scope:
+            return {}
+        return {"machine": machine, "scope": scope, "permit": saved["permit"]}
+
+
+def guarded(state: Path, order: str) -> bool:
+    with migration_view.opened(readings.store(state)) as db:
+        return bool(db and migration_view.kept(db, "placement:" + order))
+
+
+def absent(order: str) -> bool:
+    commands = "orchestration_command_receipts"
+    threads = "orchestration_v2_projection_threads"
+    runs = "orchestration_v2_projection_runs"
+    messages = "orchestration_v2_projection_messages"
+    columns = {commands: {"command_id": "TEXT"}, threads: {"thread_id": "TEXT"}, runs: {"thread_id": "TEXT"}, messages: {"message_id": "TEXT"}}
+    index = runs + "_thread_ordinal_idx"
+    ask = f"""SELECT 1 FROM {commands} WHERE command_id=?1
+              UNION ALL SELECT 1 FROM {threads} WHERE thread_id=?1
+              UNION ALL SELECT 1 FROM {runs} INDEXED BY {index} WHERE thread_id=?1
+              UNION ALL SELECT 1 FROM {messages} WHERE message_id=?2 LIMIT 1"""
+    with t3_runs.table_reader(columns, {index: ("thread_id", "ordinal")}, functions=()) as db:
+        return db.execute(ask, (order, order + ":first")).fetchone() is None
+
+
+def decide(state: Path, order: str, tip: str, permit: Row, refusal: str, now: float, retry: float) -> str:
+    name = "placement:" + order
+    with readings.writing(state) as db:
+        saved = migration_view.kept(db, name).get(name)
+        if not saved or saved["scope"] != permit["scope"] or saved["permit"] != permit["permit"]:
+            return "wait"
+        if saved.get("declined"):
+            return "declined"
+        if refusal:
+            if "starting" in saved:
+                return "wait"
+            conflict = """SELECT 1 FROM readings WHERE id=?1 OR (tip=?2 AND state<>'void')
+                          UNION ALL SELECT 1 FROM reading_starts WHERE reading=?1 OR tip=?2
+                          UNION ALL SELECT 1 FROM reading_successors WHERE tip=?2 LIMIT 1"""
+            if db.execute(conflict, (order.removeprefix(readings.OURS), tip)).fetchone() or not absent(order):
+                return "wait"
+            saved["declined"] = refusal
+        else:
+            if "starting" in saved and (saved["starting"] > now - retry or not absent(order)):
+                return "wait"
+            saved["starting"] = now
+        neighbours_list.keep(db, now, **{name: saved})
+        return "declined" if refusal else "start"
 
 
 class Delivery(NamedTuple):
