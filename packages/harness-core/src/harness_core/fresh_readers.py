@@ -25,6 +25,7 @@ from harness_core import (
     move_t3,
     neighbours,
     neighbours_list,
+    older_linked,
     packet,
     paths,
     places,
@@ -347,8 +348,11 @@ def begins(state: Path, said: Row) -> Row:
         if why:
             return {"ok": True, "how": "later", "wait": True, "why": why}
     context = packet.along(new.thread) if goes_on_ else ""
+    collector = threads.machine() if said.get("collector") else ""
     with desk.writing(state) as db:
         db.execute("INSERT OR IGNORE INTO desk_led(thread, lead, at) VALUES(?, ?, ?)", (new.thread, "\t".join(lead), now))
+        if collector:
+            older_linked.accept(db, collector, said, now)
     try:
         if goes_on_:
             move_t3.says(new.thread, new.order, new.text, new.model, context, required=required, auto_settled=False, review_return=continuing)
@@ -475,6 +479,7 @@ def stands(state: Path, said: Row) -> Row:
     if found:
         for name, receipt in review_replacement.received(state, found).items():
             found[name]["receipt"] = receipt
+        older_linked.confirm(state, threads.machine(), said["readers"], found)
     if said.get("returning"):
         allowed = _returning(said["returning"], said.get("required", ""))
         closures: dict[str, str] = {}
@@ -696,6 +701,8 @@ class _Go:
         ended: list[tuple[Any, ...]] = []
         failed: dict[str, tuple[str, str, str, str]] = {}
         sources: list[review_repairs.Source] = []
+        reports: dict[str, Row] = {}
+        copies = Counter(one.id for one in self.its.readings)
         titles: dict[str, Verdict] = {}
         for hand in hands:
             one = self.own(hand)
@@ -712,6 +719,8 @@ class _Go:
                 titles[one.id] = said
                 if said.state in (GO, FIX):
                     sources.extend(review_repairs.findings(one, self.its.world.projects.get(one.reader, ""), stand["answer"]))
+                    if copies[one.id] == 1 and (report := older_linked.accepted(hand, one, stand, self.its.world)):
+                        reports[one.id] = report
                 if said.state == VOID and said.why in readings.TRANSIENT:
                     failed[one.id] = hand.thread, hand.tip, one.reader[0], one.target["providerInstanceId"]
                 ended.append((one.id, said.state, model, said.found, said.why, said.until))
@@ -724,6 +733,7 @@ class _Go:
             changed = {row[0] for row in db.execute(ask, (self.now, json.dumps(ended)))}
             held = _hold_failed_hosts(db, [failed[id_] for id_ in changed if id_ in failed], self.now)
             review_repairs.remember(db, sources, self.now)
+            older_linked.stage(db, reports, changed, self.now)
         if not changed:
             return False
         for hand in hands:
@@ -1101,6 +1111,10 @@ class _Go:
             **{"id": id_, "at": self.now, "begun": 0, "code": code, "old": old.id if old else ""},
             **{"round": step.round, "attempt": step.attempt, "place": asdict(place), "new": new._asdict(), "goes_on": bool(step.before)},
         }
+        if limited and form == readings.REPRODUCE_FORM:
+            about["collector"] = older_linked.CollectionOrder(
+                id_, neighbours_list.join(mine), neighbours_list.join((place.machine, number)), place.project, piece.repo, piece.base, hand.tip, form
+            )._asdict()
         if repair.evidence:
             about["evidence"] = repair.evidence
         if checked and not history:
@@ -1255,6 +1269,8 @@ class _Go:
                 "goes_on": its.get("goes_on", False),
                 "mark": readings.mark(its["id"]),
             }
+            if its.get("collector"):
+                ask["collector"] = its["collector"]
             if assigned:
                 ask["prior"] = {"thread": thread, "id": assigned.id, "writer": list(assigned.writer)}
             try:
@@ -1341,6 +1357,8 @@ class _Go:
         order: Row = {its["id"]: its.get("also", [])}
         if "form" in its:
             order["form"] = {its["id"]: its["form"]}
+        if its.get("collector"):
+            order["collector"] = {its["id"]: its["collector"]}
         with readings.writing(self.state) as db:
             ask = "SELECT id, state, reader, began FROM readings WHERE tip = ? AND state <> 'void'"
             was: tuple[str, str, str, float] | None = db.execute(ask, (hand.tip,)).fetchone()
