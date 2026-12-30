@@ -117,7 +117,8 @@ def _probe_generation(scratch: Path, mode: str) -> bool | None:
             if inode in seen:
                 return fresh != seen[inode]
             seen[inode] = fresh
-        return False
+        # Ours: btrfs only counts up and never gives a number twice, so a number alone tells new from old there.
+        return [*seen] == sorted(seen)
 
 
 def stable_identity(scratch: Path, mode: str = "copy") -> bool | None:
