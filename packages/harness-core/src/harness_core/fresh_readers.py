@@ -369,7 +369,7 @@ def stands(state: Path, said: Row) -> Row:
     if names := said.get("closures"):
         return {"ok": True, "readers": {}, "closures": review_successor.closures(names)}
     if evidence := said.get("evidence"):
-        return {"ok": True, "readers": {}, "evidence": review_evidence.answered(evidence)}
+        return {"ok": True, "readers": {}, "evidence": review_evidence.answered(evidence, state)}
     if grant := said.get("successor"):
         return {"ok": True, "readers": {}, "confirmed": review_successor.confirmed(state, grant)}
     if names := said.get("closed"):

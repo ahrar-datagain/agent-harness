@@ -72,7 +72,20 @@ def prepare(state: Path, its: Known, hand: Hand, repair: Repair, closure: str, t
     changes = live.between(folder, base, hand.tip)
     if hand.tip not in changes:
         return ""
-    if set(own_changes.here(folder, [old.base, old.tip])) != {old.base, old.tip}:
+    revisions_needed = {old.base, old.tip}
+    if earlier := repair.earlier:
+        revisions_needed.update((earlier.order.base, earlier.order.tip))
+        if old.state != FIX or earlier.order.state != GO or its.stopped(its.world.now(earlier.order.lead), earlier.order.unit):
+            return ""
+        if any(x not in changes for x in (earlier.first, earlier.second, old.tip, earlier.order.tip)):
+            return ""
+        if changes[earlier.first].parents != [earlier.order.tip] or changes[earlier.second].parents != [old.tip]:
+            return ""
+        if not changes[old.tip].parents or changes[old.tip].parents[0] != earlier.first:
+            return ""
+        if hand.tip != earlier.second and (not changes[hand.tip].parents or changes[hand.tip].parents[0] != earlier.second):
+            return ""
+    if set(own_changes.here(folder, revisions_needed)) != revisions_needed:
         return ""
     if old.state == FIX and parity.read(folder, "merge-base", old.tip, hand.tip).decode().strip() != old.tip:
         return ""
@@ -83,7 +96,14 @@ def prepare(state: Path, its: Known, hand: Hand, repair: Repair, closure: str, t
         return ""
     if any(x.state == FIX and x.tip in changes and x.reader != old.reader and x.unit != hand.unit for x in its.readings):
         return ""
-    previous = review_evidence.history(state, old, hand, its.world.at, there)
+    previous = review_evidence.history(state, old, hand, its.world.at, there, paired=bool(earlier))
+    if earlier:
+        machine, name = earlier.order.reader
+        first = review_evidence.history(state, earlier.order, hand, its.world.at, there, paired=True)
+        receipt = there(machine, {"do": "reader-stands", "readers": [], "closures": [name]}).get("closures", {}).get(name)
+        if not first or not receipt or not previous:
+            return ""
+        previous = f"Earlier closure {receipt}. Check both corrections {earlier.first} and {earlier.second}.\n\n{first}\n\n{previous}"
     machine, name = old.reader
     if not previous or there(machine, {"do": "reader-stands", "readers": [], "closures": [name]}).get("closures", {}).get(name) != closure:
         return ""
