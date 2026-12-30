@@ -106,15 +106,19 @@ def _hands(state: Path, where: str, *more: object) -> list[Hand]:
         return [_hand(row) for row in db.execute(ask, more)]
 
 
-def _notes(state: Path, hand: Hand, **new: object) -> Hand:
+def _notes(state: Path, hand: Hand, *, receiving: bool = False, **new: object) -> Hand:
     raw = {key: json.dumps(value) if key in ("next", "avoid", "ends", "causes", "about") else value for key, value in new.items()}
     if new.get("next") == {}:
         raw["next"] = ""
+    where = "thread = ? AND tip = ?"
+    args = [*raw.values(), hand.thread, hand.tip]
+    if receiving:
+        where += " AND unit = ? AND coalesce(about ->> '$.said', at) = ? AND NOT over"
+        args.extend((hand.unit, hand.about.get("said", hand.at)))
     with readings.writing(state) as db:
-        db.execute(
-            f"UPDATE reading_hands SET {', '.join(f'{key} = ?' for key in raw)} WHERE thread = ? AND tip = ?",
-            (*raw.values(), hand.thread, hand.tip),
-        )
+        updated = db.execute(f"UPDATE reading_hands SET {', '.join(f'{key} = ?' for key in raw)} WHERE {where}", args)
+        if receiving and not updated.rowcount:
+            return hand
     return hand._replace(**cast(dict[str, Any], new))
 
 
@@ -681,6 +685,7 @@ class _Go:
     closures: dict[Address, str] = field(default_factory=dict[Address, str])
     keep: set[str] = field(default_factory=set[str])
     writers: set[str] = field(default_factory=set[str])
+    previous_shares: set[str] | None = field(default_factory=set[str])
     older: dict[review_repairs.Key, OlderProof] = field(default_factory=dict[review_repairs.Key, OlderProof])
 
     def __post_init__(self) -> None:
@@ -984,11 +989,66 @@ class _Go:
                 ask = "UPDATE readings SET told = 2 WHERE id IN (SELECT value FROM json_each(?))"
                 db.execute(ask, (json.dumps(heard_),))
 
-    def tells(self, whom: Address, one: Reading, text: str, anew: Callable[[], str] | None = None) -> bool:
+        try:
+            self.previous_shares = self.shared_before(hands)
+        except OSError, sqlite3.Error, HarnessError:
+            self.previous_shares = None
+
+    def share_key(self, hand: Hand, one: Reading) -> str:
+        submitted = float(hand.about.get("said", hand.at))
+        receiving = json.dumps([one.writer[0], self.here, hand.thread, hand.unit, hand.tip])
+        return f"shared-reading:{one.id}:{desk.key(receiving, str(submitted))}"
+
+    def shared_before(self, hands: Collection[Hand]) -> set[str]:
+        notices: dict[str, tuple[Hand, Reading, str, bool]] = {}
+        for hand in hands:
+            one = self.its.of(hand.tip)
+            if hand.over or not one or one.state not in (GO, FIX) or one is self.own(hand):
+                continue
+            key = self.share_key(hand, one)
+            for wake in (key, f"reading:{one.id}"):
+                message = f"harness:notice:{desk.key(hand.thread, 'wake:' + wake)}:message"
+                notices[message] = hand, one, key, wake != key
+        if not notices:
+            return set()
+        ask = f"""SELECT m.message_id, m.thread_id, m.created_at, json_extract(m.payload_json, '$.text')
+                  FROM json_each(?) k CROSS JOIN {_MESSAGES} m ON m.message_id = k.value
+                  WHERE m.role = 'user' AND json_valid(m.payload_json)"""
+        with t3_runs.table_reader({_MESSAGES: _SHAPE[_MESSAGES]}, {}, functions=("json_extract", "json_valid")) as db:
+            rows = db.execute(ask, (json.dumps([*notices]),)).fetchall()
+        heard: set[str] = set()
+        legacy: list[tuple[str, str, float, str]] = []
+        for message, thread, at, text in rows:
+            hand, one, key, unscoped = notices[message]
+            submitted = float(hand.about.get("said", hand.at))
+            if thread != hand.thread or readings.seconds(at) < submitted:
+                continue
+            if not isinstance(text, str) or not text.startswith(f"{who_hears.OURS}\n{hand.unit}: {readings.told(one)} "):
+                continue
+            if unscoped:
+                legacy.append((thread, f"woke:reading:{one.id}", submitted, key))
+            else:
+                heard.add(key)
+        if legacy:
+            confirmed = """SELECT k.value ->> 3 FROM json_each(?) k CROSS JOIN desk_told d
+                           ON d.thread = k.value ->> 0 AND d.what = k.value ->> 1 AND d.at >= k.value ->> 2"""
+            with migration_view.opened(desk.store(self.state)) as db:
+                if db:
+                    heard.update(key for (key,) in db.execute(confirmed, (json.dumps(legacy),)))
+        return heard
+
+    def tells(self, whom: Address, one: Reading, text: str, anew: Callable[[], str] | None = None, *, hand: Hand | None = None) -> bool:
         if self.required and whom[1] not in self.writers:
             return False
+        key = f"reading:{one.id}"
+        if hand:
+            if self.previous_shares is None:
+                return False
+            key = self.share_key(hand, one)
+            if key in self.previous_shares and threads.follow(self.its.world.moves, (self.here, hand.thread)) == whom:
+                return True
         self.its.world.alive[whom] = time.time()
-        return bool(who_hears.wake(self.state, self.its.world, whom, {f"reading:{one.id}": text}, self.now, returning=True, anew=anew))
+        return bool(who_hears.wake(self.state, self.its.world, whom, {key: text}, self.now, returning=True, anew=anew))
 
     def own(self, hand: Hand) -> Reading | None:
         return self.its.of(hand.tip, (self.here, hand.thread))
@@ -1029,8 +1089,11 @@ class _Go:
         if own and own.why == readings.GIVEN_UP and not own.ended and one and one is not own and one.began:
             hand = self.gives_up(hand, own)
         theirs = one if one is not own and not hand.over and self.still(hand) else None
-        if theirs and theirs.state in (GO, FIX) and not self.shares(hand, theirs):
-            self.rests(hand, "", self.now + 30)
+        if theirs and theirs.state in (GO, FIX):
+            if self.shares(hand, theirs):
+                self.over(hand, own, receiving=True)
+            else:
+                self.rests(hand, "", self.now + 30, receiving=True)
             return
         if (one and one.state in (GO, FIX)) or hand.over or not self.still(hand) or not one and self.covered(hand):
             self.over(hand, own)
@@ -1063,7 +1126,7 @@ class _Go:
             return False
         if not said or to[0] != self.here or self.now - one.began > 86_400 and not required:
             return True
-        return self.tells(to, one, f"{hand.unit}: {said}")
+        return self.tells(to, one, f"{hand.unit}: {said}", hand=hand)
 
     def drops(self, hand: Hand) -> Hand:
         self.lets_go(hand)
@@ -1103,21 +1166,22 @@ class _Go:
     def ready(self, line: desk.Line, tip: str) -> bool:
         return bool(line.ready and line.tip == tip and self.its.world.mark(line.key).over < line.at)
 
-    def over(self, hand: Hand, own: Reading | None) -> None:
+    def over(self, hand: Hand, own: Reading | None, *, receiving: bool = False) -> None:
         gone = [*hand.ends]
         if hand.next:
             self.lets_go(hand)
             gone.append(_its(hand.next))
         if own and own.reader[1].startswith(readings.OURS):
             if own.state in (GO, FIX) and not self.told(own):
-                _notes(self.state, hand, next={}, ends=gone, due=self.now + 30, why="")
+                _notes(self.state, hand, receiving=receiving, next={}, ends=gone, due=self.now + 30, why="")
                 return
             its = [*own.reader, readings.mark(own.id)]
             gone += [] if its in gone else [its]
         one = self.its.of(hand.tip)
         began = one.began if one and one.state != VOID else hand.began
-        hand = _notes(self.state, hand, over=hand.over or self.now, began=began, next={}, ends=gone, why="")
-        self.tells_ends(hand)
+        hand = _notes(self.state, hand, receiving=receiving, over=hand.over or self.now, began=began, next={}, ends=gone, why="")
+        if not receiving or hand.over:
+            self.tells_ends(hand)
 
     def halts(self, hand: Hand, one: Reading, why: str) -> None:
         with readings.writing(self.state) as db:
@@ -1429,10 +1493,10 @@ class _Go:
             return original._replace(next={})
         return hand._replace(next=about, causes=causes, due=self.now + SHORT_S)
 
-    def rests(self, hand: Hand, why: str, due: float) -> None:
+    def rests(self, hand: Hand, why: str, due: float, *, receiving: bool = False) -> None:
         one = self.its.of(hand.tip)
         began = {"began": one.began if one.state != VOID else 0.0} if one else {}
-        _notes(self.state, hand, why=why, due=due, **began)
+        _notes(self.state, hand, receiving=receiving, why=why, due=due, **began)
 
     def lets_go(self, hand: Hand) -> None:
         with suppress(*readings.broken()):
