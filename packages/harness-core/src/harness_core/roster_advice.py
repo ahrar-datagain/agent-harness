@@ -189,6 +189,23 @@ def _load(today: date, config: Path) -> _Policy:
     return result
 
 
+def _policy_versions(roster: Path) -> tuple[tuple[tuple[int, ...], bytes], ...]:
+    from harness_core.skills import tree
+
+    def version(path: Path) -> tuple[tuple[int, ...], bytes]:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return (), b""
+        return tree.key(info), tree.read(path, info, digest=True)
+
+    config = paths.resolve()
+    try:
+        return version(config.config / "starts.toml"), version(config.host_toml), version(roster)
+    except OSError, HarnessError:
+        return ()
+
+
 def _state(window: Report, checked: datetime, now: datetime, thresholds: dict[str, float]) -> str:
     reset = datetime.fromisoformat(window["resetsAt"]) if "resetsAt" in window else None
     if reset and reset <= now:
@@ -731,14 +748,17 @@ class Advice:
             if fits.get(pick["selector"]) is False:
                 pick = next((other for other in peers if fits.get(other["selector"])), pick)
             if pick is not eligible[0] and local:
+                versions = _policy_versions(self.config)
                 decision = self.catalog.current_time()
                 if (
-                    start_provider.read(paths.resolve(), decision.timestamp()) != wish
+                    not versions
+                    or start_provider.read(paths.resolve(), decision.timestamp()) != wish
                     or (not reviewing and pick["providerInstanceId"] in goes_on.reserved_for_readers())
                     or _load(decision.date(), self.config) != self.policy
                     or not self._usage([pick], local, limit).get(pick["selector"])
+                    or _policy_versions(self.config) != versions
                 ):
-                    fresh = catalog.Catalog(home=self.catalog.home, max_age_hours=self.catalog.limit, now=decision)
+                    fresh = catalog.Catalog(home=self.catalog.home, max_age_hours=self.catalog.limit, now=self.catalog.current_time())
                     return Advice(fresh, config=self.config)._advise(kind, active=False)
             recommended = pick["selector"]
             target = pick["target"]
