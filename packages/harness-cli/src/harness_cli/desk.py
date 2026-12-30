@@ -738,7 +738,33 @@ def _handover(state: Path, world: desk.World, mine: Address, shown: list[str], a
     elif subject := who_hears.subjects(world, lead, repos).get(mine):
         scope = f"Captain · {subject} · {project}"
     else:
-        return []
+        role, _, rest = world.titles.get(mine, ("", 0))[0].partition(" · ")
+        if role.casefold() != "captain" or not (subject := who_hears.subject_name(rest)) or subject.endswith("…"):
+            return []
+        parent = who_hears.leads(world, mine)
+        if not parent or not desk.is_thread(parent) or parent[0] == world.here or parent in world.rested or parent in world.done or parent in world.moving:
+            return []
+        parts = {(desk.PART, repo) for repo in repos}
+        owners = {world.now(part) for part in parts}
+        if any(owner != parent for owner in owners - parts):
+            return []
+        if parent in world.states and (owners == {parent} or not who_hears.together(world, parent, mine)):
+            return []
+
+        assignments = {(threads.follow(world.moves, word.writer), world.now(word.lead)) for word in world.words}
+
+        def direct(who: Address, owner: Address) -> bool:
+            if who_hears.leads(world, who) != owner:
+                return False
+            return (who, owner) in assignments or world.now(who_hears.started_by(world, who) or desk.NOBODY) == owner
+
+        if not direct(mine, parent) or not any(
+            direct(who, mine) and who_hears.together(world, who, mine)
+            for who in world.states
+            if who not in world.children and who not in world.done and who not in world.moving and world.now(who) == who
+        ):
+            return []
+        scope = f"Captain · {subject} · {project} · remote project lead unconfirmed, desk may be incomplete"
 
     from harness_core import packet, starts
 
