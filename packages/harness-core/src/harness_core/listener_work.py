@@ -47,7 +47,7 @@ class Ask(NamedTuple):
     routed: bool = False
 
 
-def calls(ask: Ask) -> Iterator[Row]:
+def calls(ask: Ask, *, original: bool = False) -> Iterator[Row]:
     if ask.provider == "codex":
         yield ask.payload
         return
@@ -58,7 +58,7 @@ def calls(ask: Ask) -> Iterator[Row]:
             continue
         call = cast(Row, row)
         said = call.get("tool_response")
-        if call.get("tool_name") == "Bash":
+        if not original and call.get("tool_name") == "Bash":
             text = said if isinstance(said, str) else json.dumps(said)
             asked = call.get("tool_input")
             asked = cast(Row, asked) if isinstance(asked, dict) else {}
@@ -327,16 +327,17 @@ def _written(ask: Ask) -> str:
         tool = data["toolCall"]
         if tool["name"] in ("write_file", "edit_file"):
             changed = radar.edited_paths(inbox.guard_input(data, True, Path(where_order.folder(data))))
-        ask.skills.tool(tool["name"], tool["args"], changed)
+        result = data.get("result", data.get("toolResponse", data.get("tool_response")))
+        ask.skills.tool(tool["name"], tool["args"], changed, result)
     else:
-        for call in calls(ask):
+        for call in calls(ask, original=True):
             response = call.get("tool_response")
             if radar.tool_failed(call) or isinstance(response, str) and response.startswith("<tool_use_error>"):
                 continue
             names = radar.edited_paths(call)
             changed.extend(names)
             if isinstance(given := call.get("tool_input"), dict):
-                ask.skills.tool(call["tool_name"], cast(Row, given), names)
+                ask.skills.tool(call["tool_name"], cast(Row, given), names, response)
     if not changed:
         return ""
     files = dict.fromkeys(changed)
@@ -853,7 +854,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
         row: Row = {"part": name, "said": text, "more": more}
         says({**row, "ms": round(_spent() - began, 3)})
         if part is _written:
-            if ask.skills.need or ask.skills.read:
+            if ask.skills.need or ask.skills.read or ask.skills.results:
                 began = _spent()
                 with unsaid.noted("skills"):
                     for key, page in ask.skills.pages(paths.resolve().home).items():

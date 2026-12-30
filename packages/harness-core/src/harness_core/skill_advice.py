@@ -2,7 +2,7 @@ import re
 from collections.abc import Iterable, Iterator
 from itertools import chain
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from harness_core import needs, said_once, unsaid
 from harness_core.guard import shell
@@ -61,11 +61,8 @@ def _minor(args: Row) -> bool:
 
 
 def _opened(tool: str, args: Row, writes: list[str]) -> Iterator[str]:
-    if tool == "Skill":
-        yield str(args.get("skill") or "").split(":")[-1]
-        return
     if tool in ("Read", "read_file"):
-        paths = [str(args.get("file_path") or args.get("path") or args.get("Path") or "")]
+        paths = [str(args.get("file_path") or args.get("Path") or "")]
     elif tool in ("Bash", "exec_command", "run_command"):
         command = str(args.get("command") or args.get("cmd") or args.get("CommandLine") or "")
         if not any(word in command for word in ("SKILL.md", "craft-floor.md", ">", "tee ", "sed -i")):
@@ -81,6 +78,34 @@ def _opened(tool: str, args: Row, writes: list[str]) -> Iterator[str]:
     for name, relative in _FILES.items():
         if any(p.endswith("/skills/" + relative) for p in paths):
             yield name
+
+
+def _output(tool: str, result: object) -> str:
+    from harness_core import radar
+
+    if isinstance(result, dict):
+        row = cast(Row, result)
+        if row.get("backgroundTaskId") or row.get("interrupted") or row.get("session_id") or row.get("exit_code", 0) != 0:
+            return ""
+        if radar.tool_failed({"tool_response": row}):
+            return ""
+        result = row.get("stdout", row.get("output"))
+    elif isinstance(result, list):
+        parts: list[str] = []
+        for block in cast(list[object], result):
+            match block:
+                case {"type": "text", "text": str(text)}:
+                    parts.append(text)
+                case _:
+                    continue
+        result = "\n".join(parts)
+    if not isinstance(result, str) or radar.tool_failed({"tool_response": result}):
+        return ""
+    if re.match(r"\s*(?:<tool_use_error>|exit code [1-9])", result, re.I):
+        return ""
+    if tool in ("Read", "read_file"):
+        return re.sub(r"(?m)^[ \t]*\d+(?:→|\t|: )", "", result)
+    return result
 
 
 def _body(text: str) -> str:
@@ -121,6 +146,7 @@ class Request:
     def __init__(self, known: Iterable[str]) -> None:
         self.known = set(known)
         self.read: set[str] = set()
+        self.results: dict[str, list[str]] = {}
         self.need: dict[str, bool] = {}
 
     def review(self) -> None:
@@ -141,9 +167,15 @@ class Request:
         if prompt.startswith("/"):
             self.read.add(prompt.split()[0][1:].split(":")[-1])
 
-    def tool(self, tool: str, args: Row, changed: list[str]) -> None:
+    def tool(self, tool: str, args: Row, changed: list[str], result: object) -> None:
+        if tool == "Skill":
+            self.read.add(str(args.get("skill") or "").split(":")[-1])
+            return
         writes: list[str] = []
-        self.read.update(_opened(tool, args, writes))
+        names = list(_opened(tool, args, writes))
+        if names and not args.get("run_in_background") and (text := _output(tool, result)):
+            for name in names:
+                self.results.setdefault(name, []).append(text)
         full: bool | None = None
         for path in chain(changed, writes):
             lower = path.lower()
@@ -171,23 +203,34 @@ class Request:
     def pages(self, home: Path) -> dict[str, str]:
         out = {said_once.SKILL + name: "" for name in self.read if name in _FILES}
         later: dict[str, str] = {}
-        for name, full in self.need.items():
+        for name in dict.fromkeys(chain(self.need, self.results)):
             key = said_once.SKILL + name
-            if key in out or key in self.known or (not full and key + ".0" in self.known):
+            full = self.need.get(name, False)
+            seen = self.results.get(name, ())
+            send = name in self.need and key not in self.known
+            if key in out or (not seen and (not send or not full and key + ".0" in self.known)):
                 continue
             with unsaid.noted("skills"):
                 path = home / ".agents/skills" / _FILES[name]
-                first, rest = _first(name, _body(path.read_text(encoding="utf-8")))
+                body = _body(path.read_text(encoding="utf-8"))
+                first, rest = _first(name, body)
                 if not first:
                     raise ValueError
+                if rest and any(body in text for text in seen):
+                    out[key] = ""
+                    continue
                 start = key + ".0" if rest else key
-                if start not in self.known:
+                if any(first in text for text in seen):
+                    out[start] = ""
+                elif send and start not in self.known:
                     out[start] = f"## {name} (~/.agents/skills/{_FILES[name]})\n{first}"
                 index = 0
-                while rest and full:
+                while rest and (send and full or seen):
                     index += 1
                     page, rest = _cut(rest, 8_000)
                     part = key + (f".{index}" if rest else ".end")
-                    if part not in self.known:
+                    if any(page in text for text in seen):
+                        later[part] = ""
+                    elif send and full and part not in self.known:
                         later[part] = f"## {name} (continued)\n{page}"
         return out | later

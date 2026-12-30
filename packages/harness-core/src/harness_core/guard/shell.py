@@ -382,7 +382,7 @@ def calls(command: str, folder: Path) -> Iterator[tuple[Path, list[str]]]:
 def named_files(text: str, reads: list[str], writes: list[str]) -> None:
     commands, _ = _scan(text, outputs=writes)
     loop: list[str] = []
-    for words, operator in commands:
+    for words, _ in commands:
         args, _ = _unwrap(words, None, locate=False)
         if not args:
             continue
@@ -398,7 +398,7 @@ def named_files(text: str, reads: list[str], writes: list[str]) -> None:
             writes.extend(args[1:])
         elif tool == "sed" and any(a.startswith("-i") for a in args[1:]):
             writes.extend(args[2:])
-        elif tool in ("cat", "sed") and operator != "|" and not writes:
+        elif tool in ("cat", "sed") and not writes:
             if loop and args == ["cat", "$" + loop[1]]:
                 reads.extend(loop[3:])
                 loop = []
