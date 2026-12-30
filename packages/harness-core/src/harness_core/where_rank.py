@@ -74,7 +74,7 @@ class _Map:
             "path": self._fits("path"),
             "past": self._past(),
         }
-        self.exact = self._exact(names) if (names := named(wish)) else {}
+        self.exact = self._exact(names) if (names := named(wish)) else self._paired(asked)
         self.fresh = {f: 10 / (9 + n) for f, n in db.execute("SELECT f.id, min(t.commit_) FROM touched t JOIN files f USING(path) GROUP BY f.id")}
 
     def _has(self, asked: Sequence[str]) -> tuple[dict[int, float], list[str]]:
@@ -131,6 +131,17 @@ class _Map:
         ):
             found[i] = max(found.get(i, 0.0), 0.5)
         return found
+
+    def _paired(self, asked: Sequence[str]) -> dict[int, float]:
+        if len(asked) < 2:
+            return {}
+        rows = self.db.execute(
+            "WITH terms AS (SELECT value FROM json_each(?))"
+            " SELECT p.id FROM files f CROSS JOIN names m ON m.id=f.module CROSS JOIN places p ON p.file=f.id CROSS JOIN names n ON n.id=p.last"
+            " WHERE lower(m.name) IN terms AND n.defined <= ? AND lower(trim(n.name,'_')) IN terms AND lower(trim(n.name,'_')) <> lower(m.name)",
+            (json.dumps(asked), _NAMESAKES),
+        )
+        return {i: 1.0 for (i,) in rows}
 
     def begin(self, top: Mapping[str, float]) -> dict[int, float]:
         text, past = self.signs["text"], self.signs["past"]
