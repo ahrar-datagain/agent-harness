@@ -5,7 +5,6 @@ import uuid
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
 from itertools import batched, chain, count, islice, zip_longest
@@ -14,8 +13,6 @@ from typing import Any, Final
 from harness_core import (
     colophon_tickets,
     desk,
-    neighbours,
-    neighbours_list,
     older,
     older_told,
     pieces,
@@ -39,6 +36,7 @@ from harness_core.older import (
     Fault,
     Word,
 )
+from harness_core.older_told import Notice
 from harness_core.threads import Address
 from harness_core.ticket_writer import BROKEN, FAULTS
 
@@ -108,14 +106,37 @@ class _Board:
         self.projects: list[str] = run.place.get("projects", [])
         self.there: dict[str, Ticket] = {}
         self.on: dict[str, tuple[Ticket, str]] = {}
-        self.new: dict[str, tuple[Fault, Word]] = {}
+        self.new: dict[str, Fault] = {}
+        self.created: dict[str, str] = {}
         self.last = digest(self.row)
         self.setups: dict[str, Row] = {}
         self.labels: dict[str, str] = {}
         self.names: Sequence[Mapping[str, str]] = ()
 
+    def receipts(self) -> None:
+        had = self.row["had"]
+        self.pending = {key: Notice(*row) for key, row in self.row.get("pending", {}).items()}
+        self.sent: dict[str, str] = self.row.setdefault("sent", {})
+        for machine, part in self.parts.items():
+            board = part.get("board", {})
+            if machine == self.run.world.here or not board.get("list"):
+                continue
+            self.sent.update(board.get("sent", {}))
+            for key, row in board.get("pending", {}).items():
+                if key in board.get("had", {}):
+                    notice = Notice(*row)
+                    local = self.pending.setdefault(key, notice)
+                    if notice.order and not local.order and notice._replace(order="") == local:
+                        self.pending[key] = notice
+                    had.setdefault(key, board["had"][key])
+        for key in self.sent:
+            self.pending.pop(key, None)
+        self.row["pending"] = self.pending
+        self.retry = set(self.pending)
+
     def all(self) -> None:
-        words = [(key, word) for part in self.parts.values() for key, word in older.told(part).items() if key not in self.row["had"]]
+        self.receipts()
+        words = [(key, word) for part in self.parts.values() for key, word in older.told(part).items() if key not in self.row["had"] and key not in self.sent]
         words.sort(key=lambda one: (one[1].at, one[0]))
         self.asks([word for _, word in words])
         for _ in range(TRIES):
@@ -143,6 +164,7 @@ class _Board:
         elif touched := self.run.touched & known.keys():
             self.reads(self.named(touched))
         wanted = {key for word in words for key in (word.ticket, self.piece(word)) if key}
+        wanted.update(one.filed for one in self.pending.values())
         if more := {key for key in wanted - self.row["tickets"].keys() if key.rpartition("-")[0] in self.projects}:
             self.reads(self.named(more))
 
@@ -231,7 +253,8 @@ class _Board:
     def round(self, words: Sequence[tuple[str, Word]]) -> bool:
         self.begins()
         had: dict[str, float] = self.row["had"]
-        took = {key: self.takes(word) for key, word in words if key not in had}
+        self.new.clear()
+        took = {key: self.takes(key, word) for key, word in words if key not in had}
         later: set[str] = set()
         self.mends()
         bad: set[str] = set()
@@ -270,6 +293,21 @@ class _Board:
             if key in had and word.kind == FOUND:
                 repo = word.repo if older.separate(word) else ""
                 separate[word.id] = repo if separate.get(word.id, repo) == repo else ""
+                if (one := self.new.get(key)) and key not in self.sent:
+                    ticket, item = self.on[one.id]
+                    filed = self.created.get(ticket.key, ticket.key)
+                    target = one.piece or word.ticket or (one.came if ticket_of.KEY.fullmatch(one.came) else filed)
+                    self.pending[key] = Notice(
+                        one.id,
+                        item,
+                        filed,
+                        word.repo,
+                        target,
+                        older_told.observation(word.who, word.repo, word.base),
+                        word.at,
+                        one.weight,
+                        digest(older_told.corroboration(one)),
+                    )
         self.saves()
         return not again
 
@@ -352,9 +390,9 @@ class _Board:
             return f"{project}-{word.piece}"
         return word.piece if ticket_of.KEY.fullmatch(word.piece) else ""
 
-    def takes(self, word: Word) -> set[str] | None:
+    def takes(self, key: str, word: Word) -> set[str] | None:
         if word.kind == FOUND:
-            return self.found(word)
+            return self.found(key, word)
         if word.kind not in (NO, GROUP):
             return None
         if word.id not in self.on:
@@ -378,7 +416,7 @@ class _Board:
         self.on |= dict.fromkeys(old.numbers, (to, id_))
         return {to.key, *(one.key for one in its)}
 
-    def found(self, word: Word) -> set[str] | None:
+    def found(self, key: str, word: Word) -> set[str] | None:
         if not (project := self.project(word)):
             return None
         one = self.fault(word)
@@ -391,7 +429,7 @@ class _Board:
             if ticket.project != project and (not old.repo or old.repo != one.repo):
                 continue
             if not old.done and not ticket.shut:
-                return self.again(ticket, old, one)
+                return self.again(ticket, old, one, key if not word.told else "")
             if old.how == LIVE:
                 older.observe(self.row.setdefault("unverified", {}), word, ticket.key)
                 if not word.verified:
@@ -400,17 +438,22 @@ class _Board:
                 return set()
         for ticket in self.there.values():
             if ticket.project == project and not ticket.shut and (old := next((old for old in ticket.open() if older.same(old, one)), None)):
-                return self.again(ticket, old, one)
+                return self.again(ticket, old, one, key if not word.told else "")
         ticket = self.there.get(word.ticket) or self.there.get(one.piece)
         if not ticket or ticket.shut:
             ticket = self.group(project, word.group, word.cause) if word.group else self.like(project, one)
         ticket.now[one.id] = one
         self.on[one.id] = ticket, one.id
         if not word.told:
-            self.new[one.id] = one, word
+            self.new[key] = one
         return {ticket.key}
 
-    def again(self, ticket: Ticket, old: Fault, one: Fault) -> set[str]:
+    def again(self, ticket: Ticket, old: Fault, one: Fault, source: str) -> set[str]:
+        if source:
+            self.new[source] = one
+            note = older_told.corroboration(one)
+            if note != older_told.corroboration(old._replace(weight=one.weight)) and note not in old.more.splitlines():
+                old = old._replace(more="\n".join(filter(None, (old.more, note))))
         ids = ", ".join(dict.fromkeys((*old.numbers[1:], *({one.id} - {old.id}))))
         ticket.now[old.id] = old._replace(ids=ids, weight=min(old.weight, one.weight, key=WEIGHTS.index))
         self.on[one.id] = ticket, old.id
@@ -492,7 +535,7 @@ class _Board:
         one.now = {id_: its._replace(done=False, how="", of="") if its.done else its for id_, its in one.now.items()}
         lines = self.ops(one)
         asks = {"id": str(uuid.uuid4()), "kind": "criterion", "title": _OUTCOME, "proof_required": False, "human_required": False}
-        self.make(
+        self.created[one.key] = self.make(
             one.row["ref"],
             [
                 "--project",
@@ -585,32 +628,99 @@ class _Board:
             except BROKEN as exc:
                 self.run.fails(self.row["bad"].setdefault(one.key, {}), ticket_writer.reason(exc))
 
+    def recheck(self, recipients: Mapping[str, Address]) -> set[str]:
+        keys = {match[0].key for key in self.retry & recipients.keys() if (match := self.on.get(self.pending[key].number))}
+        keys.difference_update(self.run.wrote)
+        if not keys:
+            return set()
+        try:
+            rows = self.named(keys)
+            if any(row["version"] != self.lines(key).get("version") or row["category"] != self.there[key].row["category"] for key, row in rows.items()):
+                self.reads(rows)
+                self.begins()
+            return keys - rows.keys()
+        except BROKEN:
+            return keys
+
     def tells(self) -> None:
-        by = defaultdict[tuple[str, Address, bool], list[Fault]](list)
-        reports = defaultdict[tuple[str, str, str], list[tuple[Fault, Word]]](list)
-        changes: Mapping[tuple[str, str], Mapping[Address, Mapping[str, float]]] = {}
-        if self.new:
-            with suppress(*neighbours.broken()), neighbours.opened(self.state) as db:
-                changes = neighbours_list.active(db).changes if db else {}
-        for id_, (one, word) in self.new.items():
-            key = next((x.key for x in self.there.values() if id_ in x.now and not x.shut), "")
-            if key:
-                reports[key, one.came, "\t".join([*word.who, word.by])].append((one, word))
-        for (key, came, _), rows in reports.items():
-            all_ = self.who.get(key) or self.who.get(came) or ()
-            many, last, now_ = Counter[Address](), dict[Address, float](), self.run.world.now
-            for _, word in rows:
-                its = [(now_(who), max(at.values(), default=0)) for who, at in changes.get((word.repo, word.path), {}).items()]
-                many.update({who for who, _ in its})
-                last |= {who: max(last.get(who, 0), at) for who, at in sorted(its, key=lambda one: one[1])}
-            mine = [who for who in all_ if 2 * many[now_(who)] >= len(rows)]
-            mine.sort(key=lambda who: (many[now_(who)], last[now_(who)]))
-            for who in mine[-1:] or all_:
-                if [*who] != [*rows[0][1].who]:
-                    by[key, who, len(all_) > 1 and not mine] += [one for one, _ in rows]
-        for (key, who, several), its in by.items():
-            text = older_told.given(key, its, any(one.piece for one in its), several)
-            older_told.sends(self.state, self.run.world, who, f"{key} {' '.join(one.id for one in its)}", text, self.now)
+        if not self.pending and not self.row.get("waiting"):
+            return
+        recipients = older_told.writers(self.state, self.run.world, self.pending, self.who) if self.pending else {}
+        self.saves()
+        by = defaultdict[tuple[str, Address], dict[str, Fault]](dict)
+        unconfirmed = self.recheck(recipients)
+        copies = Counter(
+            number
+            for ticket in self.there.values()
+            if not ticket.shut
+            for row in ticket.items.values()
+            if row["kind"] == "todo" and (fault := older.read(row)) and not fault.done
+            for number in fault.numbers
+        )
+        notes: dict[tuple[str, str], dict[str, str]] = {}
+        for key, notice in list(self.pending.items()):
+            match = self.on.get(notice.number)
+            if not match:
+                filed = self.there.get(notice.filed)
+                missing = filed and notice.item not in filed.now and self.now - self.row["had"].get(key, self.now) >= _DAY
+                if missing or filed and filed.shut:
+                    del self.pending[key]
+                continue
+            ticket, item = match
+            one = ticket.now[item]
+            if ticket.shut or one.done:
+                del self.pending[key]
+                continue
+            writer = recipients.get(key)
+            if (
+                not writer
+                or copies[notice.number] != 1
+                or notice.item != item
+                or ticket.key in unconfirmed
+                or ticket.key in self.row["bad"]
+                or ticket.project != notice.ticket.rpartition("-")[0]
+                or WEIGHTS.index(one.weight) > WEIGHTS.index(notice.weight)
+            ):
+                continue
+            if digest(older_told.corroboration(one._replace(weight=notice.weight))) != notice.evidence:
+                if (ticket.key, item) not in notes:
+                    notes[ticket.key, item] = {digest(row): row for row in one.more.splitlines()}
+                note = notes[ticket.key, item].get(notice.evidence)
+                if not note:
+                    continue
+                one = Fault(notice.number, notice.weight, note, piece=notice.ticket)
+            by[ticket.key, writer][key] = one
+        for (ticket_key, writer), group in by.items():
+            its = list(group.values())
+            text = older_told.given(ticket_key, its, any(one.piece for one in its))
+            if older_told.sends(self.state, self.run.world, writer, f"{ticket_key} {digest(sorted(group))}", text, self.now):
+                for key in group:
+                    self.sent[key] = self.pending.pop(key).number
+        self.saves()
+        self.waiting()
+
+    def waiting(self) -> None:
+        saved: dict[str, str] = self.row.setdefault("waiting", {})
+        by = defaultdict[str, list[str]](list)
+        for notice in self.pending.values():
+            match = self.on.get(notice.number)
+            key = match[0].key if match else notice.filed
+            by[notice.repo].append(f"{key} {notice.number}")
+        for repo in saved.keys() | by.keys():
+            its = sorted(by[repo])
+            why = ""
+            if its:
+                why = (
+                    f"{len(its)} filed reports await delivery. {', '.join(its[:3])}. "
+                    "Check `harness older KEY` and the current hand-in. Correct the ticket with `harness older group ID --to KEY` or give the report to its writer."
+                )
+            if saved.get(repo) == why:
+                continue
+            if who_hears.matter(self.state, f"faults:waiting:{repo}", "FAULTS", why, to=(desk.PART, repo) if repo else None, quiet=repo in saved):
+                if why:
+                    saved[repo] = why
+                else:
+                    saved.pop(repo, None)
 
     def nobody(self) -> None:
         late = defaultdict[str, dict[str, str]](dict)
@@ -639,7 +749,8 @@ class _Board:
     def notes(self) -> None:
         out = {key for part in self.parts.values() for key in part.get("out", {})}
         row = self.row
-        row["had"] = {key: at for key, at in row["had"].items() if key in out or self.now - at < _DAY}
+        row["had"] = {key: at for key, at in row["had"].items() if key in out or key in self.pending or self.now - at < _DAY}
+        row["had"] |= dict.fromkeys(out & self.sent.keys() - row["had"].keys(), self.now)
         for word in (word for part in self.parts.values() for word in older.told(part).values()):
             if word.name and word.repo:
                 self.label(word.repo, word.name, self.project(word))
@@ -651,6 +762,7 @@ class _Board:
         }
         row["who"] = {key: [*who[-1]] for key in {ticket.key for ticket, _ in open_} if (who := self.who.get(key))}
         current = {number for _, one in open_ for number in one.numbers}
+        row["sent"] = {key: number for key, number in self.sent.items() if key in row["had"] or number in current}
         row["separate"] = {number: repo for number, repo in row.get("separate", {}).items() if number in current}
         for _, one in open_:
             if (repo := row["names"].get(one.repo, ("",))[0]) and older.separate(one._replace(repo=repo)):
