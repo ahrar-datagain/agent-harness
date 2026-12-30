@@ -329,7 +329,8 @@ def writer_route(all_: World, id_: str, here: str, ids: Collection[str], now: fl
     def heard(machine: str) -> bool:
         if not 0 <= now - all_.machines.get(machine, ("", 0, 0))[2] <= FRESH_S:
             return False
-        return all(_is_apart(why, all_.whose.get((machine, why)), ids) for why in all_.unread.get(machine, ()))
+        gaps = all_.desk_gaps.get(machine)
+        return not gaps or bool(ids) and "" not in gaps and gaps.isdisjoint(ids)
 
     if not offer or id_ not in all_.offers.get(here, {}).get("links", ()) or not heard(id_):
         return NO_RETURN

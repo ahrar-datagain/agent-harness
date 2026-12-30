@@ -260,19 +260,11 @@ def _writer_scope(name: str, peer: Mapping[str, Any], offer: Row, project: Row, 
     }
 
 
-def _placement(db: Any) -> World:
-    world = neighbours_list.placement(db)
-    for machine, parts in migration_view.kept(db, "refused").get("refused", {}).items():
-        if neighbours_list.THREADS in parts:
-            world.unread.setdefault(machine, []).append("the latest thread list was rejected")
-    return world
-
-
 def _confirm_writer(config: paths.HarnessPaths, here: str, machine: str, project: str, expected: Row | None) -> None:
     with neighbours.opened(config.state) as db:
         if not db or migration_view.kept(db, "here").get("here", {}).get("id") != here:
             raise Stays(neighbours_place.NO_RETURN)
-        world = _placement(db)
+        world = neighbours_list.placement(db)
         ways = {m: name for m, name in db.execute("SELECT id, name FROM lines WHERE problem = ''")}
     peers = places_linked.routes(config, world, ways)
     name = ways.get(machine, "")
@@ -331,7 +323,7 @@ def _direct(
                 if request and (old := _previous(saved.get("placed", []), request)):
                     request["previous"] = old, here
                     return None
-                world = _placement(db)
+                world = neighbours_list.placement(db)
                 held = reservations(db, now)
         if replay and (key := replay.get("reservation")) and (prior := held.get(key)):
             destination = (call.get("target") or {}) if helper else call
@@ -538,7 +530,7 @@ def _decide(
                 return answer(one, here)
             if not here:
                 raise _Unknown("the caller's machine is unknown")
-            all_ = _placement(db)
+            all_ = neighbours_list.placement(db)
             if not all_.offers.get(here):
                 raise _Unknown("the requested machine has no current offer")
             if auto and (project := destination.get("projectId")):
