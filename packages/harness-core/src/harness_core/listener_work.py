@@ -321,7 +321,7 @@ def _written(ask: Ask) -> str:
 
     data = ask.payload
     if ask.event in ("UserPromptSubmit", "PreInvocation", "SessionStart"):
-        ask.skills.prompt(data, os.environ.get("T3CODE_THREAD_ID", ""))
+        ask.skills.prompt(data, _thread(ask))
         return ""
     changed: list[str] = []
     if ask.provider == "antigravity":
@@ -780,6 +780,8 @@ def _names(event: str, payload: Row) -> None:
     session = payload.get("session_id")
     if event == "SessionEnd" or os.environ.get("T3CODE_THREAD_ID") or not isinstance(session, str):
         return
+    if event == "SessionStart" and payload.get("source") == "compact":
+        _NAMED.pop(session, None)
     if session not in _NAMED:
         with suppress(OSError, sqlite3.Error, HarnessError):
             if thread := t3_runs.thread_of("codex", session):

@@ -187,8 +187,12 @@ class Request:
     def prompt(self, data: Row, thread: str) -> None:
         from harness_core import goes_on, readings, where_order
 
+        if data.get("source") == "compact":
+            if thread and said_once.SKILL + "centaur" not in self.known and (thread.startswith(readings.OURS) or where_order.reviewing(thread)):
+                self.review()
+            return
         prompt = where_order.asked(data)
-        if not prompt and data.get("source") != "compact":
+        if not prompt:
             return
         body = where_order.sent(data)
         if thread.startswith(readings.OURS) or readings.marked(body or prompt) or _REVIEW.match(body or prompt):
@@ -261,3 +265,9 @@ class Request:
                     elif send and full and part not in self.known:
                         later[part] = f"## {name} (continued)\n{page}"
         return out | later
+
+
+def retained(home: Path, summary: str) -> set[str]:
+    request = Request(())
+    request.results = {name: [summary] for name in _FILES}
+    return set(request.pages(home))

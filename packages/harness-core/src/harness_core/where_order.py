@@ -11,6 +11,7 @@ from harness_core import (
     migration_view,
     neighbours,
     packet,
+    t3_runs,
     threads,
     where,
     where_named,
@@ -58,6 +59,36 @@ def arrived(me: str, body: str) -> Came | None:
     same = message == came.first if message else _begin(body) == _begin(came.first_text)
     its = role or _ROLE.match(came.first_text)
     return Came(came.title, its[1] if its else "", body[role.end() :] if role else body, same)
+
+
+def reviewing(me: str) -> bool:
+    rows = "orchestration_v2_projection_"
+    conversations, messages, runs = rows + "threads", rows + "messages", rows + "runs"
+    columns: Mapping[str, Mapping[str, str]] = {
+        conversations: dict.fromkeys(("thread_id", "payload_json"), "TEXT"),
+        messages: dict.fromkeys(("thread_id", "message_id", "run_id", "role", "updated_at", "payload_json"), "TEXT"),
+        runs: dict.fromkeys(("thread_id", "run_id", "status"), "TEXT"),
+    }
+    latest, active = messages + "_latest_user_idx", runs + "_thread_status_idx"
+    indexes = {latest: ("thread_id", "updated_at", "message_id"), active: ("thread_id", "status")}
+    query = f"""
+        SELECT json_extract(m.payload_json, '$.text')
+          FROM {conversations} t JOIN {runs} r INDEXED BY {active} ON r.thread_id = t.thread_id
+          JOIN {messages} m ON m.message_id = (
+               SELECT u.message_id FROM {messages} u INDEXED BY {latest}
+                WHERE u.thread_id = t.thread_id AND u.role = 'user' AND u.run_id = r.run_id
+                ORDER BY u.updated_at DESC, u.message_id DESC LIMIT 1)
+         WHERE t.thread_id = ? AND {threads.OPEN_THREAD} AND NOT ({threads.DEPARTED})
+           AND r.status IN ('starting', 'running', 'waiting')
+           AND json_extract(m.payload_json, '$.createdBy') = 'agent'
+           AND ((json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+                 AND json_extract(t.payload_json, '$.lineage.parentThreadId') = json_extract(m.payload_json, '$.senderThreadId'))
+             OR (json_extract(t.payload_json, '$.delegatedFrom.threadId') = json_extract(m.payload_json, '$.linkedSender.threadId')
+                 AND json_extract(t.payload_json, '$.delegatedFrom.environmentId') = json_extract(m.payload_json, '$.linkedSender.environmentId')))
+    """
+    with t3_runs.table_reader(columns, indexes, functions=("json_valid", "json_extract", "coalesce"), wait=0) as db:
+        row = db.execute(query, (me,)).fetchone()
+    return bool(row and isinstance(row[0], str) and (role := _ROLE.match(row[0])) and role[1] == "review")
 
 
 def _begin(text: str) -> str:
