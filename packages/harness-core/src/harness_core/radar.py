@@ -2632,12 +2632,8 @@ def _edit_target(cfg: paths.HarnessPaths, ws: Path, parent: Path) -> Path:
 
 def edit_folders(calls: Sequence[dict[str, Any]]) -> Generator[str]:
     for call in calls:
-        if names := edited_paths(call):
-            for name in names:
-                yield os.path.dirname(name)
-        elif (cmd := _shell_command_text(call)) and not _READONLY_CMD_RE.match(cmd):
-            with suppress(HarnessError, OSError, ValueError, RuntimeError):
-                yield from map(str, discover_repos(resolve_workspace(_start(call))))
+        for name in edited_paths(call):
+            yield os.path.dirname(name)
 
 
 @one_look()
