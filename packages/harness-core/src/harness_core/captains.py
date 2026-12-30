@@ -146,11 +146,8 @@ def request(state: Path, me: Address, prompt: str, message_id: str, folder: str,
         subjects[role.captain] = who_hears.subject_name(world.titles[role.captain][0].partition(" · ")[2])
     if not (role := leading.assignment(world, me, repos, _SUBJECT)) or role.lead != me:
         return ""
-    unclear = any(
-        who not in subjects and title.casefold().startswith("captain · ") and not repos.isdisjoint(world.repos.get(who, ()))
-        for who, (title, _) in world.titles.items()
-    )
-    if unclear and not subjects:
+    unavailable, unclear = who_hears.unavailable(world, me, repos, subjects)
+    if unclear and not subjects and not unavailable:
         return ""
     lines = [f"{_LIMITS} Hand off once. Check T3 before retrying. Repeat the same call and key only after confirmed non-delivery."]
     if provider:
@@ -161,7 +158,10 @@ def request(state: Path, me: Address, prompt: str, message_id: str, folder: str,
     if subjects:
         lines.append("Send an existing subject to its captain now. The captain directs the writers.")
         lines.extend(_listed(world, subjects, key))
-    if unclear:
+    if unavailable:
+        lines.append("Do not message, reopen or replace the following captains.")
+        lines.extend(f"- {threads.one_line(subject)} ({status})." for subject, status in sorted(unavailable.items()))
+    if unclear or unavailable:
         return "\n".join([*lines, "A captain is unavailable or ownership is unclear. Check the subject before starting anyone else."])
     lines.append(
         "For a new subject only, start one visible captain here. Use a neutral work title. "

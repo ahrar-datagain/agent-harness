@@ -3,10 +3,10 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
-from functools import lru_cache
+from functools import cache, lru_cache
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, NamedTuple, cast
@@ -290,7 +290,7 @@ def _seconds(text: object) -> float:
     return 0.0
 
 
-def _thread(row: tuple[Any, ...], about: list[Any]) -> Thread:
+def _thread(row: tuple[Any, ...], about: list[Any], *, resolve: Callable[[str], str] = os.path.realpath) -> Thread:
     name, title, project, root, _, _, updated, state, newest, ended, began, since = row
     folder, branch, parent, kind = about
     known = TICKET.search(str(title or ""))
@@ -298,8 +298,8 @@ def _thread(row: tuple[Any, ...], about: list[Any]) -> Thread:
         id=name,
         title=one_line(title),
         project=one_line(project, 80),
-        root=os.path.realpath(root) if root else "",
-        folder=os.path.realpath(folder) if folder else "",
+        root=resolve(root) if root else "",
+        folder=resolve(folder) if folder else "",
         branch=one_line(branch, 200),
         parent=str(parent or ""),
         finished=kind == "subagent" and state in t3_runs.FINISHED,
@@ -459,6 +459,10 @@ def put_to_rest(names: Collection[str], since: float | None = None) -> list[Thre
 
 
 def _automatic(names: Collection[str], begin: str | None) -> list[Thread]:
+    @cache
+    def resolve(path: str) -> str:
+        return os.path.realpath(path)
+
     columns: dict[str, Mapping[str, str]] = {
         **_COLUMNS,
         _RECEIPTS: {
@@ -476,7 +480,7 @@ def _automatic(names: Collection[str], begin: str | None) -> list[Thread]:
         stops, going = (rests([row[0] for row in rows]), moving()) if rows else ({}, set[str]())
         found: list[Thread] = []
         for row in rows:
-            one = _thread(row, json.loads(row[4] or "[null, null, null, null]"))
+            one = _thread(row, json.loads(row[4] or "[null, null, null, null]"), resolve=resolve)
             if (stop := stops.get(one.id)) and stop.at:
                 one = one._replace(state="interrupted", last=max(one.last, stop.at))
             if _leaves(one.id, json.loads(row[5] or "[null]")[0], going):

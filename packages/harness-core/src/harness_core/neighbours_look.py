@@ -358,6 +358,10 @@ class _Work:
     settings: dict[str, Row]
     claims: dict[str, dict[str, list[Address]]] = field(default_factory=dict[str, dict[str, list[Address]]])
 
+    def repositories(self, at: str, short: Mapping[str, Row]) -> list[str]:
+        there = (at, *self.folders.get(at, {}).get("links", ()))
+        return sorted({short[git]["id"] for folder in there for _, git in self.folders.get(folder, {}).get("checkouts", ()) if git in short})
+
     def counts(self, at: str, checkout: str, path: str, places: Row) -> Row:
         lists = _lists(path, tuple(self.settings[at]["of"][checkout]["ignore"]))
         return {name: its for name, its in places.items() if name not in lists}
@@ -638,6 +642,11 @@ class _Look:
             broken.add("could not see which hand-ins are live")
         try:
             more["desk"] = desk.everywhere(state, now, led, seen.left, stops, named)
+            for one in rested:
+                if not one.finished and not one.parent and not one.helper and one.title.casefold().startswith("captain · "):
+                    places = work.repositories(one.folder or one.root, short) or work.repositories(one.root, short)
+                    if places:
+                        origins[one.id] = one.project, places
             more["desk"]["origins"] = [[name, project, sorted(repos)] for name, (project, repos) in sorted(origins.items()) if name not in open_ids]
         except OSError, sqlite3.Error, HarnessError:
             broken |= {desk.NO_DESK, desk.NO_STOPS}
@@ -1016,8 +1025,6 @@ def _say_all(
 
     def about(t: threads.Thread) -> Row:
         at = t.folder or t.root
-        there = (at, *work.folders.get(at, {}).get("links", ()))
-        in_ = [git for folder in there for _, git in work.folders.get(folder, {}).get("checkouts", ())]
         same = "title project branch parent finished state last began".split()
         return {
             **{key: getattr(t, key) for key in same},
@@ -1029,7 +1036,7 @@ def _say_all(
             **({"helper": True} if t.helper else {}),
             "ticket": tickets.get(t.id, {}).get("ticket") or t.ticket,
             **{"folder": at, "own": bool(t.folder)},
-            "repos": sorted({ids[git] for git in in_ if git in ids}),
+            "repos": work.repositories(at, short),
         }
 
     rows = {t.id: about(t) for t in work.seen.threads}
