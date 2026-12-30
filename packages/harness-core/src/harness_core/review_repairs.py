@@ -265,13 +265,16 @@ def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, lis
         if len(matches) != 1 or key in independent:
             return Repair(why=UNKNOWN)
         source = matches[0]
-        one = its.of(source.tip, (its.world.here, source.writer))
+        writer = (its.world.here, source.writer)
+        if source.evidence and source.weight == "LOW" and "\t" in source.writer:
+            writer = neighbours.address(source.writer)
+        one = its.of(source.tip, writer)
         if (
             not one
             or one.state not in (GO, FIX)
             or one.repo != repo
             or one.id != source.reading
-            or source.writer != hand.thread
+            or writer != (its.world.here, hand.thread)
             and not source.evidence
             or one.reader != neighbours.address(source.reader)
             or not one.ended

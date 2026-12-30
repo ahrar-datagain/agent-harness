@@ -31,6 +31,7 @@ from harness_core import (
     places_linked,
     reading_order,
     readings,
+    review_archive,
     review_evidence,
     review_repairs,
     review_replacement,
@@ -600,6 +601,8 @@ class _Go:
         tips = {one.tip for one in hands} | {source.tip for rows in links.values() for source in rows}
         self.its = readings.known(self.state, world, self.now, tips)
         self.its.issuer_projects = issuer_projects
+        with suppress(*readings.broken()):
+            links.update(review_archive.recover(self.state, self.its, hands, self.marks, links, self.there))
         independent = (
             review_repairs.separate(self.state, self.its) if any(ids for group in self.marks.values() for ids in group.values()) else set[review_repairs.Key]()
         )

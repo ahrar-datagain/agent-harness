@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
-from typing import Final, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from harness_core import desk, kept_messages, migration_view, neighbours, older, older_read, pieces, reading_order, readings, t3_runs, threads, who_hears
 from harness_core.neighbours import Row
@@ -29,10 +29,11 @@ _INDEXES: Final = {
     _R + "_thread_ordinal_idx": ("thread_id", "ordinal"),
     _M + "_thread_created_idx": ("thread_id", "created_at", "message_id"),
 }
-_FINAL: Final = f"""
+_TURN: Final = f"""
     SELECT t.thread_id, p.project_id, p.title, p.workspace_root, json_extract(t.payload_json, '$.worktreePath'),
            r.run_id, r.ordinal, r.status, json_extract(r.payload_json, '$.startedAt'),
            m.run_id, json_extract(m.payload_json, '$.text'), a.message_id, CASE WHEN NOT a.streaming THEN json_extract(a.payload_json, '$.text') END
+      {{detail}}
       FROM json_each(?) k CROSS JOIN {_T} t ON t.thread_id = k.value
       JOIN {_P} p ON p.project_id = t.project_id AND p.deleted_at IS NULL
       CROSS JOIN {_R} r INDEXED BY {_R}_thread_ordinal_idx ON r.thread_id = t.thread_id
@@ -43,6 +44,10 @@ _FINAL: Final = f"""
              AND x.run_id = r.run_id AND x.role = 'assistant' ORDER BY x.created_at DESC, x.message_id DESC LIMIT 1)
      WHERE t.deleted_at IS NULL ORDER BY t.thread_id, r.ordinal
 """
+
+
+_FINAL: Final = _TURN.format(detail="")
+RETURNED: Final = _TURN.format(detail=", r.payload_json, m.payload_json, a.payload_json, r.completed_at")
 
 
 class Order(NamedTuple):
@@ -57,7 +62,12 @@ class Order(NamedTuple):
     findings: str
 
 
-def _marked(prompt: str, id_: str, order: Order) -> bool:
+def returned(names: set[str]) -> list[tuple[Any, ...]]:
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract",)) as db, t3_runs.deadline(db, time.monotonic() + 1):
+        return db.execute(RETURNED, (json.dumps(sorted(names)),)).fetchall()
+
+
+def marked(prompt: str, id_: str, order: Order) -> bool:
     main = prompt.partition("\n## Your first order")[0].partition("\n## Previous review")[0]
     commit = re.search(r"(?m)^The commit: ([a-f0-9]+)\. What is new: ", main)
     whole = re.search(r"The whole piece: ([a-f0-9]+)\.\.([a-f0-9]+)", main)
@@ -72,6 +82,10 @@ def _marked(prompt: str, id_: str, order: Order) -> bool:
 
 def _entry(weight: str, what: str, path: str, line: int) -> str:
     return digest([weight, threads.one_line(older.cut(what, 120)), path, line])
+
+
+def due(ticket: str, what: str, path: str, line: int) -> str:
+    return digest([ticket, _entry("LOW", what, path, line)])
 
 
 def recorded(found: list[str], expected: str) -> bool:
@@ -89,7 +103,7 @@ def agrees(order: Order, id_: str, answer: str, form: str = "") -> bool:
     return verdict.state == order.state and recorded(verdict.found, order.findings)
 
 
-def _root(path: object) -> bool:
+def rooted(path: object) -> bool:
     if not isinstance(path, str) or not path or not path.isprintable():
         return False
     root = PurePosixPath(path)
@@ -97,7 +111,7 @@ def _root(path: object) -> bool:
 
 
 def _local(prompt: str, tip: str, folder: str) -> str:
-    if not _root(folder):
+    if not rooted(folder):
         return ""
     quoted = shlex.quote(folder)
     lines = [line for line in prompt.partition("\nTHE WRITER CLAIMS")[0].splitlines() if line.startswith("It lies ")]
@@ -106,14 +120,16 @@ def _local(prompt: str, tip: str, folder: str) -> str:
     return ""
 
 
-def _projects(state: Path) -> set[Key]:
+def projects_here(state: Path) -> set[Key]:
     with neighbours.opened(state, 0.2) as db:
         offer: Row = migration_view.kept(db, "offer").get("offer", {}).get("said", {}) if db else {}
     return {(p["id"], repo) for p in offer.get("projects", ()) for repo in p["repos"]}
 
 
-def _assigned(state: Path, names: Collection[str]) -> dict[str, tuple[str, str, float]]:
+def assignments(state: Path, names: Collection[str], *, local: bool = False) -> dict[str, tuple[str, str, float]]:
     places = kept_messages.places(state)
+    if local:
+        places = {**places, threads.machine(): ""}
     ask = "SELECT thread,lead,at FROM json_each(?) k CROSS JOIN desk_led d ON d.thread=k.value"
     with migration_view.opened(desk.store(state), 0.2) as db:
         rows = db.execute(ask, (json.dumps(sorted(names)),)).fetchall() if db else []
@@ -131,7 +147,7 @@ def _remote(prompt: str, ask: Row, order: Order, assignment: tuple[str, str, flo
     quoted, _, _ = lines[0][len(prefix) :].partition(". Your `~/.config/agent-harness/host.toml`")
     with suppress(ValueError):
         (folder,) = shlex.split(quoted)
-        if _root(folder) and digest([ask["machine"], ask["repo"], order, lead, called, folder, prompt]) == expected:
+        if rooted(folder) and digest([ask["machine"], ask["repo"], order, lead, called, folder, prompt]) == expected:
             return folder
     return ""
 
@@ -144,7 +160,7 @@ def relative(path: str, roots: Collection[str]) -> str | None:
         return None
     if not file.is_absolute():
         return path
-    paths = {str(file.relative_to(root)) for root in roots if _root(root) and file.is_relative_to(root) and file != PurePosixPath(root)}
+    paths = {str(file.relative_to(root)) for root in roots if rooted(root) and file.is_relative_to(root) and file != PurePosixPath(root)}
     return paths.pop() if len(paths) == 1 else None
 
 
@@ -246,6 +262,10 @@ def _matches(
 def answered(ask: Row, state: Path | None = None) -> Row:
     if ask["machine"] != threads.machine():
         return {}
+    if "archive" in ask:
+        from harness_core import review_archive
+
+        return review_archive.answer(state, ask) if state else {}
     orders = {id_: Order(*row) for id_, row in ask["orders"].items()}
     forms: dict[str, str] = ask.get("forms", {})
     reply: Row = {"request": digest(ask)}
@@ -262,8 +282,8 @@ def answered(ask: Row, state: Path | None = None) -> Row:
     projects: set[Key] = set()
     if (issued or ask.get("assignment")) and state:
         with suppress(*readings.broken()):
-            projects = _projects(state)
-            assigned = _assigned(state, names)
+            projects = projects_here(state)
+            assigned = assignments(state, names)
     offered = {project for project, repo in projects if repo == ask["repo"]}
     seen: set[str] = set()
     found: Row = {}
@@ -296,7 +316,7 @@ def answered(ask: Row, state: Path | None = None) -> Row:
                 records.pop(id_, None)
                 continue
             seen.add(id_)
-            if readings.seconds(start) != order.began or not _marked(prompt, id_, order):
+            if readings.seconds(start) != order.began or not marked(prompt, id_, order):
                 continue
             issuer, folder = ask.get("folders", {}).get(id_, ("", ""))
             local = _local(prompt, order.tip, folder) if issuer == project else ""
@@ -375,20 +395,39 @@ class _Proof(NamedTuple):
     project_name: str = ""
 
 
-def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mapping[str, tuple[str, _Hand, float]]) -> dict[str, _Proof]:
-    if not candidates or not here or here != threads.machine() or not (called := neighbours.name_here(state)):
-        return {}
-    projects = _projects(state)
-    writers = {one.writer for one in candidates.values()}
+def historical_orders(state: Path, repos: set[str], since: float, candidates: Mapping[str, readings.Reading]) -> tuple[list[tuple[Any, ...]], dict[str, str]]:
+    with migration_view.opened(readings.store(state)) as db:
+        if not db:
+            return [], {}
+        rows = db.execute(_ORDERS, (json.dumps(sorted(repos)), since)).fetchall()
+        raw = dict(
+            db.execute(
+                """SELECT r.id,h.about -> '$.piece' FROM json_each(?) k CROSS JOIN readings r ON r.id=k.value
+                JOIN reading_hands h ON h.thread=r.thread AND h.tip=r.tip""",
+                (json.dumps(sorted(candidates)),),
+            )
+        )
+    return rows, raw
+
+
+def writer_projects(writers: Collection[str], until: float) -> dict[tuple[str, str, str], str]:
     sql = f"""SELECT t.thread_id, t.project_id, json_extract(t.payload_json, '$.worktreePath'), p.workspace_root, p.title
                 FROM json_each(?) k CROSS JOIN {_T} t ON t.thread_id = k.value
                 JOIN {_P} p ON t.project_id=p.project_id WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL"""
-    until = time.monotonic() + 1
     with t3_runs.table_reader({_T: _COLUMNS[_T], _P: _COLUMNS[_P]}, {}, functions=("json_extract",)) as db, t3_runs.deadline(db, until):
-        known = {
+        return {
             (writer, project, folder or root): threads.one_line(title or "", 80)
             for writer, project, folder, root, title in db.execute(sql, (json.dumps(sorted(writers)),))
         }
+
+
+def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mapping[str, tuple[str, _Hand, float]]) -> dict[str, _Proof]:
+    if not candidates or not here or here != threads.machine() or not (called := neighbours.name_here(state)):
+        return {}
+    projects = projects_here(state)
+    writers = {one.writer for one in candidates.values()}
+    until = time.monotonic() + 1
+    known = writer_projects(writers, until)
     keys = [[id_, one.writer, one.order.tip] for id_, one in candidates.items()]
     query = """SELECT k.value ->> 0,h.about -> '$.piece' FROM json_each(?) k CROSS JOIN reading_hands h
              ON h.thread=k.value ->> 1 AND h.tip=k.value ->> 2"""
@@ -508,7 +547,7 @@ def recover(
             and machine in peers
             and ((repo, ticket) in tickets or repo in historical and vote == readings.GO)
             and thread == readings.OURS + id_
-            and _root(folder)
+            and rooted(folder)
         ):
             candidates[id_] = given
         if form:
