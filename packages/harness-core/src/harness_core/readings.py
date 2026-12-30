@@ -1132,7 +1132,11 @@ def _for_people(lines: list[str]) -> board.Shown:
 
 SHORT_FORM: Final = "short"
 REPRODUCE_FORM: Final = "short-reproduce-v1"
-REPRODUCTION: Final = "INPUT: <data or state> · ACTION: <steps> · EXPECTED: <result> · OBSERVED: <actual result>"
+REPRODUCTION: Final = (
+    "INPUT: <data or state> · ACTION: <steps> · EXPECTED: <result> · "
+    "OBSERVED: <one status word, a number with optional unit (2 jobs), HTTP <code>, exit <number>, "
+    'or OUTPUT "<exact text from this run>">'
+)
 ORDINARY_FORM: Final = "ordinary"
 UNKNOWN_FORM: Final = "the recorded review format is unknown"
 

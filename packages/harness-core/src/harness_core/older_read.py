@@ -192,10 +192,16 @@ def _reproduced(one: Finding, base: str) -> bool:
     for part, label in zip(parts, labels, strict=True):
         name, _, value = part.partition(":")
         value = value.strip()
-        if name != label or not re.search(r"\w", value) or value.startswith("<"):
+        if label == "OBSERVED" and not re.fullmatch(r'OUTPUT "[^"]+"', value):
+            if not re.fullmatch(r"\w+|[+-]?\d+(?:\.\d+)?(?:%| \w+)?|HTTP \d{3}|exit \d+", value):
+                return False
+            if value.upper() in (*labels, "OUTPUT") or value.lower() in {"maybe", "might", "would", "possibly", "untested"}:
+                return False
+        payload = value.removeprefix("OUTPUT ").strip(" `'\"‘’“”")
+        if name != label or not re.search(r"\w", payload) or payload.startswith("<"):
             return False
-        values.append(value)
-    return values[2] != values[3] and not re.match(r"(?i)(?:maybe|might|would|possibly|untested|not (?:tested|run|observed))\b", values[3])
+        values.append(payload)
+    return values[2] != values[3]
 
 
 def reproduced(part: str, base: str, wrong: list[str]) -> list[Finding]:
