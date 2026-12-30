@@ -15,6 +15,7 @@ from harness_core import (
     leak,
     migration_view,
     neighbours,
+    neighbours_identity,
     neighbours_list,
     paths,
     pieces,
@@ -442,9 +443,10 @@ def open_(state: Path, world: desk.World) -> list[Open]:
 
 def repositories(state: Path) -> dict[str, Path]:
     with neighbours.opened(state) as db:
-        kept = migration_view.kept(db, "ids", "offer") if db else {}
-    works, has = ({repo: Path(git).parent for git, repo in ids.items() if repo} for ids in (kept.get("ids", {}), kept.get("offer", {}).get("ids", {})))
-    return works | {repo: at for repo, at in has.items() if repo not in works}
+        kept = neighbours_identity.kept(db, "ids", "offer") if db else {}
+    ids = {**kept.get("offer", {}).get("ids", {}), **kept.get("ids", {})}
+    counts = Counter(ids.values())
+    return {repo: Path(git).parent for git, repo in ids.items() if counts[repo] == 1 and Path(git).name == ".git"}
 
 
 def project(at: Path) -> str:

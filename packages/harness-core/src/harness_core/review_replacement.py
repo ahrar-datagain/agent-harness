@@ -261,17 +261,17 @@ def claim(state: Path, said: Row, grant: Row) -> str:
         or (here, name) in [neighbours.address(grant[k]) for k in ("reader", "writer", "origin", "captain")]
     ):
         return WAIT
-    with neighbours.opened(state) as db:
-        if not db:
-            return WAIT
-        projects = migration_view.kept(db, "offer").get("offer", {}).get("said", {}).get("projects", [])
-    if not any(p["id"] == new["project"] and grant["repo"] in p["repos"] for p in projects):
+    key = new["project"], grant["repo"]
+    scope = review_evidence.project_scopes(state).get(key)
+    if not scope:
         return WAIT
     writer = neighbours.address(grant["writer"])[0]
     route = "" if writer == here else kept_messages.places(state).get(writer)
     if route is None or not handed.there(paths.resolve(), route, {"do": "reader-stands", "readers": [], "authorize": grant}).get("authorized"):
         return WAIT
     with readings.writing(state) as db:
+        if review_evidence.project_scopes(state).get(key) != scope:
+            return WAIT
         inserted = db.execute("INSERT OR IGNORE INTO reading_starts(source,tip,reading) VALUES(?,?,?)", (_receipt(grant), grant["tip"], grant["id"])).rowcount
     return "" if inserted else review_successor.USED
 

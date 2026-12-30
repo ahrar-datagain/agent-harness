@@ -226,8 +226,12 @@ def _reproduced(one: Finding, base: str) -> bool:
 
 
 def reproduced(part: str, base: str, wrong: list[str]) -> list[Finding]:
+    return reproductions(entries(part, False, set(), wrong, out=False, reproduce=True), base, wrong)
+
+
+def reproductions(items: Iterable[Finding], base: str, wrong: list[str]) -> list[Finding]:
     accepted: dict[str, Finding] = {}
-    for one in entries(part, False, set(), wrong, out=False, reproduce=True):
+    for one in items:
         if not _reproduced(one, base):
             wrong.append(f"“{one.what[:120]}” needs a file and line and one reproduction on the earlier version. Use `{readings.REPRODUCTION}`.")
             continue
@@ -238,7 +242,14 @@ def reproduced(part: str, base: str, wrong: list[str]) -> list[Finding]:
 
 
 def parse(
-    text: str, file: bool = False, own: bool = True, *, reading: readings.Reading | None = None, manual: bool = False, reproduce_on: str | None = None
+    text: str,
+    file: bool = False,
+    own: bool = True,
+    *,
+    reading: readings.Reading | None = None,
+    manual: bool = False,
+    reproduce_on: str | None = None,
+    awaiting_order: bool = False,
 ) -> Report:
     said = read_words.said(text, own)
     ready = {one.line for one in said} | {*read_words.odd(text)}
@@ -271,8 +282,8 @@ def parse(
         if reproduce_on is not None and not due:
             found.extend(reproduced(part, reproduce_on, wrong))
             continue
-        for one in entries(part, due, known, wrong, out=out):
-            if out or readings.real(short, f"{one.what} {one.day}", True):
+        for one in entries(part, due, known, wrong, out=out, reproduce=awaiting_order and not due):
+            if awaiting_order or out or readings.real(short, f"{one.what} {one.day}", True):
                 found.append(one)
             else:
                 wrong.append(

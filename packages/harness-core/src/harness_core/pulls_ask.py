@@ -14,7 +14,7 @@ from functools import partial
 from pathlib import Path
 from typing import Final, cast
 
-from harness_core import calm_git, migration_view, neighbours, own_changes, paths, pulls, threads
+from harness_core import calm_git, neighbours, neighbours_identity, own_changes, paths, pulls, threads
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
 from harness_core.leak.review import WorkspaceScan
@@ -508,7 +508,7 @@ class Asker:
         self.next = time.monotonic() + OFTEN_S
         now = time.time()
         with neighbours.writing(self.state) as db:
-            kept = migration_view.kept(db, "offer", "pulls")
+            kept = neighbours_identity.kept(db, "offer", "pulls")
             offer: Row = kept.get("offer", {})
             gits: dict[str, str] = offer.get("ids", {})
             last: Row = kept.get("pulls", {})

@@ -8,7 +8,19 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import host, linked_places, machine_sample, machine_table, machines, migration_view, neighbours, neighbours_list, paths, threads
+from harness_core import (
+    host,
+    linked_places,
+    machine_sample,
+    machine_table,
+    machines,
+    migration_view,
+    neighbours,
+    neighbours_identity,
+    neighbours_list,
+    paths,
+    threads,
+)
 from harness_core.neighbours import Row
 from harness_core.places_files import Stays
 
@@ -170,7 +182,7 @@ def refresh(config: paths.HarnessPaths) -> None:
     with neighbours.opened(config.state) as db:
         if db is None:
             return
-        stores = migration_view.kept(db, "offer").get("offer", {}).get("ids", {})
+        stores = neighbours_identity.kept(db, "offer").get("offer", {}).get("ids", {})
         normal = {row[0] for row in db.execute("SELECT id FROM lines WHERE problem = ''")}
     peers = machines.load(config)
     extra = machines.only_helpers(config)
@@ -296,7 +308,7 @@ def read(config: paths.HarnessPaths, machine: str, ask: Row) -> Row:
             if not db:
                 raise Stays("no current list of destinations")
             world = neighbours_list.placement(db)
-            ids = migration_view.kept(db, "offer").get("offer", {}).get("ids", {})
+            ids = neighbours_identity.kept(db, "offer").get("offer", {}).get("ids", {})
         ways: dict[str, str] = {}
         peers = routes(config, world, ways)
         name = ways.get(machine, "")

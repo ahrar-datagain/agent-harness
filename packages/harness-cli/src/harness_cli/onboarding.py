@@ -23,7 +23,10 @@ from harness_core import (
     git_packs,
     git_version,
     host,
+    migration_view,
     needs,
+    neighbours,
+    neighbours_identity,
     parity,
     paths,
     proof_plan,
@@ -31,6 +34,7 @@ from harness_core import (
     selection,
     skills,
     t3_runs,
+    telemetry,
     ui_proof,
     workspace_policy,
 )
@@ -663,6 +667,67 @@ def ui_policy_check(workspace: Path) -> Check:
     )
 
 
+def _identity_checks(ws: Path, repos: Sequence[Path], config: paths.HarnessPaths) -> Iterator[Check]:
+    code = "workspace.repository_identity"
+    try:
+        with neighbours.opened(config.state) as db:
+            kept = migration_view.kept(db, "ids", "repos", "offer") if db else {}
+    except neighbours.broken():
+        yield Check("workspace", code, "unknown", "Cannot read the saved repository identities.", note=True)
+        kept = {}
+    offer = kept.get("offer", {})
+    roots = {radar.canonical_workspace(at) for at in (ws, *repos)}
+    for repo in repos:
+        try:
+            git = parity.store(repo).resolve()
+            name = str(git)
+            saved = kept.get("repos", {}).get(name, {})
+            proof = neighbours_identity.for_checkout(repo, git, {}, {})
+            if not proof:
+                yield Check("workspace", code, "unknown", f"Cannot verify a common first commit for {repo.name}. Earlier ownership is unresolved.", note=True)
+                continue
+            root = proof["root"]
+            now = f"{repo.name} has first commit {root}."
+            ids = {kept.get("ids", {}).get(name), saved.get("id"), offer.get("ids", {}).get(name)} - {None, ""}
+            if ids - {root}:
+                yield Check("workspace", code, "unknown", f"{now} A saved neighbour ID differs. Its records cannot be attributed by folder.", note=True)
+            elif ids and (
+                not proof["store"]
+                or name in kept.get("ids", {})
+                and saved.get("proof") != proof
+                or name in offer.get("ids", {})
+                and offer.get("proofs", {}).get(name) != proof
+            ):
+                yield Check("workspace", code, "unknown", f"{now} The saved ID alone cannot establish continuity of this checkout.", note=True)
+            else:
+                yield Check("workspace", code, "ok", now)
+        except neighbours.broken():
+            yield Check("workspace", code, "unknown", f"Could not verify the current repository in {repo.name}.", note=True)
+    if not repos:
+        yield Check("workspace", code, "unknown", "This folder has no Git history to identify a repository.", note=True)
+    keys = {root: radar.workspace_id(root) for root in roots}
+    measured = set[str]()
+    try:
+        with telemetry.open_db(config, timeout=0.2) as db:
+            if db is not None:
+                query = "SELECT value FROM json_each(?) WHERE EXISTS (SELECT 1 FROM events WHERE workspace_id = value)"
+                measured = {row[0] for row in db.execute(query, (json.dumps(list(keys.values())),))}
+    except neighbours.broken():
+        yield Check("workspace", "workspace.saved_ownership", "unknown", "Could not check earlier timing records for this workspace.", note=True)
+    for root, key in sorted(keys.items()):
+        names = {kind: config.state / kind / f"{key}.sqlite3" for kind in ("radar", "work", "locks", "receipts")}
+        if (root / ".git").is_dir():
+            names["migrations"] = migration_view.store(config.state, root / ".git")
+        if around := radar.around(root):
+            names.update({f"parent {kind}": around.store(config, kind) for kind in ("radar", "work", "locks") if around.shared or kind == "radar"})
+        found = [kind for kind, at in names.items() if at.is_file()]
+        if key in measured:
+            found.append("timing")
+        if found:
+            message = f"Found {', '.join(found)} data under the path for {root.name}. Ownership of earlier records is unresolved."
+            yield Check("workspace", "workspace.saved_ownership", "unknown", message, note=True)
+
+
 @workspace_policy.only_shows()
 def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]:
     try:
@@ -680,6 +745,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
         ]
     checks: list[Check] = []
     repos = [repo for repo in radar.discover_repos(ws) if repo not in broken]
+    checks.extend(_identity_checks(ws, repos, config))
     has_root_git = (ws / ".git").exists()
     child_repos = [r for r in repos if r != ws]
     shadowed = workspace_policy.shadowed_members(ws, child_repos)

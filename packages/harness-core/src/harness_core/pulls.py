@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from harness_core import files, migration_view, neighbours
+from harness_core import files, migration_view, neighbours, neighbours_identity
 from harness_core.errors import HarnessError
 from harness_core.neighbours import READY, Row, address, since
 
@@ -204,14 +204,15 @@ def _of_project(state: Path, ws: Path) -> Row:
     with neighbours.opened(state, 0.1) as db:
         if not db:
             return {}
-        kept = migration_view.kept(db, SHOWN, "offer", "pulls", "here")
+        kept = neighbours_identity.kept(db, SHOWN, "offer", "pulls", "here")
     if not (shown := kept.get(SHOWN, {})):
         return {}
     offer: Row = kept.get("offer", {})
     root = Path(os.path.realpath(radar.canonical_workspace(ws)))
     roots = [root, *map(Path, own_changes.linked(root))]
-    unread: list[str] = offer.get("unread", [])
-    gits: dict[str, str] = {**offer.get("ids", {}), **dict.fromkeys(unread, "")}
+    unread = set[str](offer.get("unread", []))
+    unverified = set[str](offer.get("unverified", []))
+    gits: dict[str, str] = {**offer.get("ids", {}), **dict.fromkeys(unread | unverified, "")}
     same: dict[str, list[str]] = {}
     for git, id_ in sorted(gits.items(), key=lambda one: Path(one[0]).parent):
         if any(Path(git).is_relative_to(at) for at in roots):
@@ -219,6 +220,8 @@ def _of_project(state: Path, ws: Path) -> Row:
     now, last = time.time(), kept.get("pulls", {})
 
     def why(git: str) -> str:
+        if git in unverified:
+            return "the repository could not be matched to the saved project"
         if git in unread:
             return "Git cannot read it"
         if not gits[git]:

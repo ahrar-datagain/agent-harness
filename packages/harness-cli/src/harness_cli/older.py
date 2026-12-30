@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import time
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -18,6 +19,7 @@ from harness_core import (
     older_take,
     older_told,
     paths,
+    places_trip,
     running,
     threads,
 )
@@ -33,6 +35,29 @@ _USAGE = """harness older ABC-12                      the open faults of a ticke
        harness older no 1a2b3c4d "WHY IT IS NO FAULT"
        harness older rule RULE.yml               whether a rule would have seen the mistake that your commit repairs
        harness older [--json]                    all that is open"""
+
+
+def _pending(state: Path, world: desk.World) -> list[str]:
+    reports: Row = older.kept(state, "read")["read"].get("pending_reports", {})
+    if not reports:
+        return []
+    thread = os.environ.get("T3CODE_THREAD_ID", "")
+    mine = world.here, thread
+    reader = "\t".join(mine) if all(mine) else ""
+    pinned = {item["repo"] for item in reports.values() if item.get("matched") and item.get("repo")}
+    visible = {repo for repo in pinned if reader and world.now((desk.PART, repo)) == mine}
+    if pinned - visible:
+        with suppress(*neighbours.broken()):
+            known = older.repositories(state)
+            if known.keys() & pinned:
+                stores: dict[str, Path] = {}
+                places_trip.repositories(paths.resolve(), Path.cwd(), stores)
+                visible.update(repo for repo in pinned & stores.keys() if known.get(repo) == stores[repo].parent)
+    return sorted(
+        key
+        for key, item in reports.items()
+        if re.fullmatch("[0-9a-f]{16}", key) and (reader and item.get("reader") == reader or item.get("matched") and item.get("repo") in visible)
+    )
 
 
 def _list(state: Path, world: desk.World) -> Answer:
@@ -56,7 +81,11 @@ def _list(state: Path, world: desk.World) -> Answer:
     if by.keys() - {""}:
         out.append("The lines of one: `harness older KEY`, and everything about them stands on the ticket.")
     trouble = sorted({one for part in parts for one in part.get("trouble", ())})
-    return {"faults": [one._asdict() for one in its], "who": who, "alone": [*alone], "trouble": trouble}, [*out, *trouble]
+    data: Row = {"faults": [one._asdict() for one in its], "who": who, "alone": [*alone], "trouble": trouble}
+    if pending := _pending(state, world):
+        data["pending"] = pending
+        out.append(f"Waiting for proof of the original review and repository — {', '.join(pending)}")
+    return data, [*out, *trouble]
 
 
 def _show(state: Path, world: desk.World, what: str) -> Answer:
