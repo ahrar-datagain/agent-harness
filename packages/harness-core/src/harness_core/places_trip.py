@@ -239,7 +239,7 @@ def serve(argv: Sequence[str]) -> int:
 
 def repositories(config: paths.HarnessPaths, folder: Path, stores: dict[str, Path] | None = None) -> dict[str, Path]:
     with neighbours.opened(config.state) as db:
-        proofs: Row = migration_view.kept(db, "offer").get("offer", {}).get("proofs", {}) if db else {}
+        proofs: Row = neighbours_identity.offer_proofs(migration_view.kept(db, "offer").get("offer")) if db else {}
     found: dict[str, Path] = {}
     seen: dict[str, Path] = {}
     ambiguous = set[str]()

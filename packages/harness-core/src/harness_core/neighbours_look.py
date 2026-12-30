@@ -14,7 +14,7 @@ from functools import lru_cache, partial
 from importlib import import_module
 from itertools import batched
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from harness_core import (
     board,
@@ -776,9 +776,9 @@ class _Look:
                 del short[git]
                 repos.pop(git, None)
                 broken.add(f"{Path(git).parent.name} changed while checking its repository")
-        offer = neighbours_identity.checked_offer(offer)
-        more["offer"] = offer["said"]
         with neighbours.writing(state) as db:
+            offer = neighbours_identity.checked_offer(offer)
+            more["offer"] = offer["said"]
             cannot_ = [(why, short.get(git, {}).get("id", "")) for why, git in blind]
             cannot_ += [(why, "") for why in sorted(broken)]
             cannot_ += [(why, "older") for why in errors]
@@ -816,21 +816,21 @@ class _Look:
     def offer(self, kept: Mapping[str, tuple[float, Any]], short: Mapping[str, Row]) -> Row:
         from harness_core import radar
 
-        at, last = kept.get("offer", (0.0, {"said": {}, "ids": {}}))
-        proofs: Row = last.get("proofs", {})
-        fresh = 0 <= self.now - at < ALL_S and short.keys().isdisjoint(last.get("unread", ()))
-        if last["said"] and fresh and neighbours_identity.checked_offer(last) is last:
+        at, saved = kept.get("offer", (0.0, {}))
+        last = cast(Row, saved) if isinstance(saved, dict) else {}
+        fresh = 0 <= self.now - at < ALL_S and last.get("said") and not last.get("retry") and neighbours_identity.checked_offer(last) is last
+        if fresh and short.keys().isdisjoint(last.get("unread", ())):
             return last
         try:
             projects, links = threads.for_work()
             off = [folder for _, folder in projects if _quiet(self.config, radar.canonical_workspace(Path(folder)))]
             wanted = [one for one in projects if one[1] not in off]
-            known = {**proofs, **{git: repo["proof"] for git, repo in short.items()}}
-            members: dict[str, list[str]] = {}
+            known = {**neighbours_identity.offer_proofs(last), **{git: repo["proof"] for git, repo in short.items()}}
+            members: dict[str, Row] = {}
             with self.step():
                 said, ids, unread = neighbours_place.offer(self.config, wanted, links, known, self.failed, self.memory.pending, members)
         except ERRORS:
-            return {"said": {}, "ids": {}, "unread": list(last["ids"])}
+            return {"said": {}, "ids": {}, "unread": list(last["ids"]) if isinstance(last.get("ids"), dict) else []}
         return {"said": said, "ids": ids, "proofs": {git: known[git] for git in ids}, "members": members, "off": off, "unread": unread}
 
     def linked(self, kept: Mapping[str, tuple[float, Any]], urls: Collection[str]) -> Row:

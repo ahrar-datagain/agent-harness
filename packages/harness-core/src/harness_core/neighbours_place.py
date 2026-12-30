@@ -169,7 +169,7 @@ def offer(
     proofs: Row,
     failed: Collection[str] = (),
     pending: Row | None = None,
-    members: dict[str, list[str]] | None = None,
+    members: dict[str, Row] | None = None,
 ) -> tuple[Row, dict[str, str], list[str]]:
     from harness_core import limits_read, listener_cost, machine_share, roster_advice
     from harness_core.catalog import Catalog
@@ -182,10 +182,11 @@ def offer(
     for id_, folder in projects:
         checks: dict[str, list[tuple[float, bool]]] = defaultdict(list)
         repos, bases = list[str](), Counter[tuple[str, bool]]()
-        stores: list[str] = []
+        checkouts: dict[str, Row] = {}
         with suppress(HarnessError, OSError, ValueError):
             for repo, git in own_changes.around(Path(folder)):
                 all_[str(git)] = None
+                member = checkouts[str(repo)] = {"git": str(git)}
                 if not neighbours_identity.registered(repo, git):
                     continue
                 with suppress(HarnessError, OSError, ValueError):
@@ -195,19 +196,18 @@ def offer(
                         checks[base].append(_confirmation(reports, git, base, tip))
                     if str(git) in failed:
                         continue
-                    proof = neighbours_identity.for_checkout(repo, git, proofs.get(str(git), {}), pending)
+                    proof = neighbours_identity.for_checkout(repo, git, proofs.get(str(git), {}), pending, member=member)
                     if proof:
                         proofs[str(git)] = proof
                         known[str(git)] = proof["root"]
-                        stores.append(str(git))
                         repos.append(proof["root"])
         (base, server), _ = (bases.most_common(1) or [(("", False), 0)])[0]
         if server and "origin/" + base in checks:
             base, server = "origin/" + base, False
         about = {"id": id_, "base": base, "server": server, **_oldest(checks[base])}
-        found.append({**about, "repos": sorted(repos)})
+        found.append({**about, "repos": sorted(repos) if len(checkouts) == len(repos) else []})
         if members is not None:
-            members[id_] = stores
+            members[id_] = {"folder": folder, "checkouts": checkouts}
     catalog = Catalog()
     ready = catalog.ready()
     local = machine_share.local(config)
@@ -564,7 +564,7 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
         pending = places.reservations(db, now)
         ways = {m: name for m, name in db.execute("SELECT id, name FROM lines WHERE problem = ''")}
         silent = [f"{name} is not reached ({why})" for name, why in db.execute("SELECT name, problem FROM lines WHERE problem <> '' ORDER BY name")]
-    proofs: Row = kept.get("offer", {}).get("proofs", {})
+    proofs = neighbours_identity.offer_proofs(kept.get("offer"))
     repos: list[tuple[str, Path]] = []
     stores: list[Path] = []
     for repo, git in own_changes.around(ws):

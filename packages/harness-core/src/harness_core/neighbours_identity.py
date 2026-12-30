@@ -2,6 +2,7 @@ import os
 import sqlite3
 import stat
 import time
+from collections import Counter
 from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
@@ -123,10 +124,24 @@ def registered(checkout: Path, git: Path) -> bool:
     return False
 
 
-def for_checkout(checkout: Path, git: Path, previous: Row, pending: Row) -> Row:
+def _registration(checkout: Path, git: Path) -> str:
+    if checkout / ".git" == git:
+        return "main"
+    return f"{parity.registration(checkout)}:{generation(checkout)}"
+
+
+def for_checkout(checkout: Path, git: Path, previous: Row, pending: Row, *, member: Row | None = None) -> Row:
+    registration = _registration(checkout, git) if member is not None else ""
     proof = observe(git, previous, pending)
-    if proof and checkout / ".git" != git and observe(git, proof, pending, checkout).get("root") != proof["root"]:
+    if not proof:
         return {}
+    actual = proof if checkout / ".git" == git else observe(git, proof, pending, checkout)
+    if actual.get("root") != proof["root"]:
+        return {}
+    if member is not None:
+        if registration != _registration(checkout, git):
+            return {}
+        member.update(registration=registration, proof=actual)
     return proof
 
 
@@ -137,17 +152,81 @@ def published_in(checkout: Path, git: Path, repo: Row) -> bool:
     return checkout / ".git" == git or current(git, repo.get("members", {}).get(str(checkout), {}), root, checkout)
 
 
+def _row(value: object) -> Row:
+    return cast(Row, value) if isinstance(value, dict) else {}
+
+
+def offer_proofs(offer: object) -> Row:
+    return _row(_row(offer).get("proofs"))
+
+
+def _layout(folder: Path) -> set[Path]:
+    if not folder.is_absolute() or not folder.is_dir():
+        raise ValueError
+    root = folder.resolve(strict=True)
+    top = next((at for at in (root, *root.parents) if os.path.lexists(at / ".git")), None)
+    inside = {top} if top else set(radar.discover_repos(root))
+    return {repo for repo in inside if (owner := radar.repo_owner(repo)) == repo or owner not in inside} | set(map(Path, own_changes.linked(folder)))
+
+
+def _members(scope: Row, valid: Mapping[str, str]) -> list[str] | None:
+    with suppress(HarnessError, OSError, TypeError, ValueError, KeyError, RuntimeError):
+        folder = Path(scope["folder"])
+        entries = _row(scope.get("checkouts"))
+        if entries is not scope.get("checkouts") or entries.keys() != set(map(str, _layout(folder))):
+            return None
+        stores: list[str] = []
+        for at, entry in entries.items():
+            member = _row(entry)
+            checkout, git = Path(at), Path(member["git"])
+            root = valid[str(git)]
+            if member["registration"] != _registration(checkout, git) or not current(git, member["proof"], root, checkout):
+                return None
+            stores.append(str(git))
+        return stores
+    return None
+
+
 def checked_offer(offer: Row) -> Row:
-    ids = offer.get("ids", {})
-    valid = checked(ids, offer.get("proofs", {}))
-    said = offer.get("said", {})
-    members = offer.get("members", {})
-    projects = [p for p in said.get("projects", ()) if sorted(valid.get(git, "") for git in members.get(p["id"], ())) == p["repos"]]
-    missing = ids.keys() - valid.keys()
-    if not missing and projects == said.get("projects", []):
+    offer = _row(offer)
+    ids = _row(offer.get("ids"))
+    valid = checked(ids, offer_proofs(offer))
+    said = _row(offer.get("said"))
+    members = _row(offer.get("members"))
+    projects: list[Row] = []
+    verified: dict[str, str] = {}
+    seen: dict[str, tuple[Row, list[str] | None]] = {}
+    saved = said.get("projects")
+    rows = [_row(item) for item in cast(list[object], saved)] if isinstance(saved, list) else []
+    counts = Counter(p["id"] for p in rows if isinstance(p.get("id"), str))
+    for project in rows:
+        name = project.get("id")
+        if not isinstance(name, str) or not name or counts[name] != 1:
+            continue
+        scope = _row(members.get(name))
+        folder = scope.get("folder")
+        if not isinstance(folder, str):
+            continue
+        if folder not in seen or seen[folder][0] != scope:
+            seen[folder] = scope, _members(scope, valid)
+        stores = seen[folder][1]
+        if stores is not None and sorted(valid[git] for git in stores) == project.get("repos"):
+            projects.append(project)
+            verified.update((git, valid[git]) for git in stores)
+    missing = ids.keys() - verified.keys()
+    unread = offer.get("unread", [])
+    if not isinstance(unread, list) or not all(isinstance(item, str) for item in cast(list[object], unread)):
+        unread = []
+    elif not missing and projects == saved and ids is offer.get("ids"):
         return offer
-    unread = sorted(missing.union(offer.get("unread", ())))
-    return {**offer, "ids": valid, "unread": unread, "said": {**said, "projects": projects}}
+    retry = sum(bool(p.get("repos")) for p in rows) != sum(bool(p.get("repos")) for p in projects)
+    return {
+        **offer,
+        "ids": verified,
+        "retry": retry,
+        "unread": sorted(set(cast(list[str], unread)) | (ids.keys() - valid.keys())),
+        "said": {**said, "projects": projects} if said else {},
+    }
 
 
 def kept(db: sqlite3.Connection, *names: str) -> Row:
@@ -155,6 +234,6 @@ def kept(db: sqlite3.Connection, *names: str) -> Row:
     if "ids" in data:
         proofs = {git: repo.get("proof", {}) for git, repo in data.pop("repos", {}).items() if repo.get("id") == data["ids"].get(git)}
         data["ids"] = checked(data["ids"], proofs)
-    if offer := data.get("offer"):
-        data["offer"] = checked_offer(offer)
+    if "offer" in data:
+        data["offer"] = checked_offer(data["offer"])
     return data

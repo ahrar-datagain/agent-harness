@@ -163,6 +163,11 @@ def _pending_reports(
     keys: list[str] = []
     rows: list[tuple[Word, Finding, list[str]]] = []
     projects: dict[Path, str | None] = {}
+    deferred: defaultdict[str, list[Finding]] = defaultdict(list)
+    for report in pending.values():
+        if source := report.get("source"):
+            deferred[source].append(Finding(*report["finding"]))
+    accepted: dict[str, set[Finding]] = {}
     for key, report in pending.items():
         vote = report["id"], report["tip"]
         order = orders.get(vote)
@@ -175,7 +180,20 @@ def _pending_reports(
         original = _original(order)
         if report.get("original", original) != original or report.get("repo", order.repo) != order.repo:
             continue
-        report.update(original=original, repo=order.repo)
+        report.update(original=original, repo=order.repo, matched=True)
+        if source := report.get("source"):
+            if order.form == readings.REPRODUCE_FORM and one.piece is None:
+                if "accepted" not in report:
+                    if source not in accepted:
+                        items = (item for item in deferred[source] if item.piece is None)
+                        accepted[source] = set(older_read.reproductions(items, order.base, []))
+                    report["accepted"] = one in accepted[source]
+                if not report["accepted"]:
+                    continue
+            else:
+                short = readings.short_order(order.form, "") if order.form else report["short"]
+                if short is None or not one.out and not readings.real(short, f"{one.what} {one.day}", True):
+                    continue
         if order.repo not in repos:
             continue
         root = repos[order.repo]
@@ -238,13 +256,20 @@ def take(
             collector.reader != neighbours_list.join(reader) or collector.tip != votes[0][1] or reference and (not assigned or not collector.matches(assigned))
         ):
             collector = None
+        awaiting = (
+            automatic
+            and len(votes) == 1
+            and not collector
+            and (not assigned or assigned is not reading or copies[votes[0]] != 1 or readings.short_order(assigned.form, "") is None)
+        )
         report = older_read.parse(
             said.text,
             bool(said.file) and not answers,
             own,
-            reading=assigned,
+            reading=None if awaiting else assigned,
             manual=bool(said.file and not said.thread),
             reproduce_on=collector.base if collector else None,
+            awaiting_order=awaiting,
         )
         if said.file or answers or reader in latest:
             wrong += [(said, why) for why in report.wrong]
@@ -257,7 +282,7 @@ def take(
                     f"Line {', '.join(map(str, lines[:5]))} looks like a READY line and has another form, so nobody counts it{shown}. It is `<piece> READY yes|no <every commit with 40 characters, or BASE..TIP>`.",
                 )
             )
-        faults = [one for one in report.faults if (reading or not one.out) and not (collector and one.piece is None)]
+        faults = [one for one in report.faults if (reading or awaiting or not one.out) and not (collector and one.piece is None)]
         if not faults:
             continue
         options = [repo for repo in world.repos.get(reader, ()) if repo in repos]
@@ -293,6 +318,8 @@ def take(
                 }
                 if reference and reference.repo:
                     item.update(repo=reference.repo, original=_original(reference))
+                if awaiting:
+                    item.update(source=digest([said.reader, said.id, said.file, said.at, votes]), short=readings.short_order("", said.text))
                 pending.setdefault(key, item)
                 continue
             work = reading if reading and reading.base.startswith(one.base) else None

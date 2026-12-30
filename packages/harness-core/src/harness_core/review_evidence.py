@@ -10,7 +10,21 @@ from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, NamedTuple
 
-from harness_core import desk, kept_messages, migration_view, neighbours, older, older_read, pieces, reading_order, readings, t3_runs, threads, who_hears
+from harness_core import (
+    desk,
+    kept_messages,
+    migration_view,
+    neighbours,
+    neighbours_identity,
+    older,
+    older_read,
+    pieces,
+    reading_order,
+    readings,
+    t3_runs,
+    threads,
+    who_hears,
+)
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import digest, join
 from harness_core.review_repairs import Key, Marks, Source
@@ -120,10 +134,17 @@ def _local(prompt: str, tip: str, folder: str) -> str:
     return ""
 
 
+def project_scopes(state: Path) -> dict[Key, Row]:
+    try:
+        with neighbours.opened(state, 0.2) as db:
+            offer: Row = neighbours_identity.kept(db, "offer").get("offer", {}) if db else {}
+    except neighbours.broken():
+        return {}
+    return {(p["id"], repo): offer["members"][p["id"]] for p in offer.get("said", {}).get("projects", ()) for repo in p["repos"]}
+
+
 def projects_here(state: Path) -> set[Key]:
-    with neighbours.opened(state, 0.2) as db:
-        offer: Row = migration_view.kept(db, "offer").get("offer", {}).get("said", {}) if db else {}
-    return {(p["id"], repo) for p in offer.get("projects", ()) for repo in p["repos"]}
+    return set(project_scopes(state))
 
 
 def assignments(state: Path, names: Collection[str], *, local: bool = False) -> dict[str, tuple[str, str, float]]:
