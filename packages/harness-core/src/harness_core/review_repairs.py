@@ -60,7 +60,7 @@ def remember(db: sqlite3.Connection, sources: Collection[Source], now: float) ->
     )
 
 
-def _recover(folder: Path, repo: str, hands: Sequence[Hand]) -> dict[Key, Marks]:
+def from_commits(folder: Path, repo: str, hands: Sequence[Hand]) -> dict[Key, Marks]:
     wanted = {oid for hand in hands for oid in [hand.tip, hand.about["piece"]["base"], *hand.about["piece"]["older"]]}
     here = own_changes.here(folder, [oid for oid in wanted if re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", oid)])
     if not here or own_changes.identity(folder) != repo:
@@ -112,7 +112,7 @@ def requests(state: Path, hands: Collection[Hand]) -> dict[Key, Marks]:
     for repo, group in legacy.items():
         with suppress(*readings.broken()):
             folder = repos.get(repo) or Path(group[0].about["piece"]["folder"])
-            found.update(_recover(folder, repo, group))
+            found.update(from_commits(folder, repo, group))
     return found
 
 

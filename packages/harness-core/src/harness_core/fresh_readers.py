@@ -47,6 +47,7 @@ from harness_core.neighbours import Row
 from harness_core.places import Place
 from harness_core.places_files import Stays
 from harness_core.readings import FIX, GO, OPEN, ORIGINAL, VOID, Hand, Known, Piece, Reading, Verdict
+from harness_core.review_older import Proof as OlderProof
 from harness_core.threads import Address
 
 BEGINS_S: Final = 120
@@ -567,8 +568,17 @@ def look(config: paths.HarnessPaths, now: float | None = None) -> None:
     now = time.time() if now is None else now
     if not here:
         return
-    with suppress(*readings.broken()), files.exclusive_lock(readings.store(state).with_name("looks.lock"), timeout_s=0):
-        _Go(config, here, now).all()
+    from harness_core import review_older
+
+    with suppress(*readings.broken()):
+        current = _Go(config, here, now)
+
+        with suppress(*readings.broken()):
+            if due := _hands(state, review_older.DUE, now):
+                current.names = kept_messages.places(state)
+                current.older = review_older.prepare(state, here, now, due, current.there)
+        with files.exclusive_lock(readings.store(state).with_name("looks.lock"), timeout_s=0):
+            current.all()
     due = waits(state, now)
     if now + 60 <= due < float("inf"):
         neighbours.wakes_at(state, due)
@@ -587,6 +597,7 @@ class _Go:
     closures: dict[Address, str] = field(default_factory=dict[Address, str])
     keep: set[str] = field(default_factory=set[str])
     writers: set[str] = field(default_factory=set[str])
+    older: dict[review_repairs.Key, OlderProof] = field(default_factory=dict[review_repairs.Key, OlderProof])
 
     def __post_init__(self) -> None:
         self.state = self.config.state
@@ -649,10 +660,21 @@ class _Go:
         independent = (
             review_repairs.separate(self.state, self.its) if any(ids for group in self.marks.values() for ids in group.values()) else set[review_repairs.Key]()
         )
+        historical: dict[review_repairs.Key, OlderProof] = {}
+        if self.older:
+            from harness_core import review_older
+
+            with suppress(*readings.broken()):
+                historical = review_older.proofs(self.state, self.its, hands, self.marks, links, independent, self.older)
         resolved: dict[review_repairs.Key, readings.Repair] = {}
         for hand in hands:
             key = hand.thread, hand.tip
-            resolved[key] = review_successor.resolve(self.its, hand, self.marks.get(key), links, independent)
+            proof = historical.get(key)
+            separate = proof.independent if proof else independent
+            repair = review_successor.resolve(self.its, hand, self.marks.get(key), links, separate)
+            if proof and repair == readings.Repair():
+                repair = readings.Repair(points=proof.points, evidence=proof.stamp)
+            resolved[key] = repair
         held = readings.conflicts(self.state, self.its, hands, resolved)
         self.repairs = {
             **resolved,
@@ -848,7 +870,7 @@ class _Go:
                 self.rests(hand, why, due)
                 return
             taken = self.takes(hand, code)
-            if not taken.next:
+            if not taken.next or (hand.thread, hand.tip) in self.older:
                 return
             hand = taken
         _notes(self.state, hand, due=self.now + SHORT_S)
@@ -1208,7 +1230,7 @@ class _Go:
     def verified(self) -> dict[review_repairs.Key, readings.Repair]:
         tips = [tip for (_, tip), repair in self.repairs.items() if repair.evidence]
         hands = _hands(self.state, "over = 0 AND tip IN (SELECT value FROM json_each(?))", json.dumps(tips))
-        current = _Go(self.config, self.here, time.time())
+        current = _Go(self.config, self.here, time.time(), older=self.older)
         current.names = kept_messages.places(self.state)
         current.marks = review_repairs.requests(self.state, hands)
         current.reads(hands)

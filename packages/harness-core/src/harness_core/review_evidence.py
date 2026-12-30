@@ -164,7 +164,7 @@ def relative(path: str, roots: Collection[str]) -> str | None:
     return paths.pop() if len(paths) == 1 else None
 
 
-_TARGET: Final = re.compile(r"\[([^\[\]:]+):([1-9]\d{0,8})(?:[-–]([1-9]\d{0,8}))?\]\((?:file://)?(/[^():\s]+):\2\)")
+TARGET: Final = re.compile(r"\[([^\[\]:]+):([1-9]\d{0,8})(?:[-–]([1-9]\d{0,8}))?\]\((?:file://)?(/[^():\s]+):\2\)")
 
 
 def _targets(part: str, folder: str) -> str:
@@ -175,7 +175,7 @@ def _targets(part: str, folder: str) -> str:
     for row in (*good, *rest):
         if folder in row:
             fields = row.split(" · ")
-            if len(fields) != 3 or row.count("](") != 1 or not (link := _TARGET.fullmatch(fields[1])):
+            if len(fields) != 3 or row.count("](") != 1 or not (link := TARGET.fullmatch(fields[1])):
                 continue
             label, start, end, target = link.groups()
             path = relative(target, (folder,))
@@ -269,6 +269,10 @@ def _matches(
 def answered(ask: Row, state: Path | None = None) -> Row:
     if ask["machine"] != threads.machine():
         return {}
+    if "older" in ask:
+        from harness_core import review_older
+
+        return review_older.answer(state, ask) if state else {}
     if "archive" in ask:
         from harness_core import review_archive
 
@@ -433,16 +437,22 @@ class _Proof(NamedTuple):
     project_name: str = ""
 
 
-def historical_orders(state: Path, repos: set[str], since: float, candidates: Mapping[str, readings.Reading]) -> tuple[list[tuple[Any, ...]], dict[str, str]]:
+def historical_orders(
+    state: Path, repos: set[str], since: float, candidates: Mapping[str, readings.Reading] | None
+) -> tuple[list[tuple[Any, ...]], dict[str, str]]:
     with migration_view.opened(readings.store(state)) as db:
         if not db:
             return [], {}
-        rows = db.execute(_ORDERS, (json.dumps(sorted(repos)), since)).fetchall()
+        query = _ORDERS
+        if candidates is None:
+            query += """ AND h.began = r.began AND h.over >= r.ended AND h.about ->> '$.ticket' = ''
+                     AND json_type(h.about, '$.piece.mends') IS NULL AND json_type(h.about, '$.order') IS NULL"""
+        rows = db.execute(query, (json.dumps(sorted(repos)), since)).fetchall()
         raw = dict(
             db.execute(
                 """SELECT r.id,h.about -> '$.piece' FROM json_each(?) k CROSS JOIN readings r ON r.id=k.value
                 JOIN reading_hands h ON h.thread=r.thread AND h.tip=r.tip""",
-                (json.dumps(sorted(candidates)),),
+                (json.dumps(sorted(candidates) if candidates is not None else [row[0] for row in rows]),),
             )
         )
     return rows, raw
