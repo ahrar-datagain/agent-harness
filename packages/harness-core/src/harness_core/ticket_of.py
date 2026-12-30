@@ -45,6 +45,10 @@ _LINK: Final = 500
 _ALONE: Final = r"(?!\s*(?:,|/|\.\.|…|–|-|and\b|or\b|to\b)\s*(?:and\s+|or\s+)?(?:[A-Z][A-Z0-9]+-)?\d)"
 _ONE: Final = re.compile(rf"{KEY.pattern}{_ALONE}")
 _FORM: Final = re.compile(rf"\bticket[:\s]+[`*\[(]*({KEY.pattern})", re.I)
+_REPORT_TO: Final = re.compile(
+    rf"\breport(?:s|ing)? (?:directly )?to\s+(?:\[[^\]\n]+\]\(t3-thread://[^)\s]+\)|(?:the )?(?:captain\s*·\s*{KEY.pattern}|{KEY.pattern} captain\b))", re.I
+)
+_ASSIGNED: Final = re.compile(r"(?:^|(?<=[.!?”])\s+)your (?:(?:bounded|new|current|only) )*(?:work|assignment|ticket|task) is\s+", re.I | re.M)
 _ASIDE: Final = re.compile(
     r"\b(?:do not|don['’]t|never|not|leave|exclude|consult|see|refer to|for context|instead of|earlier ticket|previous(?:ly)?|closed ticket)\b", re.I
 )
@@ -135,9 +139,20 @@ def heading(text: str, keys: Collection[str]) -> str:
 
 
 def given(text: str, keys: Collection[str]) -> str:
+    return _opening(text, keys) or ""
+
+
+def _opening(text: str, keys: Collection[str]) -> str | None:
     top = text[:_FEW]
     if (file := _FILE.search(top)) and (body := _read(file[1] or file[2])):
         top = body
+    top = _REPORT_TO.sub("", top)
+    if (assigned := _ASSIGNED.search(top)) and not KEY.search(top[: assigned.start()]) and KEY.search(top, assigned.end()):
+        return _named(top[assigned.end() :], keys)
+    return _named(top, keys) or None
+
+
+def _named(top: str, keys: Collection[str]) -> str:
     lines = [line.strip() for line in top.splitlines() if line.strip()]
     if not lines:
         return ""
@@ -252,14 +267,16 @@ def _speaks(
         at, text = orders[0]
         text = _T3_OWN.sub("", text)
         instruction = packet.ticket_order(text[:_BEGINS], keys)
-        if instruction is not None:
-            said["order"], said["new"] = instruction, at
-        else:
-            said["order"] = "" if packet.gives_piece(text[:_BEGINS]) else given(text, keys)
-        if said["order"] or instruction is not None:
+        order = instruction
+        if order is None and not packet.gives_piece(text[:_BEGINS]):
+            order = _opening(text, keys)
+        said["order"] = order or ""
+        if instruction is not None or order == "":
+            said["new"] = at
+        if order is not None:
             said["issued"], said["order_id"] = at, identities[0] if identities else ""
-        initial = said["order"] or last.get("ticket") or said["title"] or said["record"] or said["branch"]
-        if instruction == "":
+        initial = order or last.get("ticket") or said["title"] or said["record"] or said["branch"]
+        if order == "":
             changes[at] = ""
         elif initial:
             began = last.get("since") if not said["order"] and last.get("ticket") else at
