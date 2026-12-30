@@ -289,6 +289,14 @@ def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> P
     if len(left) < len(parts):
         parts = left
         settle(near, parts)
+    if 0 < len(parts) < MOST:
+        placed = {file for some in parts.values() for file in some}
+        missing = [some for some in now if some.isdisjoint(placed) and _lines(size, some) < floor][: MOST - len(parts)]
+        if missing:
+            kept = {n: some for n, some in before.items() if n not in parts and some in missing}
+            parts.update(match(kept, missing, next_))
+            next_ = max(next_, max(parts) + 1)
+            settle(near, parts)
     no_room = len(parts) >= MOST and swallows(size, parts.values()) and not swallows(size, now)
     if not parts or no_room or quality(near, parts.values()) < STILL_RIGHT * quality(near, now):
         kept = parts or {n: some for n, some in before.items() if some in now}
