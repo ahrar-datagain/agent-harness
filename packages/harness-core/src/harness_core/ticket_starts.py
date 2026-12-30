@@ -387,9 +387,9 @@ class Starts:
             since = "\n".join([*row.get("later", ()), *([text] if text else [])])
             if was != SAYS:
                 said = f"\n\nSaid in the ticket since:\n\n{_quoted(since)}" if since else ""
-                self.gives(key, f"{name} has marked {key} for you again. Go on where you stopped.{said}")
+                self.gives(key, f"{name} has marked {key} for you again. Go on where you stopped.{said}", restart=at)
             elif since:
-                self.gives(key, _changes(key, name, since))
+                self.gives(key, _changes(key, name, since), restart=at)
                 was = PLANS
             for gone in ("over", "press", "was", "later", "restart", "stopped_at"):
                 row.pop(gone, None)
@@ -433,7 +433,8 @@ class Starts:
             row, text = self.rows.get(one["key"]), one["text"].strip()
             if not row or "sent" in one or one.get("lead"):
                 continue
-            if one["kind"] == "transitioned" and not row.get("over"):
+            change = f"ticket:{name}"
+            if change == row.get("approval_id") or (one["kind"] == "transitioned" and not row.get("over")):
                 words.pop(name)
                 continue
             if one["at"] <= row["marked"]:
@@ -456,37 +457,61 @@ class Starts:
                     answer = _answer(text)
                     reply = replies.get(one["key"])
                     if reply and reply.first <= one["at"] and _YES.match(answer) and (_STOP.match(reply.said) or _NO.match(reply.said)):
+                        row["approval_id"] = change
                         row.setdefault("later", []).append(text)
                         row["close_ask"] = True
                         reason = f'Whoever leads the project said "{threads.one_line(reply.said, 120)}"'
                         self._stage_stop(one["key"], reason, reply.first)
                     else:
-                        self.answers(one["key"], one["person"], answer, one["at"])
+                        self.answers(one["key"], one["person"], answer, one["at"], reply=change)
                     words.pop(name)
         self.keep()
 
-    def answers(self, key: str, by: str, text: str, at: float | None = None) -> None:
+    def answers(self, key: str, by: str, text: str, at: float | None = None, *, reply: str) -> None:
         if _STOP.match(text) or _NO.match(text):
             self.stops(key, f'{by} said "{threads.one_line(text, 120)}"', at)
         elif _YES.match(text):
             rest = _YES.sub("", text, count=1).strip(_LOOSE)
-            self.agrees(key, f"{by} has said yes", rest)
+            self.agrees(key, f"{by} has said yes", rest, reply=reply)
         else:
-            self.gives(key, _changes(key, by, text))
+            self.gives(key, _changes(key, by, text), reply=reply)
             self.asks_lead(key, "")
             self.to(key, PLANS)
 
-    def agrees(self, key: str, by: str, more: str = "") -> None:
-        self.gives(key, _yes(key, by, more))
-        self.asks_lead(key, "")
-        self.to(key, BUILDS, agreed=self.now)
+    def agrees(self, key: str, by: str, more: str = "", *, reply: str) -> None:
+        self.gives(key, _yes(key, by, more), reply=reply)
+        if not reply.startswith("desk:"):
+            self.asks_lead(key, "")
+        self.to(key, BUILDS, agreed=self.now, approval_id=reply)
+
+    def _close_approvals(self) -> None:
+        answered = [
+            (ask.id, ask.sender[1], ask.at)
+            for ask in self.world.asks
+            if not ask.over
+            and ask.sender == (self.world.here, _part(ask.unit))
+            and (row := self.rows.get(ask.unit))
+            and row.get("approval_id") == f"desk:{ask.id}"
+            and ask.at <= row["agreed"]
+        ]
+        if answered:
+            with desk.writing(self.state) as db:
+                db.execute(
+                    """UPDATE desk_asks SET over = ? WHERE over = 0 AND (id, thread, at) IN
+                       (SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?))""",
+                    (self.now, json.dumps(answered)),
+                )
+            desk.spread(self.state, self.now)
 
     def who(self) -> dict[str, list[Address]]:
         return {key: [_address(row)] for key, row in self.rows.items() if row["stage"] in _HAS_THREAD and not row.get("over")}
 
-    def gives(self, key: str, text: str) -> None:
+    def gives(self, key: str, text: str, *, reply: str = "", restart: float | None = None) -> None:
         row = self.rows[key]
-        what = f"restart:{key}:{row['restart']['at']}" if row.get("restart") else f"start:{key}:{self.now:.0f}"
+        if restart is not None:
+            what = f"restart:{key}:{restart}"
+        else:
+            what = neighbours_list.text(["start", key, row["marked"], row.get("order"), row["since"], reply])
         ticket_back.hands(self.state, self.world, [_address(row)], what, text, self.now)
 
     def stops(self, key: str, why: str, at: float | None = None) -> None:
@@ -585,10 +610,11 @@ class Starts:
                 continue
             try:
                 if self._one(key, row, its, facts, paused):
-                    return
+                    break
             except (HarnessError, *neighbours_list.ODD) as exc:
                 self.waits(key, _reason(exc))
-                return
+                break
+        self._close_approvals()
 
     def _one(self, key: str, row: Row, its: Rules | None, facts: Mapping[str, Facts], paused: Collection[str]) -> bool:
         stage, known = row["stage"], facts.get(key)
@@ -886,21 +912,21 @@ class Starts:
             self.to(key, SAYS, same=False)
         return True
 
-    def _heard(self, key: str, row: Row) -> tuple[list[desk.Ask], str, Address]:
+    def _heard(self, key: str, row: Row) -> tuple[list[desk.Ask], str, desk.Ask | None]:
         sender = self.world.here, _part(key)
         asks = [one for one in self.world.asks if one.sender == sender and not one.over and one.at >= row["since"]]
-        said, lead = next(((said, one.lead) for one in asks if (said := self.world.mark(one.id).said)), ("", desk.NOBODY))
-        return asks, said, lead
+        said, question = next(((said, one) for one in asks if (said := self.world.mark(one.id).said)), ("", None))
+        return asks, said, question
 
     def _anew(self, key: str, row: Row, its: Rules) -> None:
-        _, said, lead = self._heard(key, row)
-        if not said or row.get("answer") == said:
+        _, said, question = self._heard(key, row)
+        if not question or row.get("answer") == said:
             return
         row["answer"] = said
         self.keep()
         if _YES.match(said):
             more = _YES.sub("", said, count=1).strip(_LOOSE)
-            self.marks(key, its, "Whoever leads the project", self.now, lead=lead, text=more)
+            self.marks(key, its, "Whoever leads the project", self.now, lead=question.lead, text=more)
 
     def _until(self, key: str, row: Row, its: Rules) -> float:
         project = key.rpartition("-")[0]
@@ -908,13 +934,13 @@ class Starts:
         return row["since"] + 60 * its.minutes if agreed >= its.first else 0
 
     def _waits_for_yes(self, key: str, row: Row, its: Rules) -> None:
-        asks, said, _ = self._heard(key, row)
-        if said:
-            self.answers(key, "Whoever leads the project", said)
+        asks, said, question = self._heard(key, row)
+        if question:
+            self.answers(key, "Whoever leads the project", said, reply=f"desk:{question.id}")
             return
         until = self._until(key, row, its)
         if until and self.now >= until and not self._before(key, its):
-            self.agrees(key, "Nobody has said no")
+            self.agrees(key, "Nobody has said no", reply="silence")
             return
         if not asks:
             after = f"Without a word it is built from {clock(until)} on" if until else "Yes, or what has to be different?"
