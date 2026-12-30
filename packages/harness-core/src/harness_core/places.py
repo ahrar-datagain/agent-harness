@@ -243,6 +243,59 @@ def _wait(provider: str) -> str:
     return f"Wait for an eligible {provider} model. Harness could not confirm this start and cannot stop a direct T3 call. Check the original request before retrying."
 
 
+def _writes(call: Row, delegated: bool) -> bool:
+    if call.get("scratch") or call.get("reviewPullRequest") or call.get("interactionMode") == "plan":
+        return False
+    if not delegated:
+        return True
+    role = call.get("role")
+    return role == "implementation" or (call.get("isolation") == "worktree" and role not in ("research", "review", "test"))
+
+
+def _writer_scope(name: str, peer: Mapping[str, Any], offer: Row, project: Row, source: Row | None = None) -> Row:
+    route = name, peer, offer.get("native"), offer.get("host", {}).get("id")
+    return {
+        "source": source["id"] if source else "",
+        "stamp": neighbours_list.digest([route, project["id"], sorted(project["repos"]), sorted(source["repos"]) if source else []]),
+    }
+
+
+def _placement(db: Any) -> World:
+    world = neighbours_list.placement(db)
+    for machine, parts in migration_view.kept(db, "refused").get("refused", {}).items():
+        if neighbours_list.THREADS in parts:
+            world.unread.setdefault(machine, []).append("the latest thread list was rejected")
+    return world
+
+
+def _confirm_writer(config: paths.HarnessPaths, here: str, machine: str, project: str, expected: Row | None) -> None:
+    with neighbours.opened(config.state) as db:
+        if not db or migration_view.kept(db, "here").get("here", {}).get("id") != here:
+            raise Stays(neighbours_place.NO_RETURN)
+        world = _placement(db)
+        ways = {m: name for m, name in db.execute("SELECT id, name FROM lines WHERE problem = ''")}
+    peers = places_linked.routes(config, world, ways)
+    name = ways.get(machine, "")
+    peer = peers.get(name)
+    offer = world.offers.get(machine, {})
+    found = [p for p in offer.get("projects", ()) if p["id"] == project and p["repos"]]
+    source = None
+    if expected and expected["source"]:
+        local = [p for p in world.offers.get(here, {}).get("projects", ()) if p["id"] == expected["source"]]
+        if len(local) != 1:
+            raise Stays(neighbours_place.NO_RETURN)
+        source = local[0]
+    if (
+        not peer
+        or not offer.get("takes")
+        or (offer.get("native") and ways.get(offer["native"]) != name)
+        or len(found) != 1
+        or neighbours_place.writer_route(world, machine, here, found[0]["repos"], time.time())
+        or (expected and _writer_scope(name, peer, offer, found[0], source) != expected)
+    ):
+        raise Stays(neighbours_place.NO_RETURN)
+
+
 def _same(said: Row, target: Row, now: float, only: str = "") -> Row:
     for row in said.get("fresh", {}).get("named", ()):
         by = row["providerInstanceId"]
@@ -278,7 +331,7 @@ def _direct(
                 if request and (old := _previous(saved.get("placed", []), request)):
                     request["previous"] = old, here
                     return None
-                world = neighbours_list.placement(db)
+                world = _placement(db)
                 held = reservations(db, now)
         if replay and (key := replay.get("reservation")) and (prior := held.get(key)):
             destination = (call.get("target") or {}) if helper else call
@@ -290,16 +343,24 @@ def _direct(
         counts = processor_counts(world, now, ratings, running(world)) + pending
         own, parent = threads.about(thread)
         instance = parent.get("instanceId", "")
-        projects = {(m, p["id"]) for m, offer in world.offers.items() for p in offer.get("projects", ()) if wish.covers(p["repos"])}
+        repos = {(m, p["id"]): p["repos"] for m, offer in world.offers.items() for p in offer.get("projects", ())}
+        projects = {key for key, ids in repos.items() if wish.covers(ids)}
         offers: dict[str, Row] = {}
         warning = ""
         unconfirmed = False
+        unverified: set[str] = set()
 
         def change(one: Row) -> Row:
             nonlocal warning, unconfirmed
             dest = (one.get("target") or {}) if helper else one
-            machine = here if tool == BULK else dest.get("environmentId") or here
-            if machine != here and world.offers.get(machine, {}).get("takes") is False:
+            machine = dest.get("environmentId") or here
+            limited = False
+            if machine != here and _writes(one, tool == DELEGATE):
+                ids = repos.get((machine, dest.get("projectId") or own), ())
+                if neighbours_place.writer_route(world, machine, here, ids, now):
+                    limited = True
+                    unverified.add(world.machines[machine][0] if machine in world.machines else machine)
+            if not limited and machine != here and world.offers.get(machine, {}).get("takes") is False:
                 warning = f"{world.machines[machine][0]} declines incoming agents."
                 if request is None:
                     return one
@@ -313,6 +374,8 @@ def _direct(
             choice = start_provider.for_call(wish, one, instance)
             if not choice.all_projects and (one.get("scratch") or (machine, dest.get("projectId") or own) not in projects):
                 choice = start_provider.Preference()
+            if limited and not choice.required:
+                return one
             if machine not in offers:
                 if machine == here:
                     offers[machine] = local_limits(config, writers=True)
@@ -339,7 +402,7 @@ def _direct(
                 unconfirmed = True
             elif choice.provider and target.get("providerInstanceId") != choice.provider:
                 warning = f"{choice.provider} is unavailable for new work here."
-            if reason:
+            if reason and not limited:
                 where = world.machines[machine][0] if machine in world.machines else "This machine"
                 if request is not None and not shared_here and not (full and "environmentId" in dest and not empty):
                     request.setdefault("redirect", f"{where} cannot take this start because {reason}.")
@@ -353,8 +416,12 @@ def _direct(
             return start_provider.apply(one, target, helper)
 
         updated = call | {"threads": [change(one) for one in call["threads"]]} if tool == BULK else change(call)
+        if unverified:
+            warning = f"{neighbours_place.NO_RETURN} Named destinations preserved ({', '.join(sorted(unverified))}). {warning}".strip()
         if unconfirmed:
-            return _context(_wait(wish.provider))
+            if not unverified:
+                return _context(_wait(wish.provider))
+            warning = f"{_wait(wish.provider)} {warning}"
         if updated != call:
             return _context(warning, updatedInput=updated)
         return _context(warning) if warning else None
@@ -396,8 +463,16 @@ def _decide(
         if row.get("change") and (where := row.get("to")) and where != origin:
             try:
                 places_linked.check(where)
-            except Stays as no:
-                return _context(str(no))
+                if row.get("writer_scope") or _writes(call, helper):
+                    saved_target = row["change"]["target"] if helper else row["change"]
+                    if saved_target["environmentId"] != where:
+                        raise Stays(neighbours_place.NO_RETURN)
+                    _confirm_writer(config, origin, where, saved_target["projectId"], row.get("writer_scope"))
+            except (Stays, *neighbours.broken(), LookupError, TypeError) as no:
+                if (key := request.get("reservation")) and key == row.get("reservation"):
+                    with suppress(*neighbours.broken()):
+                        release(config, key)
+                return _context(str(no) if isinstance(no, Stays) else neighbours_place.NO_RETURN)
         if not wish.all_projects:
             return _answer(call, row, row.get("auto", auto))
         change = row.get("change")
@@ -463,7 +538,7 @@ def _decide(
                 return answer(one, here)
             if not here:
                 raise _Unknown("the caller's machine is unknown")
-            all_ = neighbours_list.placement(db)
+            all_ = _placement(db)
             if not all_.offers.get(here):
                 raise _Unknown("the requested machine has no current offer")
             if auto and (project := destination.get("projectId")):
@@ -521,6 +596,8 @@ def _decide(
     if wish.all_projects and not row.get("selected") and not row.get("change"):
         with suppress(*neighbours.broken()):
             release(config, request.get("reservation", ""))
+        if neighbours_place.NO_RETURN in row.get("why", ""):
+            return _context(neighbours_place.NO_RETURN)
         return _context(_wait(wish.provider))
     try:
         row = _note(config, row, now, deadline)
@@ -541,6 +618,8 @@ def _context(line: str, **more: object) -> Row:
 
 
 def _refusal(why: str, until: float) -> str:
+    if neighbours_place.NO_RETURN in why:
+        return neighbours_place.NO_RETURN
     if until:
         return f"No eligible machine has confirmed capacity for this model, so choose another model or retry after the next known reset at {day(until)}."
     if "still being placed" in why:
@@ -1171,7 +1250,7 @@ def remote_project(
     choices: dict[str, _Choice] = {}
     for machine, project in projects.items():
         offered = all_.offers.get(machine, {})
-        if not offered.get("takes") or neighbours_place.why_not(all_, machine, here, project["repos"], now):
+        if not offered.get("takes") or neighbours_place.why_not(all_, machine, here, project["repos"], now, writing=True):
             continue
         if not (peer := peers.get(ways.get(machine, ""))):
             continue
@@ -1207,6 +1286,8 @@ def remote_project(
             "repos": projects[best.machine]["repos"],
         }
         try:
+            scope = _writer_scope(name, peers[name], all_.offers[best.machine], projects[best.machine])
+            _confirm_writer(config, here, best.machine, best.project, scope)
             places_trip.go(
                 config,
                 name,
@@ -1402,6 +1483,7 @@ def _place(
     wish = start_provider.for_call(wish, call, model.get("instanceId", ""), pinned=pinned)
     wanted = str((strategy if parent else call).get("projectId") or own)
     auto = route == machines.AUTO
+    writing = _writes(call, parent is not None)
     if auto:
         current(config, all_, here)
     else:
@@ -1490,7 +1572,7 @@ def _place(
             shut = machines.exclusions(config, peer)
             allowed = {k for k in repos if machines.permits(shut, stores.get(k))}
         wanted = allowed if parent else ids
-        if why := neighbours_place.why_not(all_, id_, here, wanted, now):
+        if why := neighbours_place.why_not(all_, id_, here, wanted, now, writing=writing):
             return why
         project = neighbours_place.project_of(said, wanted)
         assert project
@@ -1588,6 +1670,7 @@ def _place(
             if worktree and not parent and not starts:
                 needed = {k for peer, project in choices.items() if peer != here for k in project["repos"]}
                 starts = _starts({k: repo for k, repo in repos.items() if k in needed}, strategy, end)
+            scope = _writer_scope(ways[best], peers[ways[best]], all_.offers[best], choices[best], mine) if writing else None
             change, parcel = _send(
                 config,
                 order,
@@ -1603,6 +1686,7 @@ def _place(
                 starts,
                 request["reservation"],
                 selected=choice.target if provider or reroute else None,
+                writer_scope=scope,
             )
             line = _line(
                 all_,
@@ -1618,6 +1702,8 @@ def _place(
                 line = f"Using {choice.target['model']} on {all_.machines[best][0]}."
             omitted = parcel.omissions()
             line = screen.line(line, HINT - len(omitted)) + omitted
+            if scope:
+                request["writer_scope"] = scope
             return {"to": best, "why": "", "change": change, "line": warning + line}
         except places_trip.Busy as busy:
             nots[best] = str(busy)
@@ -1655,6 +1741,7 @@ def _send(
     reservation: str,
     *,
     selected: Row | None,
+    writer_scope: Row | None,
 ) -> tuple[Row, places_files.Parcel]:
     call, strategy, _, worktree, parent, here, now, end, pinned = order
     its = set(project["repos"])
@@ -1697,6 +1784,8 @@ def _send(
                 way, best, repo, folder.name, project=project["id"], base=starts[repo], branch=asked["branch"], timeout=end - time.monotonic()
             )
             asked.update(native=best, destination=native, physical=approved["physical"])
+    if writer_scope:
+        _confirm_writer(config, here, best, project["id"], writer_scope)
     left = min(places_trip.TRIP_S, end - time.monotonic())
     if left <= 0:
         raise Stays("there was no time left to check the project")

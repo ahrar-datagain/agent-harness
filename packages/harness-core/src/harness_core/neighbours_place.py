@@ -28,6 +28,7 @@ from harness_core.paths import HarnessPaths
 from harness_core.threads import Address
 
 FRESH_S: Final = 900
+NO_RETURN: Final = "Checks and reviews only. Harness cannot confirm that hand-ins can return or that captain stops will reach this repository's writer."
 MEMORY_GB: Final = 4
 DISK_GB: Final = 10
 MOST: Final = 3
@@ -320,7 +321,37 @@ def project_of(said: Row, ids: Collection[str]) -> Row | None:
     return match(said, ids)[0]
 
 
-def why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float) -> str:
+def writer_route(all_: World, id_: str, here: str, ids: Collection[str], now: float) -> str:
+    if id_ == here:
+        return ""
+    offer = all_.offers.get(id_, {})
+
+    def heard(machine: str) -> bool:
+        if not 0 <= now - all_.machines.get(machine, ("", 0, 0))[2] <= FRESH_S:
+            return False
+        return all(_is_apart(why, all_.whose.get((machine, why)), ids) for why in all_.unread.get(machine, ()))
+
+    if not offer or id_ not in all_.offers.get(here, {}).get("links", ()) or not heard(id_):
+        return NO_RETURN
+    if id_ not in all_.routes:
+        return ""
+    guest = offer.get("native", "")
+    peer = all_.offers.get(guest, {})
+    if (
+        guest
+        and guest not in all_.routes
+        and heard(guest)
+        and not all_.routes[id_][1]
+        and peer.get("host", {}).get("id")
+        and peer["host"]["id"] == offer.get("host", {}).get("id")
+        and ids
+        and all((project := project_of(side, ids)) and set(project["repos"]) == set(ids) for side in (peer, offer))
+    ):
+        return ""
+    return NO_RETURN
+
+
+def why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float, *, writing: bool = False) -> str:
     said, heard = all_.offers.get(id_, {}), all_.machines[id_][2]
     if id_ != here and now - heard > FRESH_S:
         return f"last heard {neighbours.since(now - heard)} ago"
@@ -334,6 +365,8 @@ def why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float) 
         return "this machine does not say yet with which it is linked"
     if id_ != here and id_ not in all_.offers[here]["links"]:
         return "not linked with the T3 here"
+    if writing and (why := writer_route(all_, id_, here, ids, now)):
+        return why
     return resources(all_, id_, now)
 
 
@@ -378,7 +411,7 @@ def _machines(
     counts.update(promised)
     for id_, (name, *_) in all_.machines.items():
         said = all_.offers.get(id_, {})
-        why = (excluded or {}).get(id_) or why_not(all_, id_, here, ids, now)
+        why = (excluded or {}).get(id_) or why_not(all_, id_, here, ids, now, writing=True)
         if not why and id_ != here and not said.get("takes"):
             why = "it takes no agents of others"
         selected = writers.get(id_) if writers is not None else model
