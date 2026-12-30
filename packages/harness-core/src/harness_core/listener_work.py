@@ -734,6 +734,7 @@ def load() -> None:
 
     stays.load()
     config = paths.resolve()
+    skill_advice.load(config.home)
     if neighbours.store(config.state).is_file():
         with unsaid.noted("captains"), neighbours.writing(config.state, 0.1) as db:
             neighbours_list.keep_roles(db, time.time())
