@@ -53,6 +53,16 @@ _DEFAULT: Final = "By default, each new hand-in with a commit gets an available 
 
 
 def add(sub: Any) -> Mapping[str, Any]:
+    low = sub.add_parser("check-low", allow_abbrev=False, help="as the subject captain, inspect an exact LOW correction to an independent GO")
+    low.add_argument("unit", metavar="UNIT")
+    low.add_argument("writer", metavar="WRITER", help="the writer's full thread ID")
+    low.add_argument("tip", metavar="TIP", help="the full commit handed in")
+    low.add_argument(
+        "--only",
+        nargs="+",
+        metavar="INSPECTION_OR_HUNK",
+        help="affirm the entire inspected change fixes only those LOW findings. Give the inspection ID followed by 1=FINDING 2=FINDING ... in hunk order. Use + for several findings in a hunk.",
+    )
     plan = sub.add_parser("plan", allow_abbrev=False, help="as a lead: who reads what is ready", description=_DEFAULT)
     how = plan.add_mutually_exclusive_group()
     how.add_argument("--reader", default="", metavar="TARGET", help="any, for whoever can begin now. Or as JSON, the target that T3's delegate_task takes")
@@ -76,7 +86,26 @@ def add(sub: Any) -> Mapping[str, Any]:
     who = sub.add_parser("who-read", allow_abbrev=False, help="which of these commits have a reader's yes. End code 0 if all have one")
     who.add_argument("commits", nargs="*", metavar="COMMIT", help="or a range, BASE..TIP, in the repository where you stand")
     who.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-    return {"plan": _plan, "stop": _stop, "go-on": _go_on, "who-read": _who_read}
+    return {"check-low": _check_low, "plan": _plan, "stop": _stop, "go-on": _go_on, "who-read": _who_read}
+
+
+def _check_low(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    from harness_core import review_captain
+
+    try:
+        result = review_captain.check(state, mine, opts.unit, opts.writer, opts.tip, opts.only)
+    except desk.No:
+        raise
+    except readings.broken():
+        raise desk.No("reading_low", "The full change or its evidence is unavailable. Check the repository and the writer’s machine.") from None
+    if opts.only:
+        return {"ok": True, **result}, [f"Recorded your LOW check of {opts.tip}. Automatic landing will verify it again."]
+    return {"ok": True, **result}, [
+        f"{opts.unit} by {opts.writer}, {result['base']}..{opts.tip}",
+        *result["findings"],
+        result["diff"],
+        f"Inspection {result['inspection']}. Only if every change fixes these findings, repeat with --only followed by the inspection ID and 1=FINDING 2=FINDING ... for every hunk. Other changes need independent review.",
+    ]
 
 
 def _who_read(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:

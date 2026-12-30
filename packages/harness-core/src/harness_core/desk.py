@@ -611,11 +611,13 @@ def _needed(marks: Mapping[str, Sequence[Any]], named: Collection[str], now: flo
 
     def gone(name: str) -> bool:
         its = _SUBJECT.match(name)
-        return bool(named and its and its[1] not in named)
+        return bool(len(named) > int("low." in named) and its and its[1] not in named)
 
     pairs = {name for name in marks if name.startswith(PAIRED)}
     held = {name for name, mark in marks.items() if mark[1] or name.startswith(_OWN)} - pairs
     whole = {name: marks[name] for name in held if marks[name][3] > now - 86_400 or not gone(name)}
+    if "low." in named:
+        whole = {name: mark for name, mark in whole.items() if not name.startswith("low.") or name in named}
     if pairs:
         by_tip = {(name.rpartition(".")[2], marks[name][0]): name for name in pairs}
         for line in lines:
@@ -1391,6 +1393,11 @@ def above(state: Path, here: str, names: Collection[str], *, origins: Row | None
     found = world(state, here, discovered=origins is not None)
     if named is not None and not (found.trouble or found.unread or found.lost):
         named.update((line.key for line in found.lines), (ask.id for ask in found.asks))
+        if not found.unseen and not any(found.machines.values()) and any(k.startswith("low.") for k in found.marks):
+            from harness_core import review_captain
+
+            named.add("low.")
+            named.update(review_captain.key(x) for x in found.lines if x.ready and found.mark(x.key).over < x.at)
     _expired(state, found, names)
     if origins is not None:
         origins.update({name: data for (machine, name), data in found.origins.items() if machine == here})
