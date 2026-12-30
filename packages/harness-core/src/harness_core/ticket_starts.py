@@ -927,8 +927,8 @@ class Starts:
             machine = here
             if here not in found:
                 machine, model = places.remote_project(self.config, all_, here, found, model, now, provider, reservation=f"harness:ticket:{number}")
-        except (places_files.Stays, *neighbours.broken()) as exc:
-            return {}, f"No confirmed place for its agent. {_reason(exc)}"
+        except (places_files.Stays, *neighbours.broken()):
+            return {}, "Harness could not confirm a writer for this ticket. It will try again."
         project = found[machine]
         base, server = project["base"], project["server"]
         call: Row = {
