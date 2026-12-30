@@ -242,10 +242,16 @@ def _unheard(world: World) -> list[tuple[Ask, Hears]]:
 
 def _ready(state: Path, world: World) -> list[tuple[desk.Line, Address]]:
     found: list[tuple[desk.Line, Address]] = []
-    ready = [x for x in world.latest() if x.ready and not world.dealt(x) and world.at - x.said < who_hears.OLD_S]
-    for line in landing.later(state, world, ready):
+    cutoff = world.at - who_hears.OLD_S
+    ready = [
+        line
+        for line in world.latest()
+        if line.ready and not world.dealt(line) and (line.said > cutoff or line.when > line.said and world.verdicts.get(line.tip) == readings.GO)
+    ]
+    for original, line in zip(ready, landing.later(state, world, ready), strict=True):
         hears = world.hears(line)
-        if hears.how == who_hears.WAKE and hears.whom and _acts_for(world, line.sender, hears) and not world.read(line, hears.whom):
+        notice = line if original.said > cutoff else original
+        if hears.how == who_hears.WAKE and hears.whom and _acts_for(world, line.sender, hears) and not world.read(notice, hears.whom):
             found.append((line, hears.whom))
     return found
 
