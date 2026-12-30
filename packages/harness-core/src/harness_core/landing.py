@@ -323,32 +323,46 @@ def to_read(
     }
     if mends is not None:
         mends.update({oid: older_git.mended(new[oid].text) for oid in needed if new[oid].files or len(new[oid].parents) != 1})
+    at, later = piece.tip, list[str]()
+    while integration is not None and at in needed and len(new[at].parents) == 1:
+        later.append(at)
+        at = new[at].parents[0]
     if (
         integration is not None
-        and (merge := new.get(piece.tip))
+        and (merge := new.get(at))
         and len(merge.parents) == 2
         and merge.parents[1] == piece.base
+        and (not later or at in needed and (refused := reads.of(at)) and refused.state == readings.FIX)
         and (parent := reads.of(merge.parents[0]))
         and parent.tip in new
         and parent.replacement
         and parent.state != readings.FIX
         and parent.writer[0] == reads.world.here
-        and (prior := _prior_refusals(reads, parent, piece.older))
+        and (prior := _prior_refusals(reads, parent, piece.older - {at, *later}))
     ):
         approved = reads.reviewed.get((parent.writer[1], parent.tip))
-        integration.update(parent=parent.tip, base=piece.base, tip=piece.tip, order=parent.id)
+        integration.update(parent=parent.tip, base=piece.base, tip=at, order=parent.id)
         if (
             parent.state == readings.GO
             and approved
             and approved.approved_project
-            and approved.older | {parent.tip} == piece.older
-            and set(needed) == {piece.tip}
-            and needed[piece.tip]
+            and approved.older | {parent.tip} == piece.older - {at, *later}
+            and set(needed) == {at, *later}
+            and needed[at]
             and answers[parent.tip].state == who_read.YES
             and all(oid in new and older_git.mended(new[oid].text) == names for oid, names in approved.mends.items())
         ):
-            integration["mends"] = approved.mends
-            integration["receipts"] = readings.receipts([*prior, parent])
+            proof = dict(integration, mends=approved.mends, receipts=readings.receipts([*prior, parent]))
+            for tip in reversed(later):
+                decision = reads.of(at)
+                checked = reads.reviewed.get((parent.writer[1], at))
+                if not decision or decision.state != readings.FIX or not checked or checked.integration != proof:
+                    break
+                proof.setdefault("returns", []).append([at, decision.id, checked.refusal])
+                proof["receipts"].update(readings.receipts([decision]))
+                at = tip
+            else:
+                integration.update(proof)
     if not needed:
         if live.plan(root).line.startswith(live.REMOTE) and (not (read := reads.of(piece.tip)) or read.state != readings.GO):
             return {piece.tip: ()}, set()

@@ -292,7 +292,7 @@ def answered(ask: Row, state: Path | None = None) -> Row:
     if (issued or ask.get("assignment") or chain) and state:
         with suppress(*readings.broken()):
             projects = projects_here(state)
-            assigned = assignments(state, names, local=bool(chain))
+            assigned = assignments(state, names, local=bool(chain or ask.get("assignment")))
             if chain:
                 from harness_core import review_replacement
 
@@ -755,6 +755,12 @@ def history(
             request["replacement"] = old.id
             assignment.append(replacement)
         request["assignment"] = digest(assignment)
+    elif hand.about.get("integration", {}).get("returns"):
+        if rows[-1][0] != old.id:
+            return ""
+        if machine != old.writer[0] and (not (called := neighbours.name_here(state)) or machine not in kept_messages.places(state)):
+            return ""
+        request["assignment"] = digest([join(old.writer), called, old.repo])
     if forms := {row[0]: row[-1] for row in rows if row[-1]}:
         request["forms"] = forms
     reply = there(machine, {"do": "reader-stands", "readers": [], "evidence": request}).get("evidence", {})

@@ -241,6 +241,8 @@ class ReviewedHand(NamedTuple):
     history: str
     approved_project: str = ""
     older: frozenset[str] = frozenset()
+    integration: Row | None = None
+    refusal: str = ""
 
 
 type Reviewed = dict[tuple[str, str], ReviewedHand]

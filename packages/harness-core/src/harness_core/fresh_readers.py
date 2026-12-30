@@ -636,7 +636,12 @@ class _Go:
         with suppress(*readings.broken()):
             links.update(review_evidence.recover(self.state, world, hands, self.marks, links, self.there, issuer_projects=issuer_projects))
         tips = {one.tip for one in hands} | {source.tip for rows in links.values() for source in rows}
-        tips.update(parent for h in hands if (parent := h.about.get("integration", {}).get("parent")))
+        for hand in hands:
+            integration = hand.about.get("integration", {})
+            if parent := integration.get("parent"):
+                tips.add(parent)
+                if integration.get("returns"):
+                    tips.update(hand.about["piece"]["mends"])
         self.its = readings.known(self.state, world, self.now, tips)
         self.its.issuer_projects = issuer_projects
         with suppress(*readings.broken()):
