@@ -392,6 +392,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli.add_argument("--project", default="")
     sub = cli.add_subparsers(dest="action")
 
+    sub.add_parser("research", help="Check a visible research launch from stdin and print its T3 arguments without starting it.")
     place_cli.arguments(
         sub.add_parser(
             "place",
@@ -430,6 +431,16 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     if opts.action == "place" and opts.needs_vault:
         return place_cli.vault_check(as_json)
     config = paths.resolve()
+    if opts.action == "research":
+        from harness_core import places_files, start_roles
+
+        try:
+            call = start_roles.prepare(config, json.load(sys.stdin), os.environ.get("T3CODE_THREAD_ID", ""), time.time())
+        except places_files.Stays, ValueError, OSError, RecursionError:
+            print("Wait. Harness could not confirm this research request. Check the project, lead, request ID and model before retrying.", file=sys.stderr)
+            return 1
+        print(json.dumps(call, ensure_ascii=False))
+        return 0
     named = getattr(opts, "sub_workspace", None) or opts.workspace
     ws = _resolve_ws(named, config)
     if opts.action == "place":

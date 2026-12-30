@@ -401,6 +401,15 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
     key = str(asked["reservation"])
     native = asked.get("native", "")
     reading = asked.get("reading") is True
+    research: Row | None = asked.get("research")
+    if research is not None and (
+        type(research) is not dict
+        or asked.get("v") != ROOT
+        or research.get("project") != asked["project"]
+        or research.get("there") != asked["repos"]
+        or any(asked.get(k) for k in ("files", "folders", "settings", "optional", "allow_busy", "allow_full", "physical"))
+    ):
+        raise No("invalid research placement")
     if native and (
         asked.get("v") != VERSION or len(asked["start"]) != 1 or any(asked.get(k) for k in ("files", "folders", "settings")) or any(asked.get("optional", ()))
     ):
@@ -413,7 +422,7 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
             if not fresh_readers.assigned(config.state, prior, asked["project"], asked["target"]):
                 raise Stays(readings.ORIGINAL)
             continuing = True
-        places.admit(
+        target = places.admit(
             config,
             asked["target"],
             time.time(),
@@ -424,6 +433,7 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
             reading=reading,
             continuing=continuing,
             pinned=asked.get("pinned") is True,
+            research=research,
             helper=asked.get("v") == HELPER or (asked.get("v") == ROOT and asked.get("helper") is True),
             allow_busy=asked.get("allow_busy") is True,
             allow_full=asked.get("allow_full") is True,
@@ -435,7 +445,14 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
     try:
         if native:
             return {"ready": True, "home": "", "base": next(iter(asked["start"].values()))}
-        return _take(config, asked)
+        result = _take(config, asked)
+        if research is not None:
+            from harness_core import start_roles
+
+            if target == research["target"]:
+                start_roles.record(config, research, time.time())
+            result["research"] = target
+        return result
     except BaseException:
         places.release(config, key)
         raise
