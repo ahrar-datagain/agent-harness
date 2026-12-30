@@ -406,14 +406,19 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         "status",
         aliases=("list",),
         parents=[sub_common],
-        help="Whether Colophon answers, and the open tickets of the project.",
+        help="Show up to 25 open tickets, or use --all for every open ticket.",
+        description="Show open Colophon tickets and old local records. Only a complete, empty read says none. Failed or incomplete reads keep local records visible.",
     )
     st_p.add_argument(
         "--local-only",
         action="store_true",
-        help="Skip fetching remote Colophon issues.",
+        help="Skip the ticket list. Still check the Colophon connection and projects.",
     )
-    st_p.add_argument("--limit", type=int, default=25)
+    bounds = st_p.add_mutually_exclusive_group()
+    bounds.add_argument("--limit", type=int, default=25, metavar="N", help="Show up to N open tickets and N records per local list (positive, default 25).")
+    bounds.add_argument(
+        "--all", action="store_const", const=None, dest="limit", help="Read every page of open Colophon tickets. Local lists keep their default."
+    )
 
     show_p = sub.add_parser(
         "show",
@@ -427,6 +432,11 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     )
 
     opts = cli.parse_args(list(argv))
+    if opts.action in ("status", "list"):
+        if opts.limit is None and opts.local_only:
+            st_p.error("--all needs the Colophon ticket list and cannot be used with --local-only")
+        if opts.limit is not None and not 1 <= opts.limit <= 2**63 - 1:
+            st_p.error("--limit must be a positive integer no greater than 9223372036854775807")
     as_json = bool(opts.json or getattr(opts, "sub_json", False))
     if opts.action == "place" and opts.needs_vault:
         return place_cli.vault_check(as_json)
@@ -504,7 +514,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         local_items = cast(list[dict[str, Any]], res["local_items"])
         if local_items:
             print(f"  Old work items, never closed ({len(local_items)}):")
-            for it in local_items[:10]:
+            for it in local_items:
                 sync_s = "" if it["synced"] else " [its ticket was never told]"
                 rcpt_s = f" rcpt={it['last_receipt_id']}" if it["last_receipt_id"] else ""
                 print(f"    * {it['id']} [{it['status']}]{sync_s}{rcpt_s} ({it['branch'] or it['checkout']}) — {it['title']}")
@@ -513,17 +523,26 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         for closed in res["closed_unverified"]:
             print(f"  {closed['id']} [closed_unverified] {closed['updated_at']} — {closed['reason']}")
         remote = cast(list[dict[str, Any]], res["remote_open_issues"])
+        read = res["remote_open_issues_status"]
         if remote:
             print(f"  Colophon open issues ({len(remote)}):")
-            for iss in remote[:10]:
+            for iss in remote:
                 prio = f" [{iss['priority']}]" if iss["priority"] else ""
                 print(f"    - {iss['key']} [{iss['status']}]{prio} — {iss['summary']}")
-        elif any(warn["call"] == "issue_list" for warn in cast(list[dict[str, str]], res.get("ticket_warnings") or [])):
-            print("  Colophon open issues: not read")
-        elif res["project_key"] and col["authenticated"]:
+        elif read == "complete":
             print("  Colophon open issues: none")
+        if read != "complete":
+            message = {
+                "limited": "limit reached. Use --all to see every open ticket.",
+                "skipped": "skipped (--local-only).",
+                "unavailable": "unavailable. Check the Colophon connection and ticket access.",
+                "unconfigured": "no project selected. Use --project KEY.",
+                "failed": "read failed.",
+                "incomplete": "incomplete read. Retry to get the requested tickets.",
+            }[read]
+            print(f"  Colophon open issues: {message}")
         _print_ticket_warnings(res)
-    return 0
+    return 0 if res["ok"] else 1
 
 
 @private_list.with_report

@@ -696,26 +696,42 @@ def list_issues(
     project_key: str,
     *,
     tql: str = "",
-    limit: int = 50,
+    limit: int | None = 50,
     binary: str | None = None,
     timeout: int = 15,
+    pagination: dict[str, bool] | None = None,
 ) -> list[dict[str, Any]]:
+    if limit is not None and limit < 1:
+        raise HarnessError("invalid_issue_limit")
     asked = tql.strip() or f"project = {project_key}"
-    args = ["issue", "list", asked, "--limit", str(max(1, min(200, limit))), "--json"]
-    proc = _run_colophon(args, binary=binary, timeout=timeout)
+    all_pages = limit is None or limit > 200
+    bounds = ["--all", "--limit", "200"] if all_pages else ["--limit", str(limit)]
+    args = ["issue", "list", asked, *bounds, "--json"]
+    try:
+        proc = _run_colophon(args, binary=binary, timeout=timeout)
+    except UnicodeError:
+        raise TicketCallError("colophon_answer_unreadable") from None
     if proc.returncode != 0:
+        if proc.stdout.lstrip().startswith(("[", "{")):
+            raise TicketCallError("colophon_issue_list_incomplete", ticket_reason(proc.stderr))
         raise _refused("colophon_issue_list_failed", proc)
     try:
-        raw = json.loads(proc.stdout)
-    except ValueError:
-        return []
-    if isinstance(raw, list):
-        return [cast(dict[str, Any], item) for item in cast(list[Any], raw) if isinstance(item, dict)]
+        raw: Any = json.loads(proc.stdout)
+    except ValueError, RecursionError:
+        raise TicketCallError("colophon_answer_unreadable") from None
+    more = "--all follows every page" in proc.stderr
     if isinstance(raw, dict):
-        items = cast(dict[str, Any], raw).get("issues", [])
-        if isinstance(items, list):
-            return [cast(dict[str, Any], item) for item in cast(list[Any], items) if isinstance(item, dict)]
-    return []
+        page = cast(dict[str, Any], raw)
+        if page.get("error") or page.get("ok") is False:
+            raise TicketCallError("colophon_issue_list_failed")
+        more = more or bool(page.get("next") or page.get("next_cursor") or page.get("has_more"))
+        raw = page.get("issues")
+    if not isinstance(raw, list) or any(not isinstance(item, dict) for item in cast(list[Any], raw)):
+        raise TicketCallError("colophon_answer_unreadable")
+    rows = cast(list[dict[str, Any]], raw)
+    if pagination is not None:
+        pagination["more"] = more or (limit is not None and len(rows) >= limit)
+    return rows[:limit] if all_pages and limit is not None else rows
 
 
 def view_issue(
