@@ -320,10 +320,10 @@ def _lists(config: paths.HarnessPaths) -> tuple[str, bytes, str]:
 
 
 def _load(
-    config: paths.HarnessPaths, one: Source, name: str, goal: Goal, along: Mapping[str, tuple[str, everywhere.Row]], lists: tuple[str, bytes, str] | None = None
+    config: paths.HarnessPaths, one: Source, name: str, goal: Goal, along: Mapping[str, tuple[str, everywhere.Row]], lists: tuple[str, bytes, str]
 ) -> Row:
     given = {path: text for path, (text, row) in along.items() if everywhere.here(row, name)}
-    me, raw, limited = lists or _lists(config)
+    me, raw, limited = lists
     if raw:
         given[f"list:{everywhere.NAME}"] = raw.decode() if not goal.empty else _NOBODY if goal.own else limited
     said: Row = {"you": name, "from": me, "home": str(config.home), "files": given, "rules": None if goal.own else one.raw}
