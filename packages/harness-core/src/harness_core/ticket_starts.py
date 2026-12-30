@@ -329,9 +329,12 @@ class Starts:
         self.keep()
         return rules(self.place, project)
 
-    def to(self, key: str, stage: str, **more: object) -> None:
+    def _stage(self, key: str, stage: str, **more: object) -> None:
         self.rows[key] = {**self.rows[key], "stage": stage, "since": self.now, "why": "", **more}
         self.rows[key].pop("next", None)
+
+    def to(self, key: str, stage: str, **more: object) -> None:
+        self._stage(key, stage, **more)
         self.keep()
 
     def waits(self, key: str, why: str, seconds: float = AGAIN_S) -> None:
@@ -410,7 +413,22 @@ class Starts:
         who = _address(row)
         return who in self.world.states or bool(self.world.machines.get(who[0]))
 
+    def _order_replies(self) -> dict[str, desk.Mark]:
+        replies: dict[str, desk.Mark] = {}
+        for question in self.world.asks:
+            key = question.unit
+            row = self.rows.get(key)
+            if not row or row["stage"] != SAYS or row.get("over") or question.over or question.at < row["since"]:
+                continue
+            if question.sender != (self.world.here, _part(key)):
+                continue
+            mark = self.world.mark(question.id)
+            if mark.said and (key not in replies or mark.first < replies[key].first):
+                replies[key] = mark
+        return replies
+
     def takes(self, words: dict[str, Row]) -> None:
+        replies = self._order_replies()
         for name, one in list(words.items()):
             row, text = self.rows.get(one["key"]), one["text"].strip()
             if not row or "sent" in one or one.get("lead"):
@@ -435,7 +453,15 @@ class Starts:
             elif stage == SAYS and text:
                 may = one.get("user") or (its := self.rules(one["key"])) and its.who == "anybody"
                 if may:
-                    self.answers(one["key"], one["person"], _answer(text), one["at"])
+                    answer = _answer(text)
+                    reply = replies.get(one["key"])
+                    if reply and reply.first <= one["at"] and _YES.match(answer) and (_STOP.match(reply.said) or _NO.match(reply.said)):
+                        row.setdefault("later", []).append(text)
+                        row["close_ask"] = True
+                        reason = f'Whoever leads the project said "{threads.one_line(reply.said, 120)}"'
+                        self._stage_stop(one["key"], reason, reply.first)
+                    else:
+                        self.answers(one["key"], one["person"], answer, one["at"])
                     words.pop(name)
         self.keep()
 
@@ -475,9 +501,17 @@ class Starts:
                 self.keep()
             return
         self.asks_lead(key, "")
-        self.to(key, STOPPED, was=row["stage"], reason=why, press=bool(row.get("thread")), stopped_at=at)
+        self._stage_stop(key, why, at)
+        self.keep()
+
+    def _stage_stop(self, key: str, why: str, at: float) -> None:
+        row = self.rows[key]
+        self._stage(key, STOPPED, was=row["stage"], reason=why, press=bool(row.get("thread")), stopped_at=at)
 
     def _presses(self, key: str, row: Row) -> None:
+        if row.get("close_ask"):
+            self.asks_lead(key, "")
+            del row["close_ask"]
         ask_ = {"do": "ticket-thread-stop", "thread": row["thread"], "machine": row["machine"], "why": f"{key}: {row['reason']}"}
         try:
             said = handed.there(self.config, row["place"], ask_)
