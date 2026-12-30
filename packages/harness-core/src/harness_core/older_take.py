@@ -9,9 +9,11 @@ from harness_core import (
     desk,
     files,
     migration_view,
+    neighbours,
     neighbours_list,
     older,
     older_git,
+    older_linked,
     older_read,
     older_told,
     paths,
@@ -55,8 +57,9 @@ def look(state: Path, world: desk.World, now: float) -> None:
             for one in pages
             if now - one.at < older_read.WATCHED_S and _ANSWERS.search(one.text)
         ]
-        found, odd = take(state, world, texts, now)
-        new += _fresh(read, found, now)
+        found, odd = take(state, world, texts, now, automatic=True)
+        collected, delivered = _collected(state)
+        new += _fresh(read, [*found, *collected], now)
         _odd(state, world, read, odd, now)
         live = named(state, world, now)
         had = older.over(state, world, live["of"], now)
@@ -65,6 +68,7 @@ def look(state: Path, world: desk.World, now: float) -> None:
             out |= {digest(older.short(word)): older.short(word) for word in new}
             out = {key: word for key, word in out.items() if key not in had}
             neighbours_list.keep(db, now, out=out, read=read, live=live)
+        older_linked.delivered(state, delivered)
     older_told.places(state, world)
 
 
@@ -102,7 +106,44 @@ def piece_of(one: Finding, reading: readings.Reading | None) -> str:
     return "" if one.piece is None else one.piece or (reading and (reading.ticket or reading.unit)) or older.NAMELESS
 
 
-def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> tuple[list[Word], list[tuple[Said, str]]]:
+def _word(one: Finding, at: float, seen: str, name: str, who: threads.Address) -> Word:
+    return Word(
+        FOUND,
+        at,
+        weight=one.weight if one.weight in older.WEIGHTS else "MEDIUM",
+        what=one.what[:3000],
+        path=one.path,
+        line=one.line,
+        also=one.also[:600],
+        day=one.day[:1200],
+        came=one.came,
+        known=one.known[:600],
+        base=one.base or seen,
+        by=f"{name} ({one.source})" if one.source else name,
+        who=[*who],
+    )
+
+
+def _collected(state: Path) -> tuple[list[Word], set[str]]:
+    pending = older_linked.pending(state)
+    if not pending:
+        return [], set()
+    repos = older.repositories(state)
+    rows: list[tuple[Word, Finding, list[str]]] = []
+    keys: list[str] = []
+    for key, at, report in pending:
+        order = report["collector"]
+        if order["repo"] not in repos:
+            continue
+        one = Finding(*report["fault"])
+        word = _word(one, at, order["base"], f"reading {order['id']}", neighbours.address(order["reader"]))
+        rows.append((word._replace(told=True), one, [order["repo"]]))
+        keys.append(key)
+    placed = {key: word for key, word in zip(keys, _placed(rows, repos), strict=True) if word.repo}
+    return list(placed.values()), set(placed)
+
+
+def take(state: Path, world: desk.World, texts: Sequence[Said], now: float, *, automatic: bool = False) -> tuple[list[Word], list[tuple[Said, str]]]:
     if not texts:
         return [], []
     repos = older.repositories(state)
@@ -111,20 +152,33 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
     asked = {one.id: one for one in known}
     copies = Counter((one.id, one.tip) for one in known)
     orders = {(one.id, one.tip): one for one in known}
+    votes_by_text = [[(hit[1], hit[3]) for _, hit in readings.verdict_lines(said.text)[1]] for said in texts]
+    linked = older_linked.received(state, world.here, {votes[0][0] for votes in votes_by_text if len(votes) == 1}) if automatic else {}
     roots: dict[str, dict[str, Path]] = {}
     rows: list[tuple[Word, Finding, list[str]]] = []
     wrong: list[tuple[Said, str]] = []
-    for said in sorted(texts, key=lambda one: one.at):
+    for said, votes in sorted(zip(texts, votes_by_text, strict=True), key=lambda pair: pair[0].at):
         own = not said.file and said.thread == said.reader[1]
         reader, answers = world.now(said.reader), bool(_ANSWERS.search(said.text))
-        votes = [(hit[1], hit[3]) for _, hit in readings.verdict_lines(said.text)[1]]
         assigned = orders.get(votes[-1]) if votes else latest.get(reader)
         reading = assigned if assigned and world.now(assigned.reader) == reader else latest.get(reader)
         reference = assigned or (asked.get(votes[-1][0]) if votes else None)
         if reference and reference.form == readings.REPRODUCE_FORM:
             if len(votes) != 1 or copies[votes[0]] != 1 or reading is not assigned or not assigned:
                 assigned = reference._replace(form=readings.SHORT_FORM)
-        report = older_read.parse(said.text, bool(said.file) and not answers, own, reading=assigned, manual=bool(said.file and not said.thread))
+        collector = linked.get(votes[0][0]) if own and len(votes) == 1 and reader == said.reader else None
+        if collector and (
+            collector.reader != neighbours_list.join(reader) or collector.tip != votes[0][1] or reference and (not assigned or not collector.matches(assigned))
+        ):
+            collector = None
+        report = older_read.parse(
+            said.text,
+            bool(said.file) and not answers,
+            own,
+            reading=assigned,
+            manual=bool(said.file and not said.thread),
+            reproduce_on=collector.base if collector else None,
+        )
         if said.file or answers or reader in latest:
             wrong += [(said, why) for why in report.wrong]
         if own and answers and (lines := read_words.odd(said.text)):
@@ -136,7 +190,7 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
                     f"Line {', '.join(map(str, lines[:5]))} looks like a READY line and has another form, so nobody counts it{shown}. It is `<piece> READY yes|no <every commit with 40 characters, or BASE..TIP>`.",
                 )
             )
-        faults = [one for one in report.faults if reading or not one.out]
+        faults = [one for one in report.faults if (reading or not one.out) and not (collector and one.piece is None)]
         if not faults:
             continue
         options = [repo for repo in world.repos.get(reader, ()) if repo in repos]
@@ -153,21 +207,8 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
         for one in faults:
             work = reading if reading and reading.base.startswith(one.base) else None
             seen = (work.tip if work else [*ends, ""][0]) if one.piece is not None else work.base if work else ""
-            word = Word(
-                FOUND,
-                said.at,
-                weight=one.weight if one.weight in older.WEIGHTS else "MEDIUM",
-                what=one.what[:3000],
-                path=one.path,
-                line=one.line,
-                also=one.also[:600],
-                day=one.day[:1200],
-                came=one.came,
+            word = _word(one, said.at, seen, name, said.reader)._replace(
                 piece=piece_of(one, reading),
-                known=one.known[:600],
-                base=one.base or seen,
-                by=f"{name} ({one.source})" if one.source else name,
-                who=[*said.reader],
                 project=project,
                 group=head.name,
                 cause=head.cause,
@@ -206,6 +247,7 @@ def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str,
                     place = file.where(rows[n][0].line) if file else ""
                     found[n] = exact, repo, path, place, full.get(rows[n][0].base) or rows[n][0].base
     words_: list[Word] = []
+    projects: dict[Path, str] = {}
     for n, (word, one, options) in enumerate(rows):
         only = options[0] if len(options) == 1 else ""
         _, repo, path, place, base = found.get(n) or (False, "" if word.path else only, word.path, "", word.base)
@@ -214,7 +256,10 @@ def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str,
         else:
             id_ = older.number(repo, path, place or word.line, word.what)
         root = repos.get(repo)
-        said = older.project(home) if (home := root or repos.get(only)) else ""
+        home = root or repos.get(only)
+        if home and home not in projects:
+            projects[home] = older.project(home)
+        said = projects[home] if home else ""
         words_.append(word._replace(id=id_, repo=repo, name=root.name if root else "", path=path, place=place, base=base, project=said or word.project))
     return words_
 
