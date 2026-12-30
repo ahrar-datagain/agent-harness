@@ -286,7 +286,7 @@ def withdraw_restarts(
     kept_messages.withdraw_restarts(state, world, latest, legacy, tracked, now)
 
 
-def to_lead(state: Path, one: Row, why: str, folder: Path | None) -> bool:
+def to_lead(world: desk.World, one: Row, why: str, repos: Collection[str]) -> desk.Question:
     said = " ".join(one["text"].split())
     person = "Your user" if one.get("user") else one["person"]
     head = f"{person} wants {one['key']} to start now ({address(one['key'])})" if one["wanted"] else f"{person} said in {one['key']} ({address(one['key'])})"
@@ -304,32 +304,35 @@ def to_lead(state: Path, one: Row, why: str, folder: Path | None) -> bool:
                 why = summary
         room = max(0, available - len(why))
         text = f'{head}: "{said[:room]}{"…" * (len(said) > room)}" {why}'
-    return who_hears.matter(state, part(one), one["key"], text[: desk.LETTERS], kind=desk.WORD, folder=folder)
+    return desk.Question(who_hears.belongs(world, repos), one["key"], desk.WORD, text[: desk.LETTERS])
 
 
 def part(one: Row) -> str:
     return f"ticket:{one['key']}:{int(one['at'])}"
 
 
-def answered(world: desk.World, one: Row) -> str:
-    sender = world.here, part(one)
-    asks = [ask for ask in world.asks if ask.sender == sender]
-    return next((said for ask in asks if (said := world.mark(ask.id).said)), "")
+def asks(state: Path, world: desk.World, questions: Mapping[str, desk.Question], now: float) -> bool:
+    if not world.here or threads.machine() != world.here:
+        return False
+    if desk.questions(state, now, questions):
+        desk.spread(state, now)
+    return True
 
 
 def goes(state: Path, world: desk.World, all_: dict[str, Row], who: Mapping[str, Sequence[Address]], places: Mapping[str, Collection[str]], now: float) -> bool:
     before = neighbours_list.digest([all_])
-    folders = older.repositories(state)
+    questions: dict[str, desk.Question] = {}
+    waiting: list[Row] = []
+    answered = {ask.sender: said for ask in reversed(world.asks) if ask.sender[0] == world.here and (said := world.mark(ask.id).said)}
     sent = [id_ for one in all_.values() for id_ in one.get("sent", ())]
     ways = _how(state, sent)
-    for name in list(all_):
-        one = all_[name]
-        folder = next((folders[repo] for repo in places.get(one["key"], ()) if repo in folders), None)
+    for one in all_.values():
+        reason = ""
         if "sent" not in one and not one.get("lead"):
             if there := [] if one["wanted"] and not one["text"] else [*who.get(one["key"], ())][-3:]:
                 one["sent"] = to(state, world, there, one, now)
             else:
-                one["lead"] = to_lead(state, one, "Nobody works on it.", folder)
+                reason = "Nobody works on it."
                 one["tried"] = now
         elif not one.get("lead") and one.get("sent"):
             stands = [ways.get(id_, (kept_messages.BACK, "")) for id_ in one["sent"]]
@@ -338,11 +341,20 @@ def goes(state: Path, world: desk.World, all_: dict[str, Row], who: Mapping[str,
                 one["over"] = True
             elif all(how in (kept_messages.BACK, kept_messages.CANNOT) for how, _ in stands) or now - one["at"] >= WAITS_S:
                 why = next((why for _, why in stands if why), "")
-                one["lead"] = to_lead(state, one, f"Whoever works on it hasn't got it{f': {why}' * bool(why)}.", folder)
+                reason = f"Whoever works on it hasn't got it{f': {why}' * bool(why)}."
         elif "lead" in one and not one["lead"] and now - one.get("tried", 0) >= WAITS_S:
-            one["lead"] = to_lead(state, one, "Nobody works on it.", folder)
+            reason = "Nobody works on it."
             one["tried"] = now
-        if one.get("lead") and (said := answered(world, one)):
+        if reason:
+            waiting.append(one)
+            questions[part(one)] = to_lead(world, one, reason, places.get(one["key"], ()))
+    if questions:
+        asked = asks(state, world, questions, now)
+        for one in waiting:
+            one["lead"] = asked
+    for name, one in list(all_.items()):
+        sender = part(one)
+        if one.get("lead") and (said := answered.get((world.here, sender))):
             one["answer"], one["over"] = said, not one["wanted"]
         if now - one["at"] > OVER_S or (one.get("over") and now - one["at"] > 86_400):
             del all_[name]

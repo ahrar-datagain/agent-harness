@@ -160,7 +160,7 @@ class Run:
         self.wrote: dict[str, str] = {}
         self.touched: set[str] = set()
         self.starts = ticket_starts.Starts(
-            config, self.world, self.place, self.kept.setdefault(_STARTS, {}), now, lambda: self.save(_STARTS, _PLACE), self._clean_for
+            config, self.world, self.place, self.kept.setdefault(_STARTS, {}), now, lambda: self.save(_STARTS, _PLACE), self._clean_for, self.kept
         )
 
     def _clean_for(self, key: str, text: str) -> str:
@@ -248,7 +248,7 @@ class Run:
         self.starts.takes(words)
         if len(words) != many:
             self.save(_WORDS)
-        places = {key: self.kept.get(key, {}).get("repos", ()) for key in {one["key"] for one in words.values()}}
+        places = {key: self.starts.notice_repos(key) for key in {one["key"] for one in words.values() if not one.get("lead")}}
         if ticket_back.goes(self.state, self.world, words, who, places, self.now):
             self.save(_WORDS)
 
@@ -348,19 +348,24 @@ class Run:
             if mine.get("failed", self.now) <= self.now - LONGEST_S:
                 late.setdefault(key.rpartition("-")[0] or key, []).append(key)
         told: Row = self.place.setdefault("told", {})
+        questions: dict[str, desk.Question] = {}
+        changed: dict[str, list[str]] = {}
         for project in {*late, *told}:
             keys = sorted(late.get(project, ()))
+            if keys == told.get(project, []):
+                continue
             why = (
                 f"For more than an hour what happens hasn't reached {', '.join(keys[:5])}{f' and {len(keys) - 5} more' * (len(keys) > 5)}: {kept[keys[0]].get('why', '')}"
                 if keys
                 else ""
             )
-            if keys == told.get(project, []):
-                continue
-            place = next((self.repos[repo] for key in keys for repo in kept[key].get("repos", ()) if repo in self.repos), None)
-            if who_hears.matter(self.state, f"{PART}:{project}", f"TICKETS {project}", why[: desk.LETTERS], folder=place):
-                told[project] = keys
-            if not told.get(project):
+            repos = {repo for key in keys for repo in self.kept.get(key, {}).get("repos") or kept[key].get("repos", ())}
+            lead = who_hears.belongs(self.world, repos or (self.starts.notice_repos(project) if keys else ()))
+            questions[f"{PART}:{project}"] = desk.Question(lead, f"TICKETS {project}", desk.STUCK, why[: desk.LETTERS])
+            changed[project] = keys
+        if questions and ticket_back.asks(self.state, self.world, questions, self.now):
+            told.update(changed)
+            for project in told.keys() - late.keys():
                 told.pop(project, None)
         self.save(_PLACE)
 
