@@ -314,6 +314,63 @@ def read_log(log: Iterable[tuple[str, str, int, str]]) -> Log:
     return found
 
 
+def made_here(repo: Path, branch: str, tip: str) -> bool:
+    from harness_core import parity
+
+    head = parity.ref_moves(repo, "HEAD")
+    made = read_log(head).made
+    if tip in made:
+        return True
+    ref = f"refs/heads/{branch}"
+    finish = f" (finish): returning to {ref}"
+    if not head or not head[-1][3].endswith(finish):
+        return False
+    moves = parity.ref_moves(repo, ref)
+    revisions = [tip]
+    replays: list[tuple[str, list[tuple[str, str]]]] = []
+    while tip not in made:
+        if not head or not moves:
+            return False
+        before, after, _, why = head.pop()
+        action = why.removesuffix(finish)
+        if action == why or before != tip or after != tip:
+            return False
+        picked: list[tuple[str, str]] = []
+        while head and parity.copies(head[-1][3]):
+            parent, oid, _, why = head.pop()
+            if oid != before or not why.startswith(f"{action} ("):
+                return False
+            picked.append((oid, parent))
+            before = parent
+        if not head or not picked:
+            return False
+        old, onto, _, start = head.pop()
+        source, end, _, why = moves.pop()
+        if not start.startswith(f"{action} (start): checkout ") or before != onto:
+            return False
+        if (source, end, why) != (old, tip, f"{action} (finish): {ref} onto {onto}"):
+            return False
+        revisions.extend((old, "^" + onto))
+        replays.append((old, picked))
+        tip = old
+    limit = 2 * sum(len(picked) for _, picked in replays)
+    known = _read(repo, "--first-parent", f"--max-count={limit + 1}", data=lines(revisions))
+    if len(known) > limit:
+        return False
+    return all(_same_picks(known, old, picked) for old, picked in replays)
+
+
+def _same_picks(known: Mapping[str, Commit], old: str, picked: Sequence[tuple[str, str]]) -> bool:
+    seen: set[str] = set()
+    for oid, parent in picked:
+        original = known.get(old)
+        if not original or len(original.parents) != 1 or original.key in seen or known.get(oid) != Commit(original.key, [parent]):
+            return False
+        seen.add(original.key)
+        old = original.parents[0]
+    return old not in known
+
+
 def together(one: Log, other: Log) -> Log:
 
     def first(a: dict[str, int], b: dict[str, int]) -> dict[str, int]:
