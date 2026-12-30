@@ -1,5 +1,6 @@
 import re
 import time
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +21,7 @@ from harness_core import (
     neighbours,
     neighbours_list,
     older_git,
+    own_changes,
     parity,
     paths,
     readings,
@@ -436,6 +438,7 @@ class Look:
         self.closed = desk.closed(world, self.its | some)
         self.reporting = _Reporting(world, self.repos, self.reads)
         self._collect()
+        self.submitted = self._submissions()
         self.by_writer: defaultdict[Address, dict[str, _Hand]] = defaultdict(dict)
         for (writer, name), hand in self.hands.items():
             self.by_writer[writer][name] = hand
@@ -464,6 +467,7 @@ class Look:
         self.goes: set[str] = set()
         self.unseen: set[str] = set()
         self.recorded: dict[tuple[Address, str], Came] = {}
+        self.released: dict[tuple[Address, str], float] = {}
         self.came: dict[str, Came] = {}
         self.back: set[str] = set()
         self.went_in: set[str] = set()
@@ -642,15 +646,56 @@ class Look:
                         self.recorded[key] = Came(seen)
                     elif when.line <= when.ran <= self.now:
                         self.recorded[key] = when
+                self._release_times(repo, runs, full)
+
+    def _submissions(self) -> dict[str, dict[tuple[Address, str], desk.Line]]:
+        found: defaultdict[str, dict[tuple[Address, str], desk.Line]] = defaultdict(dict)
+        counts = Counter((line.key, line.at) for line in self.world.lines if line.ready)
+        for key, line in self.lines.items():
+            if not line.ready or counts[line.key, line.at] != 1:
+                continue
+            hand = self.hands.get(key)
+            if not hand or hand.tip != line.tip or hand.when != line.when:
+                continue
+            known = desk.repo_of(self.world, line)
+            places = {known} if known else set(self.world.repos.get(key[0], ()))
+            if len(places) == 1:
+                found[next(iter(places))][key] = line
+        return found
+
+    def _release_times(self, repo: str, runs: running.Runs, full: Mapping[str, str]) -> None:
+        if not runs.sees or not runs.tip or runs.back:
+            return
+        hands = {
+            key: line
+            for key, line in self.submitted.get(repo, {}).items()
+            if older_git.COMMIT.fullmatch(line.tip)
+            and 0 < line.when
+            and line.said <= line.when
+            and not self.world.dropped(line)
+            and (key[0], line.unit, line.said) not in self.reporting.disputed
+        }
+        if not hands:
+            return
+        first = _first_release(runs, min(line.when for line in hands.values()), self.now)
+        for key, line in hands.items():
+            tip = full.get(line.tip, line.tip)
+            if tip not in first:
+                continue
+            _, at = first[tip]
+            mark = self.world.mark(line.key)
+            if mark.said == desk.BACK or mark.said == desk.LIVE and (mark.over != line.at or at > mark.seen or at > mark.first):
+                continue
+            if line.when <= at:
+                self.released[key] = at
 
     def _receipts(self, repo: str, surviving: set[str]) -> dict[tuple[Address, str], desk.Line]:
         found: dict[tuple[Address, str], desk.Line] = {}
-        counts = Counter((line.key, line.at) for line in self.world.lines if line.ready)
-        for key, line in self.lines.items():
-            if not line.ready or line.tip not in surviving or counts[line.key, line.at] != 1 or self.now - line.when >= _BACK_S:
+        for key, line in self.submitted.get(repo, {}).items():
+            if line.tip not in surviving or self.now - line.when >= _BACK_S:
                 continue
-            hand, mark = self.hands.get(key), self.world.mark(line.key)
-            if not hand or hand.tip != line.tip or hand.when != line.when or mark.over != line.at:
+            mark = self.world.mark(line.key)
+            if mark.over != line.at:
                 continue
             if mark.said != desk.LANDED:
                 read = self.reads.of(line.tip, line.sender)
@@ -658,10 +703,7 @@ class Look:
                     continue
                 if (read.repo, read.unit, read.lead) != (repo, line.unit, line.lead):
                     continue
-            known = desk.repo_of(self.world, line)
-            places = {known} if known else set(self.world.repos.get(key[0], ()))
-            if places == {repo}:
-                found[key] = line
+            found[key] = line
         return found
 
     def _came(
@@ -842,13 +884,13 @@ class Look:
         if hand.tip in self.back:
             return came, _BACK
         if mark and taken and mark.said == desk.LIVE:
-            return mark.first or mark.over, desk.LIVE
+            return self.released.get(key, mark.first or mark.over), desk.LIVE
         if recorded := self.recorded.get(key):
             return (recorded.ran, desk.LIVE) if recorded.ran else (recorded.line, _UNSEEN)
         if self._goes(key):
             return 0.0, ""
         if hand.tip in self.landed and not (hand.tip in self.bare and line and line.ready):
-            return came, _UNSEEN if hand.tip in self.unseen else desk.LIVE
+            return (came, _UNSEEN) if hand.tip in self.unseen else (self.released.get(key, came), desk.LIVE)
         if line and line.ready:
             return self.world.dealt(line), ""
         writer, unit = key
@@ -1262,6 +1304,20 @@ class Look:
                     text.removeprefix(CAUSES[ERROR]).lstrip(": ") if cause == ERROR else f"it says that it is stuck: {text}",
                 )
         return one
+
+
+def _first_release(runs: running.Runs, since: float, now: float) -> dict[str, tuple[str, float]]:
+    from harness_core import wish_to_live
+
+    start = bisect_left(runs.versions, since, key=lambda version: version[1])
+    versions = runs.versions[start:]
+    if not versions or versions[-1][1] > now:
+        return {}
+    before = [runs.versions[start - 1][0]] if start else []
+    commits = own_changes.commits(runs.repo, [runs.tip], before)
+    if any(tip not in commits for tip, _ in versions):
+        return {}
+    return wish_to_live.first_live(versions, commits)
 
 
 def _tips(repo: Path, ref: str) -> dict[str, float]:
