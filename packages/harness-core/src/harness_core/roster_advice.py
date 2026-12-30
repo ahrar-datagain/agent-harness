@@ -221,11 +221,11 @@ class _Capacity:
         self.driver = driver = snapshot.instances.get(instance) or ""
         usage = snapshot.usage_limits(instance)
         self.models = snapshot.providers[instance].by_slug
+        now = snapshot.now
         self.limits: dict[str, str] = {}
         self.windows: dict[str, list[Report]] = {}
         if not usage or usage.get("code") or usage["needs_access"] or usage["unavailable"]:
             return
-        now = snapshot.now
         checked = datetime.fromisoformat(usage["checked_at"])
         if not 0 <= (now - checked).total_seconds() <= thresholds["max_usage_age_minutes"] * 60:
             return
@@ -242,9 +242,15 @@ class _Capacity:
             vendors: list[str] | None = window.get("providerIds")
             if models is not None:
                 allowed = None if vendors is None else set(vendors)
-                for model in models:
-                    if allowed is None or model.partition("/")[0] in allowed:
-                        self._add("model:" + model, state, window)
+                matched: set[str] = set()
+                for name in models:
+                    model = self.models.get(catalog.version_key(name))
+                    if not model or name not in (model.slug, model.key):
+                        continue
+                    if allowed is None or allowed.intersection(self._vendors(model.key)):
+                        matched.add(model.key)
+                for key in matched:
+                    self._add("model:" + key, state, window)
             elif vendors is not None:
                 for vendor in vendors:
                     self._add("provider:" + vendor, state, window)
@@ -259,12 +265,15 @@ class _Capacity:
         self.windows.setdefault(key, []).append(window)
         self.limits[key] = max(state, self.limits.get(key, state), key=_STATES.index)
 
+    def _vendors(self, key: str) -> tuple[str, str]:
+        model = self.models.get(key)
+        return (model.slug if model else key).partition("/")[0], key.partition("/")[0]
+
     def _keys(self, slug: str) -> list[str]:
-        if model := self.models.get(catalog.version_key(slug)):
-            slug = model.slug
-        keys = ["general", "model:" + slug, "provider:" + slug.partition("/")[0]]
+        slug = catalog.version_key(slug)
+        keys = ["general", "model:" + slug, *("provider:" + vendor for vendor in self._vendors(slug))]
         if self.driver == "claudeAgent":
-            tokens = re.split("[^a-z0-9]+", slug.lower())
+            tokens = re.split("[^a-z0-9]+", slug)
             keys.extend("scope:" + token for token in tokens)
             keys.append("scope:" + "_".join(tokens))
         elif self.driver == "antigravity":
@@ -272,7 +281,7 @@ class _Capacity:
                 keys.append("scope:gemini")
             elif slug.startswith(("claude-", "gpt-")):
                 keys.append("scope:3p")
-        return keys
+        return list(dict.fromkeys(keys))
 
     def for_model(self, slug: str) -> str:
         return max(
@@ -282,13 +291,13 @@ class _Capacity:
         )
 
     def windows_for(self, slug: str) -> list[list[float]]:
+        windows = {id(window): window for key in self._keys(slug) for window in self.windows.get(key, ())}
         return [
             [
                 window["usedPercent"],
                 datetime.fromisoformat(window["resetsAt"]).timestamp() if window.get("resetsAt") else 0.0,
             ]
-            for key in self._keys(slug)
-            for window in self.windows.get(key, ())
+            for window in windows.values()
         ]
 
 
@@ -629,26 +638,29 @@ class Advice:
             order["lines"] = [e["selector"] for e in candidates]
             if candidates[0]["providerInstanceId"] == provider:
                 order.update(owner_ruling=True, source="starts.toml")
-        fits = self._usage(candidates, local)
         eligible = [entry for entry in candidates if entry["eligible"]]
+        peers: list[Report] = []
+        if (
+            len(eligible) > 1
+            and local.pending == 0
+            and not provider
+            and not wish.warning
+            and order["source"] == "lead_working_order"
+            and not order["review_due"]
+            and not self.catalog.record.broken
+            and (scores := _passing(eligible[0]))
+        ):
+            from harness_core import goes_on
+
+            protected = () if reviewing else goes_on.reserved_for_readers()
+            peers = [other for other in eligible[1:] if other["providerInstanceId"] not in protected and _equal(scores, _passing(other))]
+            if peers and start_provider.read(paths.resolve(), self.catalog.current_time().timestamp()) != wish:
+                peers.clear()
+        fits = self._usage(candidates, local)
         if eligible:
             pick = eligible[0]
-            if (
-                not provider
-                and not wish.warning
-                and order["source"] == "lead_working_order"
-                and not order["review_due"]
-                and fits.get(pick["selector"]) is False
-                and not self.catalog.record.broken
-                and (scores := _passing(pick))
-            ):
-                from harness_core import goes_on
-
-                protected = () if reviewing else goes_on.reserved_for_readers()
-                for other in eligible[1:]:
-                    if fits.get(other["selector"]) and other["providerInstanceId"] not in protected and _equal(scores, _passing(other)):
-                        pick = other
-                        break
+            if fits.get(pick["selector"]) is False:
+                pick = next((other for other in peers if fits.get(other["selector"])), pick)
             recommended = pick["selector"]
             target = pick["target"]
             pick["reason"] = "first_eligible" if pick is eligible[0] else "local_headroom"
