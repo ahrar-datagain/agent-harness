@@ -1135,6 +1135,8 @@ class _Go:
             key = self.share_key(hand, one)
             if key in self.previous_shares and threads.follow(self.its.world.moves, (self.here, hand.thread)) == whom:
                 return True
+            if not hand.about.get("project") and whom == (self.here, hand.thread):
+                return False
         self.its.world.alive[whom] = time.time()
         return bool(who_hears.wake(self.state, self.its.world, whom, {key: text}, self.now, returning=True, anew=anew))
 
