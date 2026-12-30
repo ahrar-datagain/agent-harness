@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from itertools import batched
@@ -197,9 +197,56 @@ def _pair(its: Known, hand: Hand, marks: Marks, orders: list[tuple[Source, Readi
     return last, readings.Earlier(first, left, right)
 
 
+def _follow(its: Known, hand: Hand, marks: Marks, orders: list[tuple[Source, Reading]]) -> tuple[Reading, readings.Earlier] | None:
+    latest = [(source, one) for source, one in orders if one.state == FIX and one.receipt]
+    if len(latest) != 1:
+        return None
+    ((source, current),) = latest
+    pair = _pair(its, hand, marks, [(s, one) for s, one in orders if one != current])
+    if not pair:
+        return None
+    refused, earlier = pair
+    corrections = [oid for oid, names in marks.items() if source.number in names]
+    counts = Counter(x.id for x in its.readings)
+    ids = {key for x in (earlier.order, refused, current) for key in (x.id, x.reader[1].removeprefix(readings.OURS))}
+    reviewed = its.reviewed.get((hand.thread, current.tip))
+    project_name = its.issuer_projects.get(refused.id)
+    if (
+        current.replacement != refused.id
+        or any(counts[key] > 1 for key in ids)
+        or not reviewed
+        or not reviewed.project_id
+        or not project_name
+        or reviewed.mends != {oid: list(marks[oid]) for oid in (earlier.first, earlier.second)}
+        or (current.writer, current.unit, current.lead, current.ticket) != (refused.writer, refused.unit, refused.lead, refused.ticket)
+        or current.reader in (current.writer, current.lead, refused.reader, earlier.order.reader)
+        or not current.found
+        or current.when <= refused.ended
+        or current.tip not in hand.about["piece"]["older"]
+        or sum(x.tip == current.tip and x.state in (GO, FIX) for x in its.readings) != 1
+        or source.weight != "MEDIUM"
+        or len(corrections) != 1
+        or list(marks[corrections[0]]) != [source.number]
+        or corrections[0] not in {hand.tip, *hand.about["piece"]["older"]}
+    ):
+        return None
+    return current, earlier._replace(refused=refused, third=corrections[0], project_name=project_name)
+
+
+def point(source: Source) -> str:
+    return f"{source.weight} {source.number} from {source.reading} on {source.tip}: {source.what}"
+
+
 def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, list[Source]], independent: set[Key]) -> Repair:
     if marks is None:
         return Repair(why=UNKNOWN)
+    older = set(hand.about["piece"]["older"])
+    for tip in older:
+        if not (reviewed := its.reviewed.get((hand.thread, tip))):
+            continue
+        covered = reviewed.mends
+        if len(covered) == 2 and covered.keys() <= older and any(marks.get(oid) != names for oid, names in covered.items()):
+            return Repair(why=UNKNOWN)
     needed = [names for oid, names in marks.items() if not (prior := its.of(oid)) or prior.state != GO]
     numbers = {number for names in needed for number in names}
     if not numbers:
@@ -241,17 +288,19 @@ def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, lis
             verified.append(source)
         if source.weight != "LOW" or one.state == FIX:
             orders.append((source, one))
-            check.append(f"{source.weight} {number} from {source.reading} on {source.tip}: {source.what}")
+            check.append(point(source))
     if verified and not submitted(its, hand):
         return Repair(why=UNKNOWN)
     earlier = None
     if len({one.reader for _, one in orders}) > 1:
-        pair = _pair(its, hand, marks, orders)
-        if not pair or len(numbers) != 2:
+        pair = _follow(its, hand, marks, orders) if len(orders) == 3 else _pair(its, hand, marks, orders)
+        if not pair or len(numbers) != len(orders):
             return Repair(why=UNKNOWN)
         owner, earlier = pair
     else:
         owner = max((one for _, one in orders), key=lambda one: one.ended, default=None)
+    if earlier and earlier.refused:
+        verified = [source for source, _ in orders]
     evidence = [source if earlier else source[:8] for source in verified]
     proof = digest([hand.thread, hand.tip, hand.unit, hand.lead, hand.about, evidence]) if verified else ""
     return Repair(owner, "" if owner or other else CAPTAIN, tuple(check), evidence=proof, earlier=earlier)
