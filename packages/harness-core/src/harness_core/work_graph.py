@@ -187,6 +187,11 @@ class _Piece(NamedTuple):
     handed: float
 
 
+class _Picked(NamedTuple):
+    last_patch: float
+    seen: float
+
+
 class Look:
     def __init__(self, state: Path, world: desk.World, project: str, repos: Collection[str]) -> None:
         self.state, self.world, self.now = state, world, world.at
@@ -378,7 +383,7 @@ class Look:
                 receipts: dict[tuple[Address, str], desk.Line] = {}
                 if partial and runs.sees:
                     surviving = {name for name, parts in partial.items() if len(parts) > 1 and has.get((parts[0], runs.line), (0, 0))[0]}
-                    receipts = self._receipts(repo, surviving, bool(runs.tip)) if surviving else {}
+                    receipts = self._receipts(repo, surviving) if surviving else {}
                 handed = {hand.tip: hand.began for hand in self.hands.values() if hand.tip in candidates and self.now - hand.when < _BACK_S}
                 for line in receipts.values():
                     candidates[line.tip] = partial[line.tip]
@@ -401,14 +406,17 @@ class Look:
                     if mark.said == desk.LANDED:
                         if when.line > mark.first:
                             continue
-                    elif line.tip not in proven:
+                        seen = when.line
+                    elif (pick := proven.get(line.tip)) and pick.last_patch >= line.when:
+                        seen = pick.seen
+                    else:
                         continue
                     if not runs.tip:
-                        self.recorded[key] = Came(when.line)
+                        self.recorded[key] = Came(seen)
                     elif when.line <= when.ran <= self.now:
                         self.recorded[key] = when
 
-    def _receipts(self, repo: str, surviving: set[str], released: bool) -> dict[tuple[Address, str], desk.Line]:
+    def _receipts(self, repo: str, surviving: set[str]) -> dict[tuple[Address, str], desk.Line]:
         found: dict[tuple[Address, str], desk.Line] = {}
         counts = Counter((line.key, line.at) for line in self.world.lines if line.ready)
         for key, line in self.lines.items():
@@ -419,7 +427,7 @@ class Look:
                 continue
             if mark.said != desk.LANDED:
                 read = self.reads.of(line.tip, line.sender)
-                if not released or mark.said or not read or read.state != readings.GO or read.ended != line.when:
+                if mark.said or not read or read.state != readings.GO or read.ended != line.when:
                     continue
                 if (read.repo, read.unit, read.lead) != (repo, line.unit, line.lead):
                     continue
@@ -431,9 +439,10 @@ class Look:
 
     def _came(
         self, runs: running.Runs, was: Mapping[str, float], pieces: Mapping[str, _Piece], merges: Mapping[str, list[str]], recorded: set[str], picks: set[str]
-    ) -> tuple[dict[str, Came], set[str]]:
+    ) -> tuple[dict[str, Came], dict[str, _Picked]]:
+        proven: dict[str, _Picked] = {}
         if not pieces:
-            return {}, set()
+            return {}, proven
         rows = older_git.line_of(runs.repo, runs.line, _LINE)
         at = {commit: n for n, (commit, *_) in enumerate(rows)}
         moves = [(at[tip], when) for tip, when in was.items() if tip in at]
@@ -453,7 +462,7 @@ class Look:
             if name in changes:
                 versions = set[int]()
                 end = 0
-                complete = name in recorded and bool(runs.tip)
+                complete = name in recorded
                 for n in changes[name]:
                     if _stands(has, one.own, rows[n][0], merges, complete=complete):
                         versions.update(range(end, n + 1))
@@ -463,7 +472,10 @@ class Look:
                 present = versions
                 n = max(versions)
                 if name in recorded and (
-                    not reverted.isdisjoint(one.own) or rows[n][0] in reverted or any(rows[i][0] in reversals for i in changes[name] if i < n)
+                    rows[n][1] > self.now
+                    or not reverted.isdisjoint(one.own)
+                    or rows[n][0] in reverted
+                    or any(rows[i][0] in reversals for i in changes[name] if i < n)
                 ):
                     continue
             else:
@@ -480,17 +492,26 @@ class Look:
                     continue
                 if there > release:
                     there = rows[n][1]
-                if name in picks:
-                    picked[name] = n
+            if name in picks:
+                picked[name] = n
             found[name] = Came(max(there, one.handed), release)
         if not picked:
-            return found, set()
+            return found, proven
         parts = {part for name in picked for part in pieces[name].own}
         try:
             matches = older_git.publication(runs.repo, rows[min(picked.values())][0], parts)
         except HarnessError, OSError, ValueError:
-            return found, set()
-        proven = {name for name, n in picked.items() if all(at.get(matches.get(part, ""), -1) >= n for part in pieces[name].own)}
+            return found, proven
+        published = {part: at[commit] for part, commit in matches.items() if commit in at and commit not in reverted}
+        sightings = [(i, when) for i, when in moves if rows[i][1] <= when <= self.now] if not runs.tip else []
+        for name, n in picked.items():
+            positions = {published.get(part, -1) for part in pieces[name].own}
+            last = min(positions)
+            introduced = rows[n][1]
+            if len(positions) != len(pieces[name].own) or last < n or rows[last][1] > introduced:
+                continue
+            seen = min((when for i, when in sightings if i <= n and when >= introduced), default=introduced)
+            proven[name] = _Picked(rows[last][1], seen)
         return found, proven
 
     def _taken(self, runs: running.Runs, pieces: Mapping[str, _Piece]) -> set[str]:
