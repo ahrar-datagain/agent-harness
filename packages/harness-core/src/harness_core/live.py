@@ -968,10 +968,12 @@ class Go:
         self.now: Seen | None = None
         self.returning: tuple[Run, str, Look] | None = None
         self.stop = Stop()
+        self.started = False
 
     def all(self) -> list[Run]:
         from harness_core import live_setup
 
+        self.started = False
         if self.how.staging or self.how.via:
             raise Unseen("live_staging", "Use the complete release at its staging repository.")
         if not live_setup.permitted(self.config, self.root, self.how):
@@ -979,6 +981,7 @@ class Go:
         done = list[Run]()
         try:
             with files.exclusive_lock(self.folder / "one.lock", timeout_s=0):
+                self.started = True
                 self._broken_off()
                 while one := self.one():
                     done.append(one)
@@ -1033,8 +1036,10 @@ class Go:
         return None
 
     def ahead(self) -> Run | None:
+        self.started = False
         try:
             with files.exclusive_lock(self.folder / _NEXT_LOCK, timeout_s=0):
+                self.started = True
                 if not (one := coming(self.config, self.root, self.how, time.time())):
                     return None
                 one.by = self.by
