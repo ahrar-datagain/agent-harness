@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
+from weakref import WeakValueDictionary
 
 from harness_core import (
     files,
@@ -183,6 +184,8 @@ class Asked:
     gone: Callable[[], bool] = bool
     news: tuple[str, Reads] = "", []
     went_out: asyncio.Event = field(default_factory=asyncio.Event)
+    map_if_slow: str | None = None
+    superseded: bool = False
 
 
 class Worker(NamedTuple):
@@ -199,6 +202,7 @@ class Front:
         self.jobs = set[asyncio.Task[None]]()
         self.late = defaultdict[tuple[str, str], list[tuple[float, str, str]]](list)
         self.routed = set[tuple[str, str]]()
+        self.prompts = WeakValueDictionary[said_once.Who, Asked]()
         self.news = dict[tuple[str, str], tuple[str, Reads]]()
         self.told = said_once.Told(folder(config.state) / "told.json")
         self.said = improve.Said(folder(config.state) / "texts.json")
@@ -254,6 +258,10 @@ class Front:
                     row: Row = json.loads(line)
                     if "ready" in row:
                         asked.ready.set()
+                        continue
+                    if "map_if_slow" in row:
+                        if not asked.answered:
+                            asked.map_if_slow = row["map_if_slow"]
                         continue
                     if "cut" in row:
                         self.costs.cut(row["cut"])
@@ -342,7 +350,6 @@ class Front:
         if identity and provider != "claude":
             identity = f"{provider}:{identity}"
         who = (identity, agent)
-        await self.pictures.step(identity, event, body)
         since = began - self.last[who] if who in self.last else None
         if event == "SessionStart" and (why := _SOURCE.search(body)) and why[1] != b"resume":
             self.told.begins(who)
@@ -378,6 +385,15 @@ class Front:
             window=window,
             news=news or ("", []),
         )
+        if identity and (event in ("SessionStart", "UserPromptSubmit") or event == "PreInvocation" and _GEMINI_BEGINS.search(body)):
+            if previous := self.prompts.get(who):
+                previous.superseded = True
+                if previous.map_if_slow is not None:
+                    previous.ready.set()
+            self.prompts[who] = asked
+            if kept := [one for one in self.late.pop(who, ()) if one[1] != "captains"]:
+                self.late[who] = kept
+        await self.pictures.step(identity, event, body)
         late = True
         checked = ""
         says_checks = limit.says and event not in _APART
@@ -392,6 +408,10 @@ class Front:
                 with suppress(TimeoutError):
                     async with asyncio.timeout(began + _NAMED_S - time.monotonic()):
                         await asked.ready.wait()
+                if asked.map_if_slow is not None and "routed" not in asked.more and not asked.superseded and not gone():
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout(began + ANEW_S - time.monotonic()):
+                            await asked.ready.wait()
             if says_checks and not asked.looked.is_set() and self.checks.holds(who):
                 with suppress(TimeoutError):
                     async with asyncio.timeout(began + _NAMED_S - time.monotonic()):
@@ -420,7 +440,13 @@ class Front:
         if not asked.limit.says:
             texts, rest = [], {}
         routed = rest.pop("routed", None)
-        if asked.limit.says and asked.event not in _APART and asked.who[0]:
+        if asked.superseded:
+            texts = [one for one in texts if one[0] != "captains"]
+        elif routed is None and asked.map_if_slow is not None:
+            routed = False
+            if asked.map_if_slow and not asked.gone():
+                texts = [("picture", asked.map_if_slow), *texts]
+        if asked.limit.says and asked.event not in _APART and asked.who[0] and not asked.superseded:
             late = self.late.pop(asked.who, [])
             if routed is not None:
                 if routed:
@@ -446,8 +472,9 @@ class Front:
         if texts and asked.event not in _APART:
             if asked.who[0] and asked.gone():
                 now = time.time()
-                unread = [(now, *one) for one in texts if one[0] != said_once.CLOCK and one[1] != asked.news[0]]
-                self.late[asked.who] = unread + self.late[asked.who]
+                unread = [(now, *one) for one in texts if one[0] not in (said_once.CLOCK, "captains") and one[1] != asked.news[0]]
+                if unread:
+                    self.late[asked.who] = unread + self.late[asked.who]
                 asked.news = "", []
                 return b""
             turn = asked.event == "UserPromptSubmit"
