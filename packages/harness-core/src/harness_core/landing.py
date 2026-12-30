@@ -1041,7 +1041,7 @@ def later(state: Path, world: desk.World, lines: Collection[desk.Line]) -> list[
 
 def _named(its: Said, one: Piece) -> list[tuple[object, ...]]:
     plans = [its.reads.plan(its.world.now(x.lead), x.unit) for x in one.lines]
-    return [x[:-1] for x in plans if x]
+    return [(x.lead, x.unit, x.target, x.joined, x.at) for x in plans if x]
 
 
 def _steady(why: str) -> str:
