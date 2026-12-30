@@ -63,7 +63,7 @@ def _visible(world: desk.World, me: Address, repos: set[str], folder: str) -> de
     hidden.update(captains.intersection(getattr(world, "children", ())))
     for who in local:
         place = locations.get(who[1])
-        if not place or place.gone and who in world.states:
+        if not place or place.gone != (who not in world.states):
             return None
         if place.child or place.project != own.project:
             hidden.add(who)
@@ -159,9 +159,9 @@ def request(state: Path, me: Address, prompt: str, message_id: str, folder: str,
         lines.append("Send an existing subject to its captain now. The captain directs the writers.")
         lines.extend(_listed(world, subjects, key))
     if unavailable:
-        lines.append("Do not message, reopen or replace the following captains.")
+        lines.append("Do not message, reopen or replace the following captains. Only a different, unassigned subject can have a new captain.")
         lines.extend(f"- {threads.one_line(subject)} ({status})." for subject, status in sorted(unavailable.items()))
-    if unclear or unavailable:
+    if unclear:
         return "\n".join([*lines, "A captain is unavailable or ownership is unclear. Check the subject before starting anyone else."])
     lines.append(
         "For a new subject only, start one visible captain here. Use a neutral work title. "

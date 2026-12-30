@@ -381,6 +381,7 @@ def subject_name(rest: str) -> str:
 def unavailable(world: World, lead: Address, repos: set[str], subjects: Mapping[Address, str]) -> tuple[dict[str, str], bool]:
     known = _known(world)
     statuses: dict[str, str] = {}
+    closed: set[str] = set()
     unclear = False
     for who, (title, _) in world.titles.items():
         if who in subjects or not title.casefold().startswith("captain · "):
@@ -410,8 +411,13 @@ def unavailable(world: World, lead: Address, repos: set[str], subjects: Mapping[
             statuses[subject] = FAILED
         elif world.rested.get(who) in ("completed", FAILED):
             statuses[subject] = "settled by T3"
+        elif who[0] == world.here and world.fresh and who not in world.states and who not in world.rested:
+            closed.add(subject)
         else:
             unclear = True
+    if closed:
+        current = {name.casefold() for name in (*subjects.values(), *statuses)}
+        statuses.update({name: "closed" for name in closed if name.casefold() not in current})
     return statuses, unclear
 
 
