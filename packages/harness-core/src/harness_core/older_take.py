@@ -1,5 +1,5 @@
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
@@ -108,7 +108,8 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
     repos = older.repositories(state)
     known = readings.known(state, world, now).readings
     latest = {world.now(one.reader): one for one in sorted(known, key=lambda one: one.at)}
-    asked = {one.id for one in known}
+    asked = {one.id: one for one in known}
+    copies = Counter((one.id, one.tip) for one in known)
     orders = {(one.id, one.tip): one for one in known}
     roots: dict[str, dict[str, Path]] = {}
     rows: list[tuple[Word, Finding, list[str]]] = []
@@ -119,6 +120,10 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
         votes = [(hit[1], hit[3]) for _, hit in readings.verdict_lines(said.text)[1]]
         assigned = orders.get(votes[-1]) if votes else latest.get(reader)
         reading = assigned if assigned and world.now(assigned.reader) == reader else latest.get(reader)
+        reference = assigned or (asked.get(votes[-1][0]) if votes else None)
+        if reference and reference.form == readings.REPRODUCE_FORM:
+            if len(votes) != 1 or copies[votes[0]] != 1 or reading is not assigned or not assigned:
+                assigned = reference._replace(form=readings.SHORT_FORM)
         report = older_read.parse(said.text, bool(said.file) and not answers, own, reading=assigned, manual=bool(said.file and not said.thread))
         if said.file or answers or reader in latest:
             wrong += [(said, why) for why in report.wrong]

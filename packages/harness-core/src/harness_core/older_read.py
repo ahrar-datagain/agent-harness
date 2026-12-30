@@ -10,6 +10,7 @@ from typing import Any, Final, NamedTuple
 from harness_core import (
     credential_text,
     noticed,
+    older,
     pieces,
     read_words,
     readings,
@@ -180,12 +181,47 @@ def entries(part: str, due: bool, known: set[str], wrong: list[str], *, out: boo
         yield one._replace(what=f"Nobody needs this, so it goes out again: {one.what}", out=True) if out else one
 
 
-def parse(text: str, file: bool = False, own: bool = True, *, reading: readings.Reading | None = None, manual: bool = False) -> Report:
+def _reproduced(one: Finding, base: str) -> bool:
+    if not base or not one.path or not one.line or not base.startswith(one.base):
+        return False
+    parts = one.day.split(" · ")
+    labels = ("INPUT", "ACTION", "EXPECTED", "OBSERVED")
+    if len(parts) != len(labels):
+        return False
+    values: list[str] = []
+    for part, label in zip(parts, labels, strict=True):
+        name, _, value = part.partition(":")
+        value = value.strip()
+        if name != label or not re.search(r"\w", value) or value.startswith("<"):
+            return False
+        values.append(value)
+    return values[2] != values[3] and not re.match(r"(?i)(?:maybe|might|would|possibly|untested|not (?:tested|run|observed))\b", values[3])
+
+
+def reproduced(part: str, base: str, wrong: list[str]) -> list[Finding]:
+    accepted: dict[str, Finding] = {}
+    for one in entries(part, False, set(), wrong, out=False):
+        if not _reproduced(one, base):
+            wrong.append(f"“{one.what[:120]}” needs a file and line and one reproduction on the earlier version. Use `{readings.REPRODUCTION}`.")
+            continue
+        key = older.number("", one.path, one.line, one.what[:3000])
+        if key not in accepted or readings.ALL_WEIGHTS.index(one.weight) < readings.ALL_WEIGHTS.index(accepted[key].weight):
+            accepted[key] = one
+    return list(accepted.values())
+
+
+def parse(
+    text: str, file: bool = False, own: bool = True, *, reading: readings.Reading | None = None, manual: bool = False, reproduce_on: str | None = None
+) -> Report:
     said = read_words.said(text, own)
     ready = {one.line for one in said} | {*read_words.odd(text)}
     text = "\n".join("" if n in ready and not _STAYS.match(line) else line for n, line in enumerate(text.split("\n"), 1))
     clean = pieces.prose(text)
-    if not reading and (file or manual):
+    if reading and reading.form == readings.REPRODUCE_FORM:
+        reproduce_on = reading.base
+    if reproduce_on is not None:
+        short = True
+    elif not reading and (file or manual):
         short = any(line.rstrip() == f"## {readings.TOO_MUCH}" for line in clean.splitlines())
     elif (short := readings.short_order(reading.form if reading else "", text)) is None:
         return Report(None, [], [readings.UNKNOWN_FORM])
@@ -205,6 +241,9 @@ def parse(text: str, file: bool = False, own: bool = True, *, reading: readings.
     found: list[Finding] = []
     wrong: list[str] = []
     for part, due, out in zip(parts, (False, True, True), (False, False, True), strict=True):
+        if reproduce_on is not None and not due:
+            found.extend(reproduced(part, reproduce_on, wrong))
+            continue
         for one in entries(part, due, known, wrong, out=out):
             if out or readings.real(short, f"{one.what} {one.day}", True):
                 found.append(one)

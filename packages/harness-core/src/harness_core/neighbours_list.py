@@ -59,6 +59,7 @@ NEW: Final = (
     "the original order for a fresh review after verified closure",
     "the original assignment behind each retained review verdict",
     "the format issued with each review order",
+    "one reproduction on the earlier version for new short review orders",
 )
 DOOR: Final = 17 + len(NEW)
 HANDED: Final = "handed"

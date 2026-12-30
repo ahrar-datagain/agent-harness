@@ -159,7 +159,7 @@ def appoint(state: Path, mine: Address, unit: str, target: Row, fix: str, source
         raise denied
     proof = handed.there(paths.resolve(), place, {"do": "reader-stands", "readers": [], "closed": {thread: fix}})
     answer = proof.get("closed", {}).get(thread, "")
-    if not answer or readings.verdict(answer, fix, source, old.form).state != FIX or _origin(mine) != command:
+    if not answer or readings.verdict(answer, fix, source, old.form, base=old.base).state != FIX or _origin(mine) != command:
         raise denied
     join = neighbours_list.join
     record: Row = {
@@ -261,7 +261,7 @@ def closed(names: Mapping[str, str]) -> dict[str, str]:
 def evidence(old: Reading, answer: str) -> str:
     if not answer:
         return ""
-    said = readings.verdict(answer, old.id, old.tip, old.form, complete=True)
+    said = readings.verdict(answer, old.id, old.tip, old.form, complete=True, base=old.base)
     return answer if said.state == FIX and review_evidence.recorded(said.found, neighbours_list.digest(old.found)) else ""
 
 

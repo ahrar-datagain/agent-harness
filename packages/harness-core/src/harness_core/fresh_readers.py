@@ -1031,7 +1031,7 @@ class _Go:
         id_ = grant["id"] if grant else token_hex(4)
         order = f"{readings.OURS}{id_}"
         number = step.before.reader[1] if step.before else order
-        order_ = reading_order if piece.repo in reading_order.HERE_FIRST else readings
+        form = readings.REPRODUCE_FORM if piece.repo in reading_order.HERE_FIRST else readings.ORDINARY_FORM
         if not piece.folder.is_dir():
             from harness_core import older
 
@@ -1042,7 +1042,7 @@ class _Go:
             piece = piece._replace(around=(("Read these merged commits in full", also), *piece.around))
         if limited:
             piece = piece._replace(folder=Path("."), file="")
-        text = order_.task(id_, hand.unit, piece, step._replace(last=None) if grant or history else step, called)
+        text = reading_order.task(id_, hand.unit, piece, step._replace(last=None) if grant or history else step, called, form=form)
         if points := self.repairs[hand.thread, hand.tip].points:
             first = readings.mark(id_)
             reminder = "THIS IS A REPAIR. Check each earlier finding again and what the repair affects."
@@ -1054,7 +1054,7 @@ class _Go:
         new = move_t3.New(order, number, place.project, title, text, _model(place.target), "", False, "")
         about: Row = {
             "also": list(also),
-            "form": readings.SHORT_FORM if order_ is reading_order else readings.ORDINARY_FORM,
+            "form": form,
             **{"id": id_, "at": self.now, "begun": 0, "code": code, "old": old.id if old else ""},
             **{"round": step.round, "attempt": step.attempt, "place": asdict(place), "new": new._asdict(), "goes_on": bool(step.before)},
         }
@@ -1384,7 +1384,7 @@ def _judged(stand: Row, one: Reading) -> Verdict | None:
         return Verdict(VOID, [], readings.EMPTY_REPLY)
     by, model = one.model.partition("/")[::2]
     child = readings.Child(one.id, stand["status"], "", one.reader, by, model, "", stand["began"], stand["answer"])
-    return readings.judged(child, one.tip, "", one.form)
+    return readings.judged(child, one.tip, "", one.form, one.base)
 
 
 class Wait(NamedTuple):
