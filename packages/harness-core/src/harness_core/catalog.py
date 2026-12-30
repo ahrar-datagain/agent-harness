@@ -7,7 +7,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from harness_core import files, paths
+from harness_core import _directories, files, paths
 from harness_core.errors import HarnessError
 from harness_core.files import JSON
 
@@ -237,6 +237,8 @@ def _usage(value: JSON, now: datetime) -> Report | None:
         window: Report = {"usedPercent": percent}
         kind = row.get("kind")
         window["kind"] = kind if kind in ("weekly", "monthly", "session") else "other"
+        if not isinstance(kind, str) or not kind.strip():
+            window["missing_kind"] = True
         if row.get("id") is not None:
             window["id"] = _token(row["id"])
         if row.get("resetsAt") is not None:
@@ -247,6 +249,8 @@ def _usage(value: JSON, now: datetime) -> Report | None:
                 raise ValueError
             window["windowDurationMins"] = duration
         for scope in ("modelIds", "providerIds"):
+            if scope in row and row[scope] is None:
+                window["invalid_scope"] = True
             if row.get(scope) is not None:
                 identifiers = _array(row[scope])
                 if not all(isinstance(item, str) and _identifier(item) for item in identifiers):
@@ -360,16 +364,24 @@ class _Provider:
     defaults: list[_Model] = field(default_factory=list[_Model])
     by_slug: dict[str, _Model] = field(default_factory=dict[str, _Model])
     signed_in: bool = False
+    summary_ready: bool = False
+    revision: tuple[int, ...] = ()
+    summary_order: tuple[str | None, ...] = ()
 
     def project(self, obj: dict[str, JSON], now: datetime) -> None:
         checked = _timestamp(obj.get("checkedAt"))
         self.checked_at = checked.isoformat()
         elapsed = (now - checked).total_seconds()
         self.age = int(elapsed)
-        models = [_model(row) for row in _array(obj.get("models"))]
+        rows = _array(obj.get("models"))
+        models = [_model(row) for row in rows]
         self.by_slug = {m.slug.lower(): m for m in models}
         if len(self.by_slug) != len(models):
             raise ValueError
+        if obj.get("modelsRetained", False) is False and obj.get("modelsIncomplete", False) is False:
+            self.summary_order = tuple(
+                model.key if not model.legacy and _object(row).get("isCustom") is False else None for model, row in zip(models, rows, strict=True)
+            )
         for model in models:
             self.lines.setdefault(model.line, []).append(model)
             if model.default and not model.legacy:
@@ -550,22 +562,32 @@ class _Provider:
         )
 
 
-def _read(path: Path) -> dict[str, JSON]:
+def _revision(path: Path) -> tuple[int, ...]:
+    try:
+        return _directories.key(path.lstat())
+    except OSError:
+        return ()
+
+
+def _read(path: Path) -> tuple[dict[str, JSON], tuple[int, ...]]:
+    revision = _revision(path)
     value = files.read_state(path, default=False)
     if value is False:
         raise FileNotFoundError
-    return _object(value)
+    return _object(value), revision if revision == _revision(path) else ()
 
 
 class _LegacySettings(ValueError):
     pass
 
 
-def _settings(home: Path) -> dict[str, str | None]:
-    raw = _read(home / "userdata/settings.json")
+def _settings(home: Path) -> tuple[dict[str, str | None], set[str], tuple[int, ...]]:
+    raw, revision = _read(home / "userdata/settings.json")
     if _object(raw.get("providers", {})):
         raise _LegacySettings
     instances: dict[str, str | None] = {key: key for key in _IMPLICIT}
+    allowed: set[str] = set()
+    other_profiles: set[str] = set()
     for key, entry in _object(raw.get("providerInstances", {})).items():
         if not _INSTANCE.fullmatch(key):
             raise ValueError
@@ -574,7 +596,11 @@ def _settings(home: Path) -> dict[str, str | None]:
         config = _object(instance.get("config", {}))
         enabled = _flag(instance, "enabled", True) and _flag(config, "enabled", True)
         instances[key] = driver if enabled else None
-    return instances
+        if key != driver:
+            other_profiles.add(driver)
+        elif enabled and instance.get("usageAccess") == "allowed":
+            allowed.add(key)
+    return instances, allowed - other_profiles, revision
 
 
 def _provider(
@@ -587,7 +613,7 @@ def _provider(
 ) -> _Provider:
     provider = _Provider(instance, limit, record)
     try:
-        data = _read(home / "caches" / f"{instance}.json")
+        data, provider.revision = _read(home / "caches" / f"{instance}.json")
         if data.get("instanceId") != instance or data.get("driver") != driver:
             provider.problem = _error("catalog_mismatch", _REFRESH)
         elif not _flag(data, "enabled") or data.get("status") == "disabled":
@@ -597,6 +623,7 @@ def _provider(
         else:
             auth = _object(data.get("auth") or {})
             provider.signed_in = auth.get("status") != "unauthenticated"
+            provider.summary_ready = data["status"] == "ready" and auth.get("status") == "authenticated"
             provider.project(data, now)
     except FileNotFoundError:
         provider.problem = _error("catalog_missing", _REFRESH)
@@ -621,13 +648,15 @@ class Catalog:
         self.home = home or paths.t3_home()
         self.providers: dict[str, _Provider] = {}
         self.instances: dict[str, str | None] = {}
+        self.usage_allowed: set[str] = set()
+        self.settings_revision: tuple[int, ...] = ()
         self.problem: Report | None = None
         try:
             if self.home.parts[:1] == ("~",):
                 self.home = Path.home().joinpath(*self.home.parts[1:])
             if not self.home.is_absolute():
                 raise ValueError
-            self.instances = _settings(self.home)
+            self.instances, self.usage_allowed, self.settings_revision = _settings(self.home)
         except FileNotFoundError:
             self.problem = _error("settings_missing", _SETTINGS)
         except _LegacySettings:
@@ -642,6 +671,32 @@ class Catalog:
     def enabled_instances(self) -> tuple[str, ...]:
         return tuple(sorted(key for key, driver in self.instances.items() if driver))
 
+    def current_time(self) -> datetime:
+        return self._given or clock()
+
+    def summary_current(self, names: set[str]) -> bool:
+        def observed(provider: _Provider) -> Report:
+            return {key: value for key, value in (provider.usage or {}).items() if key != "age_seconds"}
+
+        fresh = Catalog(home=self.home, now=self.now)
+        if not self.settings_revision or fresh.settings_revision != self.settings_revision or not names <= fresh.usage_allowed:
+            return False
+        for name in names:
+            prior = self.providers[name]
+            current = fresh._get(name)
+            if (
+                current.problem
+                or not current.summary_ready
+                or not prior.revision
+                or current.revision != prior.revision
+                or current.checked_at != prior.checked_at
+                or current.summary_order != prior.summary_order
+                or current.by_slug != prior.by_slug
+                or observed(current) != observed(prior)
+            ):
+                return False
+        return True
+
     def _get(self, instance: str) -> _Provider:
         if instance not in self.providers:
             driver = self.instances.get(instance)
@@ -651,7 +706,7 @@ class Catalog:
                     instance,
                     driver,
                     self.limit,
-                    self._given or clock(),
+                    self.current_time(),
                     lambda: self.record,
                 )
             else:

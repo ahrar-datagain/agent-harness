@@ -5,7 +5,8 @@ import stat
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from importlib.resources import files
 from ipaddress import ip_address
 from pathlib import Path
@@ -68,7 +69,8 @@ def _dated(row: Report, today: date) -> Report:
 def _reference(row: Report, today: date, prior: bool) -> Report:
     keys = {"id", "provider", "line", "kind", "source_url", "observed_at", "review_by"}
     additions = {"metric", "score", "tested_version", "tested_effort", "tested_harness"} if prior else {"summary"}
-    _require(row.keys() <= keys | additions)
+    optional = {"direction", "pass_threshold", "tolerance"} if prior else set[str]()
+    _require(row.keys() <= keys | additions | optional)
     for key in ("id", "kind", "provider", "source_url"):
         _text(row[key])
     line = _text(row["line"]) if "line" in row else ""
@@ -96,6 +98,11 @@ def _reference(row: Report, today: date, prior: bool) -> Report:
         for key in additions - {"score"}:
             _text(row[key])
         _require(type(row["score"]) in (int, float) and math.isfinite(row["score"]))
+        for key in ("pass_threshold", "tolerance"):
+            if key in row and (type(row[key]) not in (int, float) or not math.isfinite(row[key]) or (key == "tolerance" and row[key] < 0)):
+                row[key] = None
+        if "direction" in row and row["direction"] not in ("higher", "lower"):
+            row["direction"] = None
     else:
         _require(row["kind"] in _FACTS)
         _text(row["summary"])
@@ -182,6 +189,23 @@ def _load(today: date, config: Path) -> _Policy:
     return result
 
 
+def _policy_versions(roster: Path) -> tuple[tuple[tuple[int, ...], bytes], ...]:
+    from harness_core.skills import tree
+
+    def version(path: Path) -> tuple[tuple[int, ...], bytes]:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return (), b""
+        return tree.key(info), tree.read(path, info, digest=True)
+
+    config = paths.resolve()
+    try:
+        return version(config.config / "starts.toml"), version(config.host_toml), version(roster)
+    except OSError, HarnessError:
+        return ()
+
+
 def _state(window: Report, checked: datetime, now: datetime, thresholds: dict[str, float]) -> str:
     reset = datetime.fromisoformat(window["resetsAt"]) if "resetsAt" in window else None
     if reset and reset <= now:
@@ -203,18 +227,34 @@ def _state(window: Report, checked: datetime, now: datetime, thresholds: dict[st
 _STATES = ("abundant", "unknown", "tight", "exhausted")
 
 
+def _weekly_scopes(suffixes: list[str]) -> Callable[[str], list[str]]:
+    from harness_core.leak.ac import Automaton
+
+    index = Automaton([suffix.encode() for suffix in suffixes])
+
+    def matching(slug: str) -> list[str]:
+        token = re.sub("[^a-z0-9]+", "_", slug)
+        return list(dict.fromkeys(suffixes[i] for _, i in index.find(token.encode())))
+
+    return matching
+
+
 class _Capacity:
     def __init__(
         self,
-        driver: str,
-        usage: Report | None,
-        now: datetime,
+        snapshot: catalog.Catalog,
+        instance: str,
         thresholds: dict[str, float],
         state_of: Callable[[Report, datetime, datetime, dict[str, float]], str] = _state,
     ):
-        self.driver = driver
+        self.driver = driver = snapshot.instances.get(instance) or ""
+        usage = snapshot.usage_limits(instance)
+        self.models = snapshot.providers[instance].by_slug
+        now = snapshot.now
         self.limits: dict[str, str] = {}
         self.windows: dict[str, list[Report]] = {}
+        self.weekly: Callable[[str], list[str]] | None = None
+        self.unverified: set[str] = set()
         if not usage or usage.get("code") or usage["needs_access"] or usage["unavailable"]:
             return
         checked = datetime.fromisoformat(usage["checked_at"])
@@ -222,46 +262,100 @@ class _Capacity:
             return
         windows: list[Report] = usage["windows"]
         ids = {w.get("id") for w in windows}
+        suffixes: dict[str, None] = {}
         for window in windows:
             key = window.get("id", "")
-            if driver == "codex" and key == "individual" and ids.intersection({"primary", "secondary"}):
-                continue
-            if driver == "claudeAgent" and key == "monthly_spend" and ids.intersection({"seven_day", "five_hour"}):
-                continue
-            state = state_of(window, checked, now, thresholds)
+            if window.get("invalid_scope"):
+                self.unverified.add("general")
             models: list[str] | None = window.get("modelIds")
             vendors: list[str] | None = window.get("providerIds")
+            if models is None and vendors is None:
+                if driver == "codex" and key == "individual" and ids.intersection({"primary", "secondary"}):
+                    continue
+                if driver == "claudeAgent" and key == "monthly_spend" and ids.intersection({"seven_day", "five_hour"}):
+                    continue
             if models is not None:
                 allowed = None if vendors is None else set(vendors)
-                for model in models:
-                    if allowed is None or model.partition("/")[0] in allowed:
-                        self._add("model:" + model, state, window)
+                filters: set[str] = set()
+                for name in models:
+                    model = self.models.get(catalog.version_key(name))
+                    if not model or name not in (model.slug, model.key):
+                        continue
+                    if allowed is None or allowed.intersection(self._vendors(model.key)):
+                        filters.add("model:" + model.key)
             elif vendors is not None:
-                for vendor in vendors:
-                    self._add("provider:" + vendor, state, window)
-            elif driver == "claudeAgent" and key.startswith("seven_day_"):
-                self._add("scope:" + key.removeprefix("seven_day_"), state, window)
+                filters = {"provider:" + vendor for vendor in vendors}
             elif driver == "antigravity" and key.startswith(("gemini-", "3p-")):
-                self._add("scope:" + key.split("-")[0], state, window)
+                filters = {"scope:" + key.split("-")[0]}
             else:
-                self._add("general", state, window)
+                filters = {"general"}
+            scope = ""
+            if driver == "claudeAgent" and key.startswith("seven_day_"):
+                suffix = key.removeprefix("seven_day_")
+                if window["kind"] != "weekly" or not re.fullmatch("[a-z0-9]+(?:_[a-z0-9]+)*", suffix):
+                    self.unverified.update(filters)
+                if not suffix:
+                    continue
+                suffixes[suffix] = None
+                scope = "scope:" + suffix + ":"
+            state = state_of(window, checked, now, thresholds)
+            for item in filters:
+                self._add(scope + item, state, window)
+        if suffixes:
+            self.weekly = _weekly_scopes(list(suffixes))
 
     def _add(self, key: str, state: str, window: Report) -> None:
         self.windows.setdefault(key, []).append(window)
         self.limits[key] = max(state, self.limits.get(key, state), key=_STATES.index)
 
+    def _vendors(self, key: str) -> tuple[str, str]:
+        model = self.models.get(key)
+        return (model.slug if model else key).partition("/")[0], key.partition("/")[0]
+
+    def _filters(self, slug: str) -> list[str]:
+        return ["general", "model:" + slug, *("provider:" + vendor for vendor in self._vendors(slug))]
+
+    def _verified(self, slug: str, windows: list[Report]) -> bool:
+        if not self.unverified.isdisjoint(self._filters(slug)):
+            return False
+        seen: set[str] = set()
+        weekly = specific = False
+        for window in windows:
+            key = window.get("id")
+            kind = window["kind"]
+            if not key or key in seen or window.get("missing_kind") or not window.get("resetsAt"):
+                return False
+            seen.add(key)
+            scoped = "modelIds" in window or "providerIds" in window
+            if self.driver == "codex" and key in ("primary", "secondary"):
+                if kind not in ("weekly", "session"):
+                    return False
+                weekly |= kind == "weekly"
+            elif self.driver == "claudeAgent" and key == "seven_day":
+                if kind != "weekly":
+                    return False
+                weekly = True
+            elif self.driver == "claudeAgent" and key == "five_hour":
+                if kind != "session":
+                    return False
+            elif self.driver == "claudeAgent" and key.startswith("seven_day_"):
+                specific = True
+            elif not scoped:
+                return False
+            specific |= kind == "weekly" and "modelIds" in window
+        return weekly and ("fable" not in slug or specific)
+
     def _keys(self, slug: str) -> list[str]:
-        keys = ["general", "model:" + slug, "provider:" + slug.partition("/")[0]]
-        if self.driver == "claudeAgent":
-            tokens = re.split("[^a-z0-9]+", slug.lower())
-            keys.extend("scope:" + token for token in tokens)
-            keys.append("scope:" + "_".join(tokens))
+        slug = catalog.version_key(slug)
+        keys = self._filters(slug)
+        if self.weekly:
+            keys += [f"scope:{suffix}:{key}" for suffix in self.weekly(slug) for key in keys]
         elif self.driver == "antigravity":
             if slug.startswith("gemini-"):
                 keys.append("scope:gemini")
             elif slug.startswith(("claude-", "gpt-")):
                 keys.append("scope:3p")
-        return keys
+        return list(dict.fromkeys(keys))
 
     def for_model(self, slug: str) -> str:
         return max(
@@ -270,22 +364,25 @@ class _Capacity:
             default="unknown",
         )
 
-    def windows_for(self, slug: str) -> list[list[float]]:
-        return [
+    def resolved(self, slug: str, *, verify: bool) -> tuple[list[list[float]], bool]:
+        windows = list({id(window): window for key in self._keys(slug) for window in self.windows.get(key, ())}.values())
+        values = [
             [
                 window["usedPercent"],
                 datetime.fromisoformat(window["resetsAt"]).timestamp() if window.get("resetsAt") else 0.0,
             ]
-            for key in self._keys(slug)
-            for window in self.windows.get(key, ())
+            for window in windows
         ]
+        return values, verify and self._verified(catalog.version_key(slug), windows)
+
+    def windows_for(self, slug: str) -> list[list[float]]:
+        return self.resolved(slug, verify=False)[0]
 
 
 def measured(snapshot: catalog.Catalog, instance: str) -> _Capacity:
     return _Capacity(
-        snapshot.instances.get(instance) or "",
-        snapshot.usage_limits(instance),
-        snapshot.now,
+        snapshot,
+        instance,
         {"max_usage_age_minutes": limits_read.OLD_S / 60},
         lambda _w, _checked, _now, _thresholds: "unknown",
     )
@@ -305,7 +402,7 @@ def reading(snapshot: catalog.Catalog, instance: str, model: str, since: float =
     if checked <= since:
         return None
     return available(
-        status["capacity"].get(instance, {}).get(model, []),
+        status["capacity"].get(instance, {}).get(catalog.version_key(model), []),
         checked,
         snapshot.now.timestamp(),
         limits_read.OLD_S,
@@ -336,6 +433,41 @@ def _samples(counts: dict[str, int]) -> Report:
             "switched": sample("switched", "switch_total"),
         }
     }
+
+
+type _Scores = dict[tuple[str, str, str, str], tuple[str, float, float | None, float]]
+
+
+def _passing(entry: Report) -> _Scores:
+    if entry["matched_via"] in ("chosen", "trial") or entry["applied_effort"] != entry["requested_effort"]:
+        return {}
+    scores: _Scores = {}
+    for prior in entry["priors"]:
+        if prior["stale"]:
+            continue
+        score = prior["score"]
+        direction = prior.get("direction")
+        threshold = prior.get("pass_threshold")
+        tolerance = prior.get("tolerance")
+        if score <= 0 or threshold is None or direction not in ("higher", "lower") or ("tolerance" in prior and tolerance is None):
+            return {}
+        if (direction == "higher" and score < threshold) or (direction == "lower" and score > threshold):
+            return {}
+        key = prior["source_url"], prior["metric"], prior["tested_harness"], prior["observed_at"]
+        result = direction, threshold, tolerance, score
+        if scores.setdefault(key, result) != result:
+            return {}
+    return scores
+
+
+def _equal(first: _Scores, other: _Scores) -> bool:
+    if not first or first.keys() != other.keys():
+        return False
+    for key, a in first.items():
+        b = other[key]
+        if a[:3] != b[:3] or abs(Decimal(str(a[3])) - Decimal(str(b[3]))) > Decimal(str(a[2] or 0)):
+            return False
+    return True
 
 
 def placement_targets(snapshot: catalog.Catalog) -> dict[str, list[Report]]:
@@ -377,7 +509,8 @@ def placement_targets(snapshot: catalog.Catalog) -> dict[str, list[Report]]:
 class Advice:
     def __init__(self, snapshot: catalog.Catalog, *, config: Path | None = None):
         self.catalog = snapshot
-        self.policy = _load(snapshot.now.date(), config or paths.resolve().config / _FILE)
+        self.config = config or paths.resolve().config / _FILE
+        self.policy = _load(snapshot.now.date(), self.config)
         self.limits: dict[str, _Capacity] = {}
         self.facts: dict[tuple[str, str], list[Report]] = {}
         self.priors: dict[tuple[str, str, str], list[Report]] = {}
@@ -388,12 +521,7 @@ class Advice:
 
     def _capacity(self, instance: str) -> _Capacity:
         if instance not in self.limits:
-            self.limits[instance] = _Capacity(
-                self.catalog.instances.get(instance) or "",
-                self.catalog.usage_limits(instance),
-                self.catalog.now,
-                self.policy.thresholds,
-            )
+            self.limits[instance] = _Capacity(self.catalog, instance, self.policy.thresholds)
         return self.limits[instance]
 
     def _level(self, instance: str, model: str = "") -> str:
@@ -410,9 +538,43 @@ class Advice:
             "capacity": self._level(instance),
         }
 
+    def _usage(self, entries: list[Report], local: limits_read.LocalUsage, limit: float = 100) -> dict[str, bool]:
+        snapshot, pending = local.checked(self.catalog)
+        fits: dict[str, bool] = {}
+        if snapshot.reason in ("unsupported", "missing"):
+            return fits
+        now = self.catalog.current_time().timestamp()
+        horizon = self.policy.thresholds["max_usage_age_minutes"] * 60
+        threshold = min(limit, self.policy.thresholds["exhausted_percent"])
+        for entry in entries:
+            target = entry.get("target")
+            if not target or (instance := target["providerInstanceId"]) not in self.catalog.usage_allowed:
+                continue
+            reading = snapshot.targets.get((instance, catalog.version_key(target["model"])))
+            if not reading or not reading.windows:
+                if reading or snapshot.reason != "current":
+                    entry["local_usage"] = {"status": reading.reason if reading else snapshot.reason}
+                continue
+            elapsed = now - reading.observed_at
+            if not 0 <= elapsed < horizon or now >= reading.valid_until:
+                entry["local_usage"] = {"status": "stale"}
+                continue
+            pace = reading.pace_pct_hour
+            entry["local_usage"] = {
+                "status": reading.reason,
+                "windows": [{"used_pct": used, "reset_at": datetime.fromtimestamp(reset, UTC).isoformat()} for used, reset in reading.windows],
+                "pace_pct_hour": pace,
+                "pending": pending,
+            }
+            if pending == 0 and pace is not None and entry.get("eligible"):
+                used = max(used for used, _ in reading.windows)
+                fits[entry["selector"]] = used + pace * (elapsed + horizon) / 3600 < threshold
+        return fits
+
     def inventory(self) -> Report:
         roster = self.catalog.roster()
         limits_read.local(self.catalog, reread=True)
+        local = limits_read.for_advice(self.catalog)
         by_provider: dict[str, list[Report]] = {}
         for fact in self.policy.facts.values():
             by_provider.setdefault(fact["provider"], []).append(fact)
@@ -423,6 +585,7 @@ class Advice:
             for line in provider["lines"]:
                 if line.get("target"):
                     line["capacity"] = self._level(instance, line["target"]["model"])
+        self._usage([line for provider in roster["providers"] for line in provider["lines"]], local)
         return roster
 
     def available(self, instance: str, result: Report) -> bool:
@@ -442,15 +605,20 @@ class Advice:
         )
 
     def advise(self, kind: str) -> Report:
-        from harness_core import places, selection, start_provider
+        return self._advise(kind, active=True)
+
+    def _advise(self, kind: str, *, active: bool) -> Report:
+        from harness_core import goes_on, places, selection, start_provider
 
         order: Report = self.policy.orders[kind].copy()
         now = self.catalog.now.timestamp()
         wish = start_provider.read(paths.resolve(), now)
         warnings = [wish.warning] if wish.warning else []
         reviewing = kind in ("review", "evaluate")
+        limit = places.READER_LIMIT if reviewing else places.FULL
         provider = wish.at(Path.cwd()) if wish.required or not reviewing else ""
         status = limits_read.local(self.catalog, reread=True)
+        local = limits_read.for_advice(self.catalog) if active else None
         if wish.required:
             lines = [s for s in order["lines"] if s.startswith(provider + "/")]
             if not lines and order["source"] == "lead_working_order":
@@ -461,8 +629,6 @@ class Advice:
         unconfirmed = False
         reserved: tuple[str, ...] = ()
         if provider and not reviewing:
-            from harness_core import goes_on
-
             reserved = goes_on.reserved_for_readers()
         try:
             evidence = selection.stops()
@@ -535,7 +701,7 @@ class Advice:
                 if (
                     self.catalog.instances.get(instance) != provider
                     or not self.available(instance, result)
-                    or places.account(status, instance, slug, now, places.READER_LIMIT if reviewing else places.FULL)
+                    or places.account(status, instance, slug, now, limit)
                 ):
                     entry["reason"] = "unavailable"
                     continue
@@ -554,12 +720,49 @@ class Advice:
             order["lines"] = [e["selector"] for e in candidates]
             if candidates[0]["providerInstanceId"] == provider:
                 order.update(owner_ruling=True, source="starts.toml")
-        for entry in candidates:
-            if entry["eligible"]:
-                recommended = entry["selector"]
-                target = entry["target"]
-                entry["reason"] = "first_eligible"
-                break
+        eligible = [entry for entry in candidates if entry["eligible"]]
+        peers: list[Report] = []
+        if (
+            len(eligible) > 1
+            and local is not None
+            and local.pending == 0
+            and not provider
+            and not wish.warning
+            and order["source"] == "lead_working_order"
+            and not order["review_due"]
+            and not self.catalog.record.broken
+            and (scores := _passing(eligible[0]))
+        ):
+            protected = () if reviewing else goes_on.reserved_for_readers()
+            available_here = {"providers": self.catalog.ready(), **status}
+            peers = [
+                other
+                for other in eligible[1:]
+                if other["providerInstanceId"] not in protected
+                and _equal(scores, _passing(other))
+                and not places.account(available_here, other["providerInstanceId"], other["target"]["model"], now, limit)
+            ]
+        fits = self._usage(candidates, local, limit) if local else {}
+        if eligible:
+            pick = eligible[0]
+            if fits.get(pick["selector"]) is False:
+                pick = next((other for other in peers if fits.get(other["selector"])), pick)
+            if pick is not eligible[0] and local:
+                versions = _policy_versions(self.config)
+                decision = self.catalog.current_time()
+                if (
+                    not versions
+                    or start_provider.read(paths.resolve(), decision.timestamp()) != wish
+                    or (not reviewing and pick["providerInstanceId"] in goes_on.reserved_for_readers())
+                    or _load(decision.date(), self.config) != self.policy
+                    or not self._usage([pick], local, limit).get(pick["selector"])
+                    or _policy_versions(self.config) != versions
+                ):
+                    fresh = catalog.Catalog(home=self.catalog.home, max_age_hours=self.catalog.limit, now=self.catalog.current_time())
+                    return Advice(fresh, config=self.config)._advise(kind, active=False)
+            recommended = pick["selector"]
+            target = pick["target"]
+            pick["reason"] = "first_eligible" if pick is eligible[0] else "local_headroom"
         if provider and target and target["providerInstanceId"] != provider:
             warnings.append(fallback(provider, unconfirmed) if ready else f"No current reading confirms the recommended alternative to {provider}.")
         if order["review_due"]:
