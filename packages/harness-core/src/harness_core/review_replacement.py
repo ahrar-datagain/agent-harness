@@ -318,28 +318,38 @@ def admit(db: sqlite3.Connection, grant: Row) -> bool:
 
 
 def marker(grant: Row | None, hand: Hand | None = None) -> str:
-    if hand and hand.about.get("integration"):
-        return _INTEGRATION + _hand(hand)
-    return _PREFIX + digest(grant) if grant and grant.get("automatic") else ""
+    if grant and grant.get("automatic"):
+        return _PREFIX + digest(grant)
+    return _INTEGRATION + _hand(hand) if hand and hand.about.get("integration") else ""
+
+
+def _integrations(db: sqlite3.Connection, ids: Collection[str]) -> dict[str, tuple[Hand, str]]:
+    query = """SELECT r.id, h.thread, h.tip, h.unit, h.lead, h.at, h.about,
+                      r.repo, r.base, r.reader, r.model, r.round, r.at, r.began, r.ended, r.state, r.found, r.own
+               FROM json_each(?) k CROSS JOIN readings r ON r.id=k.value
+               JOIN reading_hands h ON h.thread=r.thread AND h.tip=r.tip AND h.unit=r.unit AND h.lead=r.lead
+               WHERE NOT r.halted AND json_valid(h.about) AND json_type(h.about, '$.order.' || r.id)='array'"""
+    found: dict[str, tuple[Hand, str]] = {}
+    for key, writer, tip, unit, lead, at, raw, *decision in db.execute(query, (json.dumps(list(ids)),)):
+        hand = Hand(writer, tip, unit, neighbours.address(lead), at, json.loads(raw), 0, 0, 0, {}, [], [], [], "")
+        if hand.about.get("integration"):
+            found[key] = hand, digest([key, _hand(hand), hand.about["order"], decision])
+    return found
 
 
 def verify(db: sqlite3.Connection, rows: Collection[Row], reviewed: readings.Reviewed | None = None) -> None:
-    _replacements(db, rows, reviewed)
-    integrations = {row["id"]: row for row in rows if row.get("own", "").startswith(_INTEGRATION) and row.get("state") == GO}
+    replacements = _replacements(db, rows, reviewed)
+    integrations = {
+        row["id"]: row for row in rows if row.get("state") in (GO, FIX) and (row.get("own", "").startswith(_INTEGRATION) or row["id"] in replacements)
+    }
     if not integrations:
         return
-    for row in integrations.values():
-        row["replacement"] = "invalid"
-    query = """SELECT r.id, h.thread, h.tip, h.unit, h.lead, h.at, h.about FROM json_each(?) k
-               CROSS JOIN readings r ON r.id=k.value
-               JOIN reading_hands h ON h.thread=r.thread AND h.tip=r.tip AND h.unit=r.unit AND h.lead=r.lead
-               WHERE NOT r.halted AND json_valid(h.about) AND json_type(h.about, '$.order.' || r.id)='array'"""
+    hands = _integrations(db, integrations.keys())
     expected: dict[str, Row] = {}
-    for key, writer, tip, unit, lead, at, raw in db.execute(query, (json.dumps(list(integrations)),)):
-        hand = Hand(writer, tip, unit, neighbours.address(lead), at, json.loads(raw), 0, 0, 0, {}, [], [], [], "")
-        if marker(None, hand) == integrations[key]["own"]:
-            expected[key] = hand.about["integration"]["receipts"]
-    ids = {key for group in expected.values() for key in group}
+    for key, row in integrations.items():
+        if key in hands and (key in replacements or marker(None, hands[key][0]) == row["own"]):
+            expected[key] = hands[key][0].about["integration"]
+    ids = {key for saved in expected.values() for key in saved.get("receipts", {})}
     query = """SELECT r.* FROM json_each(?) k CROSS JOIN readings r ON r.id=k.value
                WHERE r.own GLOB 'replacement:*' AND r.state IN ('go','fix')"""
     cursor = db.cursor()
@@ -349,19 +359,35 @@ def verify(db: sqlite3.Connection, rows: Collection[Row], reviewed: readings.Rev
         row["target"] = json.loads(row["target"])
     _replacements(db, prior, None)
     actual = {row["id"]: [row["receipt"], row["state"], row["ended"]] for row in prior if row.get("receipt")}
-    for id_, required in expected.items():
-        if required and all(key in actual and actual[key] == value for key, value in required.items()):
-            integrations[id_]["replacement"] = ""
+    refused = {key for saved in expected.values() for _, key, _ in saved.get("returns", ())}
+    earlier = _integrations(db, refused) if refused else {}
+    for key, row in integrations.items():
+        saved = expected.get(key, {})
+        required = saved.get("receipts")
+        if (
+            not required
+            or any(actual.get(name) != value for name, value in required.items())
+            or any(name not in earlier or earlier[name][1] != stamp for _, name, stamp in saved.get("returns", ()))
+        ):
+            row["replacement"] = "invalid"
+            continue
+        row.setdefault("replacement", "")
+        if reviewed is not None and row["state"] == FIX:
+            hand, stamp = hands[key]
+            reviewed[hand.thread, hand.tip] = readings.ReviewedHand(
+                hand.about.get("project", ""), {}, "", "", older=frozenset(hand.about["piece"]["older"]), integration=saved, refusal=stamp
+            )
 
 
-def _replacements(db: sqlite3.Connection, rows: Collection[Row], reviewed: readings.Reviewed | None) -> None:
+def _replacements(db: sqlite3.Connection, rows: Collection[Row], reviewed: readings.Reviewed | None) -> set[str]:
+    integrations: set[str] = set()
     selected = {row["id"]: row for row in rows if row.get("own", "").startswith(_PREFIX)}
     if not selected:
-        return
+        return integrations
     for one in selected.values():
         one["replacement"] = "invalid"
     if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_starts'").fetchone():
-        return
+        return integrations
     query = """SELECT s.reading, s.source, h.thread, h.tip, h.unit, h.lead, h.at, h.about,
                       p.unit,p.lead,p.found,p.began,p.model,p.id,p.thread,p.tip,p.base,p.reader,p.state,p.repo,p.ended
                 FROM json_each(?) k CROSS JOIN reading_starts s ON s.reading=k.value
@@ -409,7 +435,9 @@ def _replacements(db: sqlite3.Connection, rows: Collection[Row], reviewed: readi
         ):
             one["replacement"] = grant["fix"]
             one["receipt"] = digest(grant)
-            if reviewed is not None and one["state"] in (GO, FIX) and grant["state"] == FIX:
+            if hand.about.get("integration"):
+                integrations.add(key)
+            elif reviewed is not None and one["state"] in (GO, FIX) and grant["state"] == FIX:
                 marks: dict[str, list[str]] = hand.about["piece"].get("mends") or {}
                 reviewed[writer, tip] = readings.ReviewedHand(
                     grant.get("project", ""),
@@ -419,6 +447,7 @@ def _replacements(db: sqlite3.Connection, rows: Collection[Row], reviewed: readi
                     hand.about.get("project", "") if one["state"] == GO else "",
                     frozenset(hand.about["piece"]["older"]) if one["state"] == GO else frozenset(),
                 )
+    return integrations
 
 
 def retained(state: Path, ids: Collection[str]) -> dict[str, str]:
