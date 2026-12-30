@@ -54,6 +54,7 @@ _CALL: Final = re.compile(
 _PYTHON: Final = re.compile(r"\s*(?:async +def|def|class) +(\w+)")
 _BLOCK: Final = re.compile(r"(?:if|elif|else|try|except|finally|with|for|while|match|async)\b")
 _VALUE: Final = re.compile(r"([A-Za-z_]\w*) *[:=](?!=)")
+_TYPE_ALIAS: Final = re.compile(r"type[ \t]+([^\W\d]\w*)(?:[ \t]*\[.*\])?[ \t]*=(?!=)")
 _SCRIPT: Final = re.compile(
     r"(?:export +)?(?:default +)?(?:declare +)?(?:abstract +)?(?:async +)?"
     r"(?:function\*?|class|interface|type|enum|const|let|var|namespace) +([A-Za-z_$][\w$]*)"
@@ -319,7 +320,7 @@ def _python(lines: Sequence[str]) -> list[tuple[int, str]]:
                 inside, brackets = "", _brackets(line)
                 found.append((n, ""))
             else:
-                value = _VALUE.match(line)
+                value = _VALUE.match(line) or _TYPE_ALIAS.match(line)
                 found.append((n, value[1] if value else ""))
         above = 0
     return found
