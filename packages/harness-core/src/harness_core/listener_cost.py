@@ -64,7 +64,7 @@ def measured(old: Row) -> Row:
     now = time.monotonic()
     points: list[list[float]] = []
     with suppress(TypeError, ValueError, LookupError):
-        if old.get("id") == identity and 0 < now - old["ticks"][-1][0] <= 120 and old["ticks"][-1][1] <= seconds:
+        if old.get("id") == identity and 0 < now - old["ticks"][-1][0] <= 120:
             points = [[at, used] for at, used in old["ticks"] if 0 < now - at <= T3_WINDOW and 0 <= used <= seconds]
     points.append([now, seconds])
     result: Row = {"id": identity, "ticks": points, "at": time.time()}
