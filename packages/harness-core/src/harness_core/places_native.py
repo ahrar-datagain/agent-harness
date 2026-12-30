@@ -1,12 +1,13 @@
 import json
 import re
 import subprocess
+import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from typing import Final
 
-from harness_core import catalog, files, limits_read, neighbours, paths, processes, roster_advice
+from harness_core import catalog, files, limits_read, machine_table, neighbours, paths, processes, roster_advice
 from harness_core.leak.repository import OID
 from harness_core.neighbours import Row
 from harness_core.places_files import Stays
@@ -52,6 +53,7 @@ def ticks():
     return idle.value, kernel.value + user.value
 
 def capacity(before, running):
+    time.sleep(max(0, .2 - (time.monotonic() - before[2])))
     memory = (ct.c_uint64 * 8)(64)
     if not ct.windll.kernel32.GlobalMemoryStatusEx(ct.byref(memory)):
         raise OSError("memory measurement unavailable")
@@ -59,7 +61,7 @@ def capacity(before, running):
     elapsed = total - before[1]
     if not 0 <= idle - before[0] <= elapsed or not elapsed:
         raise OSError("processor measurement unavailable")
-    return [round(100 * (1 - (idle - before[0]) / elapsed), 2), memory[2] / (1 << 30), running]
+    return [round(100 * (1 - (idle - before[0]) / elapsed), 2), memory[2] / (1 << 30), running, memory[1] / (1 << 30), time.time()]
 
 def probe(machine, repos, project, base, branch, seconds):
     end = time.monotonic() + seconds
@@ -69,7 +71,7 @@ def probe(machine, repos, project, base, branch, seconds):
     data = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3") / "userdata"
     if (data / "environment-id").read_text().strip() != machine:
         return
-    before = ticks()
+    before = (*ticks(), time.monotonic())
     with closing(sqlite3.connect((data / "statev2.sqlite").as_uri() + "?mode=ro", uri=True, timeout=.25)) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
@@ -128,12 +130,12 @@ print(json.dumps(probe(*json.loads(REQUEST))))
 """
 
 
-def _query(way: Machine, machine: str, repos: Mapping[str, str], project: str, base: str, branch: str, timeout: float) -> list[Row]:
+def _query(way: Machine, machine: str, repos: Mapping[str, str], project: str, base: str, branch: str, timeout: float) -> tuple[list[Row], list[float]]:
     if not way.shell or not re.fullmatch(r"[\w-]{1,64}", machine, re.ASCII) or not 0 < timeout < float("inf"):
         raise Stays("no configured Windows route")
     wanted = {k: v for k, v in repos.items() if OID.fullmatch(k) and v and PureWindowsPath(v).name == v}
     if not wanted:
-        return []
+        raise Stays("no approved Windows repositories")
     request = json.dumps([machine, wanted, project, base, branch, timeout])
     code = f"REQUEST = {request!r}\n" + _PROBE
     try:
@@ -146,8 +148,8 @@ def _query(way: Machine, machine: str, repos: Mapping[str, str], project: str, b
                 processes.finish_group(process)
         if process.returncode:
             raise Stays("Windows could not verify its T3 project")
-        there, checked, found, (cpu, memory, running) = json.loads(raw)
-        if not 0 <= cpu <= 100 or not 0 <= memory < (1 << 32) or type(running) is not int or running < 0:
+        there, checked, found, physical = json.loads(raw)
+        if not machine_table.physical(physical, time.time()):
             raise Stays("Windows did not confirm its capacity")
         if there != machine or checked != base:
             raise Stays("Windows did not confirm the requested server and base")
@@ -155,23 +157,20 @@ def _query(way: Machine, machine: str, repos: Mapping[str, str], project: str, b
         for key, repo in found:
             if not neighbours.ADDRESS.fullmatch(key) or (project and key != project) or repo not in wanted:
                 raise Stays("Windows returned an unexpected project")
-            rows.append({"id": key, "repos": [repo], "base": checked, "server": False, "physical": [cpu, memory, running]})
-        return rows
+            rows.append({"id": key, "repos": [repo], "base": checked, "server": False})
+        return rows, physical
     except OSError, ValueError, TypeError, subprocess.SubprocessError:
         raise Stays("Windows did not confirm the project and commit") from None
 
 
-def projects(way: Machine, environment: str, repos: Mapping[str, str], *, timeout: float = 4) -> list[Row]:
-    try:
-        return _query(way, environment, repos, "", "", "", timeout)
-    except Stays:
-        return []
+def projects(way: Machine, environment: str, repos: Mapping[str, str], *, timeout: float = 4) -> tuple[list[Row], list[float]]:
+    return _query(way, environment, repos, "", "", "", timeout)
 
 
 def project(way: Machine, environment: str, repo: str, name: str, *, project: str = "", base: str = "", branch: str = "", timeout: float = 4) -> Row:
     if not OID.fullmatch(base):
         raise Stays("native worktrees require an exact starting commit")
-    found = _query(way, environment, {repo: name}, project, base, branch, timeout)
+    found, physical = _query(way, environment, {repo: name}, project, base, branch, timeout)
     if len(found) != 1:
         raise Stays("Windows needs one matching project, an existing commit and a free branch")
-    return found[0]
+    return found[0] | {"physical": physical}

@@ -58,6 +58,19 @@ def current_at(sample: View, now: float) -> float:
     return at if now - at < machine_sample.STALE else 0.0
 
 
+def physical(value: object, now: float) -> Row:
+    data = cast(list[object], value) if isinstance(value, list) else []
+    if len(data) != 5:
+        return {}
+    cpu, free, active, total, stamp = number(data[0], 100), number(data[1]), data[2], number(data[3]), data[4]
+    if cpu is None or free is None or not total or free > total or type(active) is not int or active < 0:
+        return {}
+    at = reading_time(stamp, now)
+    if not at or now - at >= machine_sample.STALE:
+        return {}
+    return {"at": at, "cpu_pct": cpu, "memory_free_gb": free, "memory_total_gb": total, "running": active}
+
+
 def _counts(source: View, key: str) -> dict[str, int]:
     raw = fields(source.get(key))
     return {k: n for k in _FIT if type(n := raw.get(k)) is int and 0 <= n < 1 << 62}
@@ -75,6 +88,8 @@ def sample(value: object) -> Row:
         out["disk_wait_supported"] = False
     if source.get("disk_backed") is True:
         out["disk_backed"] = True
+        if source.get("windows_host") is True:
+            out["windows_host"] = True
     for key in (*_AMOUNTS, *_PERCENT, "cores"):
         if (n := number(source.get(key), 100 if key in _PERCENT else 1 << 62)) is not None:
             out[key] = n
@@ -127,8 +142,20 @@ def _capacity(row: Row, current: Sequence[View]) -> tuple[int, float, str]:
     )
     if row["cores"] is None:
         missing = "core count unknown"
+    for kind in ("memory", "disk"):
+        free, total = row[f"{kind}_free_gb"], row[f"{kind}_total_gb"]
+        if free is not None and (not total or free > total):
+            missing = f"{kind} capacity unknown"
     worst = (-1, 0.0)
     reason = ""
+    for key in ("cpu_pct", "t3_main"):
+        value = row[key]
+        if value is not None and value >= machine_sample.FULL_PERCENT:
+            return 2, value / machine_sample.FULL_PERCENT, f"{_LABEL[key]} {value:g}%"
+    for kind in ("memory", "disk"):
+        free, total = row[f"{kind}_free_gb"], row[f"{kind}_total_gb"]
+        if free is not None and total and machine_sample.remaining(free, total) <= 0:
+            return 2, 1 - free / total, f"{_LABEL[kind + '_free_gb']} {free:g} of {total:g} GiB free"
     for view in current:
         sample = view["host"]
         limits = fields(sample.get("cutoffs"))
@@ -152,7 +179,7 @@ def _capacity(row: Row, current: Sequence[View]) -> tuple[int, float, str]:
                 continue
             if free:
                 level = int(value < part) + int(value < full)
-            elif key == "cpu_pct":
+            elif key in ("cpu_pct", "t3_main"):
                 level = int(value >= part) + int(value >= full)
             else:
                 level = int(value > part) + int(value > full)
@@ -216,7 +243,7 @@ def _one(
         else:
             statuses.append("?")
     if current:
-        current.extend(siblings)
+        current.extend(v for v in siblings if current_at(v["host"], now))
     sample: View = max(current, key=lambda v: ("activity" in v or bool(v.get("t3")), v["host"]["at"]), default={"host": dict[str, Any]()})["host"]
     cores = sample.get("cores")
     row: Row = {
@@ -238,21 +265,28 @@ def _one(
 
     if sample.get("disk_wait_supported") is False:
         row["disk_wait_supported"] = False
-    if row["disk_free_gb"] is None:
-        disk: View = max(
-            (v["host"] for v in current if number(v["host"].get("disk_free_gb")) is not None),
-            key=lambda h: h["at"],
-            default=dict[str, Any](),
-        )
-        row["disk_free_gb"] = number(disk.get("disk_free_gb"))
-        row["disk_total_gb"] = number(disk.get("disk_total_gb"))
+    sources: list[View] = [v["host"] for v in current]
+    native = [physical(t3["physical"], now) for view in current if "physical" in (t3 := fields(view.get("t3")))]
+    if native or any(h.get("windows_host") for h in sources):
+        latest = max(native, key=lambda v: v.get("at", 0), default=dict[str, Any]())
+        if not latest:
+            return 0.0, row | {"state": "away", "reason": "no current Windows measurement"}
+        sources.append(latest)
+    if row["cpu_pct"] is not None:
+        row["cpu_pct"] = max(number(h.get("cpu_pct"), 100) or 0 for h in sources)
+        if row["idle_cores"] is not None and row["cores"]:
+            row["idle_cores"] = min(row["idle_cores"], round(row["cores"] * (1 - row["cpu_pct"] / 100), 2))
+    for kind in ("memory", "disk"):
+        free_key, total_key = f"{kind}_free_gb", f"{kind}_total_gb"
+        floors = [fields(h.get("cutoffs")).get(free_key, ()) for h in sources]
+        floor = max((number(pair[1]) or 0 for pair in floors if type(pair) in (list, tuple) and len(pair) == 2), default=0)
+        pairs = [(free, total) for h in sources if (free := number(h.get(free_key))) is not None and (total := number(h.get(total_key)))]
+        if pairs:
+            row[free_key], row[total_key] = min(pairs, key=lambda pair: machine_sample.remaining(*pair, floor))
     for view in current:
         host = view["host"]
-        if host.get("disk_backed") is True and row["disk_free_gb"] is not None:
-            free = number(host.get("disk_free_gb"))
-            if free is None or free < row["disk_free_gb"]:
-                row["disk_free_gb"] = free
-                row["disk_total_gb"] = number(host.get("disk_total_gb")) if free is not None else None
+        if host.get("disk_backed") is True and number(host.get("disk_free_gb")) is None:
+            row["disk_free_gb"] = row["disk_total_gb"] = None
         report = fields(view.get("t3"))
         when = reading_time(report.get("t3_at"), now)
         if when and now - when <= listener_cost.T3_WINDOW:
@@ -262,6 +296,8 @@ def _one(
         wal = number(report.get("t3_wal"))
         if wal is not None and (row["t3_wal"] is None or wal > row["t3_wal"]):
             row["t3_wal"] = wal
+    if row["t3_main"] is None and any("t3_main" in fields(v.get("t3")) for v in current):
+        return 0.0, row | {"state": "away", "reason": "no current T3 measurement"}
     if logins:
         row["activity"] = activity(logins)
     level, fraction, reason = _capacity(row, current)
@@ -318,9 +354,15 @@ def by_destination(offers: Mapping[str, View], now: float) -> dict[str, Row]:
     views = {machine: {"host": offer.get("host", {}), "t3": offer} for machine, offer in offers.items()}
     result: dict[str, Row] = {}
     for fraction, row in _rated(views, now):
-        rating = row | {"tightness": fraction}
-        if row["state"] == "empty":
+        rating = row | {"tightness": fraction, "host_id": fields(views[row["name"]]["host"]).get("id")}
+        if row["state"] in ("empty", "partly") and math.isfinite(fraction):
             limits = [sample["cutoffs"] for name in row["aliases"] if current_at(sample := views[name]["host"], now)]
+            rating["cpu_limit"] = min(machine_sample.FULL_PERCENT, *(limit["cpu_pct"][1] for limit in limits))
+            for kind in ("memory", "disk"):
+                free = row[f"{kind}_free_gb"]
+                total = row[f"{kind}_total_gb"]
+                if total and free is not None and free <= total:
+                    rating[f"{kind}_room"] = machine_sample.remaining(free, total, max(limit[f"{kind}_free_gb"][1] for limit in limits))
             rating["cpu_partly"] = min(limit["cpu_pct"][0] for limit in limits)
             rating["memory_partly"] = max(limit["memory_free_gb"][0] for limit in limits)
         result.update(dict.fromkeys(row["aliases"], rating))

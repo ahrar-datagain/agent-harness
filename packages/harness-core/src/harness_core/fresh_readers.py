@@ -344,7 +344,7 @@ def begins(state: Path, said: Row) -> Row:
             return {"ok": True, "how": "later", "wait": True, "why": ORIGINAL}
     elif goes_on_ and _returning([new.thread], required).get(new.thread) != (required, new.model.get("model")):
         return {"ok": True, "how": "later", "wait": True, "why": ORIGINAL}
-    if why := places.still(config, said["target"], now, reservation=said["reservation"], continuing=continuing):
+    if why := places.still(config, said["target"], now, reservation=said["reservation"], continuing=continuing, physical=said.get("physical")):
         if required:
             return {"ok": True, "how": "later", "wait": True, "why": threads.one_line(why, 200)}
         return {"ok": True, "how": "refused", "why": threads.one_line(why, 200)}
@@ -702,7 +702,8 @@ class _Go:
         if place and ask["do"] in ("reader-begins", review_replacement.AUTOMATIC):
             try:
                 places_linked.check(machine)
-            except Stays as no:
+                ask = ask | places_linked.measurements(self.config, machine)
+            except (Stays, *neighbours.broken()) as no:
                 raise handed.No("reader_no_way", str(no)) from None
         return handed.there(self.config, place, ask)
 

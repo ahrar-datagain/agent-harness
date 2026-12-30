@@ -381,7 +381,6 @@ def _machines(
         why = (excluded or {}).get(id_) or why_not(all_, id_, here, ids, now)
         if not why and id_ != here and not said.get("takes"):
             why = "it takes no agents of others"
-        pressure = places.load(said, counts[id_])
         selected = writers.get(id_) if writers is not None else model
         if selected:
             options = [(selected.get("instanceId", ""), selected.get("model", ""))]
@@ -396,6 +395,8 @@ def _machines(
             why = places.account(said, *options[0], now) if selected else "no model has a current limit with room"
         rating = ratings.get(id_, {})
         state = rating.get("state", "away")
+        if not why and (why := places.room(said, rating, counts[id_], promised[id_])):
+            state = "full" if state != "away" else state
         if not why:
             ranks[id_] = places.rank(
                 said,
@@ -411,15 +412,12 @@ def _machines(
                 "not": why,
                 "state": state,
                 "reason": rating.get("reason", "no current report"),
-                "busy_processors": not why and pressure > places.BUSY,
+                "busy_processors": why == "insufficient processor headroom",
                 "providers": sorted({key[0] for key in able}),
                 **{k: said[k] for k in ("busy", "memory", "t3_main", "t3_at", "t3_wal") if k in said},
+                **({"memory": rating["memory_free_gb"]} if "physical" in said and rating.get("memory_free_gb") is not None else {}),
             }
         )
-    free = any(not order.busy for order in ranks.values())
-    for row in rows:
-        if free and row["busy_processors"]:
-            row["not"] = "its processors are busy"
     return sorted(
         rows,
         key=lambda row: (row["id"] not in ranks, ranks.get(row["id"], ()), row["id"]),

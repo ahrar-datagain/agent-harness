@@ -233,6 +233,8 @@ def snapshots(config: HarnessPaths, now: float, *, private: bool = False) -> dic
             view["here"] = True
         if at:
             activity = dict(offer.get("activity", {}))
+            if "running" in offer and "agents" not in activity:
+                activity["agents"] = {"unknown": offer["running"]} if offer["running"] else {}
             if machine in legacy:
                 states = legacy[machine]
                 combined = activity.pop("agents")
@@ -297,7 +299,7 @@ def details(
         if not identity:
             continue
         same = direct_id == identity
-        if not same:
+        if not same or "physical" in view.get("t3", {}) or "t3_main" in view.get("t3", {}):
             siblings.setdefault(identity, []).append(view)
         if view.get("activity"):
             activity = dict(view["activity"])
