@@ -45,10 +45,20 @@ _LINK: Final = 500
 _ALONE: Final = r"(?!\s*(?:,|/|\.\.|…|–|-|and\b|or\b|to\b)\s*(?:and\s+|or\s+)?(?:[A-Z][A-Z0-9]+-)?\d)"
 _ONE: Final = re.compile(rf"{KEY.pattern}{_ALONE}")
 _FORM: Final = re.compile(rf"\bticket[:\s]+[`*\[(]*({KEY.pattern})", re.I)
-_REPORT_TO: Final = re.compile(
-    rf"\breport(?:s|ing)? (?:directly )?to\s+(?:\[[^\]\n]+\]\(t3-thread://[^)\s]+\)|(?:the )?(?:captain\s*·\s*{KEY.pattern}|{KEY.pattern} captain\b))", re.I
+_THREAD_LINK: Final = re.compile(r"\[[^\]\n]+\]\(t3-thread://[^)\s]+\)")
+_REPORT_TO: Final = re.compile(r"\breport(?:s|ing)? (?:directly )?to\b", re.I)
+_CLAUSES: Final = re.compile(r"\n+|(?<=[.!?”])\s+")
+_LABEL: Final = re.compile(rf"^(?:(?:ticket|unit|assignment|task)[:\s]+)?\W*{KEY.pattern}", re.I)
+_ITEM: Final = re.compile(rf"({KEY.pattern})\s+#\d+\b")
+_ASSIGNED: Final = re.compile(
+    r"^(?:your (?:(?:bounded|new|current|only) )*(?:work|assignment|ticket|task|unit)(?: is\b|:)"
+    r"|you (?:are (?:[\w-]+ )*writer|own|are assigned|work on)\b"
+    r"|(?:please )?(?:work on|fix|take|implement|build|handle)\b)",
+    re.I,
 )
-_ASSIGNED: Final = re.compile(r"(?:^|(?<=[.!?”])\s+)your (?:(?:bounded|new|current|only) )*(?:work|assignment|ticket|task) is\s+", re.I | re.M)
+_EXCLUDED: Final = re.compile(r"^(?:(?:do not|don['’]t|never) (?:work on|start|take|touch)|leave|exclude)\b", re.I)
+_CONTEXT: Final = re.compile(r"""^(?:["'“‘>]|(?:if|when|once|unless|status|example)\b)""", re.I)
+_ROLE: Final = re.compile(r"^(?:I|we|you)\b.*\b(?:captain|lead|team|supervisor)\b", re.I)
 _ASIDE: Final = re.compile(
     r"\b(?:do not|don['’]t|never|not|leave|exclude|consult|see|refer to|for context|instead of|earlier ticket|previous(?:ly)?|closed ticket)\b", re.I
 )
@@ -139,41 +149,61 @@ def heading(text: str, keys: Collection[str]) -> str:
 
 
 def given(text: str, keys: Collection[str]) -> str:
-    return _opening(text, keys) or ""
+    return _opening(text, keys, assigned=True) or ""
 
 
-def _opening(text: str, keys: Collection[str]) -> str | None:
+def _opening(text: str, keys: Collection[str], *, assigned: bool = False, title: str = "") -> str | None:
     top = text[:_FEW]
     if (file := _FILE.search(top)) and (body := _read(file[1] or file[2])):
         top = body
-    top = _REPORT_TO.sub("", top)
-    if (assigned := _ASSIGNED.search(top)) and not KEY.search(top[: assigned.start()]) and KEY.search(top, assigned.end()):
-        return _named(top[assigned.end() :], keys)
-    return _named(top, keys) or None
-
-
-def _named(top: str, keys: Collection[str]) -> str:
-    lines = [line.strip() for line in top.splitlines() if line.strip()]
-    if not lines:
-        return ""
-    line = lines[0]
-    if (header := _FORM.match(line)) and line[header.end() :].lstrip().startswith("·"):
+    top = _THREAD_LINK.sub("", top).strip()
+    if (header := _FORM.match(top)) and top[header.end() :].lstrip().startswith("·"):
         return next(iter(_ours([header[1]], keys)), "")
-    if re.match(r"""(?:["'“‘>]|(?:if|when|once|unless|status|example)\b)""", line, re.I):
-        return ""
-    if not KEY.search(line):
-        line = next((part for part in lines if _FORM.search(part) and not _ASIDE.match(part)), line)
-    if form := _FORM.search(line):
-        line = line[: form.start(1)] + form[1].upper() + line[form.end(1) :]
-    ticket = _only(line[:_LETTERS], keys)
-    for other in lines[1:]:
-        if re.match(r"^(?:or|and|alternatively)\b", other, re.I) and KEY.search(other):
+    orders: set[str] = set()
+    excluded: set[str] = set()
+    items: set[str] = set()
+    alternatives = False
+    for i, part in enumerate(_CLAUSES.split(top)):
+        line = _REPORT_TO.split(part, 1)[0].strip()
+        if form := _FORM.search(line):
+            line = line[: form.start(1)] + form[1].upper() + line[form.end(1) :]
+        if not KEY.search(line):
+            continue
+        if re.match(r"^(?:or|and|alternatively)\b", line, re.I) and orders:
             return ""
-        if (form := _FORM.match(other)) and form[1].upper() != ticket:
-            return ""
-        if re.match(r"^(?:do not|don['’]t|never) (?:work on|start|take|touch)\b", other, re.I) and ticket in KEY.findall(other):
-            return ""
-    return ticket
+        if _EXCLUDED.match(line):
+            excluded.update(KEY.findall(line))
+            continue
+        if _CONTEXT.match(line):
+            continue
+        if _ASSIGNED.match(line) or _LABEL.match(line) or assigned and not i and not _ROLE.match(line):
+            orders.add(_only(line, keys))
+        elif not _ASIDE.search(line):
+            listed = _ITEM.findall(line)
+            if len(listed) > 1 and re.search(r"\bor\b|/", line, re.I):
+                alternatives = True
+            items.update(listed)
+    if orders:
+        return orders.pop() if len(orders) == 1 and orders.isdisjoint(excluded) else ""
+    if len(items) > 1:
+        return title if not alternatives and title in items and title not in excluded else ""
+    return "" if excluded and (not title or title in excluded) else None
+
+
+def _context_only(last: Row, at: float, text: str) -> bool:
+    key = last.get("ticket", "")
+    if not key or last.get("since") != at or last.get("order") != key or last.get("new"):
+        return False
+    if any(last.get(place) == key for place in ("title", "record", "branch", "commit")):
+        return False
+    top = text[:_FEW]
+    if key not in KEY.findall(top):
+        return False
+    for part in _CLAUSES.split(_THREAD_LINK.sub("", top)):
+        line = _REPORT_TO.split(part, 1)[0].strip()
+        if key in KEY.findall(line) and not (_CONTEXT.match(line) or _ROLE.match(line)):
+            return False
+    return True
 
 
 def _only(text: str, keys: Collection[str]) -> str:
@@ -269,7 +299,9 @@ def _speaks(
         instruction = packet.ticket_order(text[:_BEGINS], keys)
         order = instruction
         if order is None and not packet.gives_piece(text[:_BEGINS]):
-            order = _opening(text, keys)
+            order = _opening(text, keys, title=said["title"])
+        if order is None and _context_only(last, at, text):
+            order = ""
         said["order"] = order or ""
         if instruction is not None or order == "":
             said["new"] = at
@@ -290,7 +322,7 @@ def _speaks(
         if key is None:
             if not message or message != said["order_id"] or when <= said["issued"]:
                 continue
-            key = given(text, keys)
+            key = _opening(text, keys, title=said["title"]) or ""
         changes[when] = key if changes.get(when, key) == key else ""
         if when >= said["issued"]:
             said.update(order=changes[when], new=when, order_id=message, issued=when)
