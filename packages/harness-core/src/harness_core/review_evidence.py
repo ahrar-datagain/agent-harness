@@ -3,14 +3,16 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Final, NamedTuple
 
-from harness_core import desk, migration_view, neighbours, older, older_read, pieces, readings, t3_runs, threads, who_hears
+from harness_core import desk, kept_messages, migration_view, neighbours, older, older_read, pieces, reading_order, readings, t3_runs, threads, who_hears
 from harness_core.neighbours import Row
-from harness_core.neighbours_list import digest
+from harness_core.neighbours_list import digest, join
 from harness_core.review_repairs import Key, Marks, Source
 
 _T: Final = "orchestration_v2_projection_threads"
@@ -30,7 +32,7 @@ _INDEXES: Final = {
 _FINAL: Final = f"""
     SELECT t.thread_id, p.project_id, p.title, p.workspace_root, json_extract(t.payload_json, '$.worktreePath'),
            r.run_id, r.ordinal, r.status, json_extract(r.payload_json, '$.startedAt'),
-           json_extract(m.payload_json, '$.text'), a.message_id, CASE WHEN NOT a.streaming THEN json_extract(a.payload_json, '$.text') END
+           m.run_id, json_extract(m.payload_json, '$.text'), a.message_id, CASE WHEN NOT a.streaming THEN json_extract(a.payload_json, '$.text') END
       FROM json_each(?) k CROSS JOIN {_T} t ON t.thread_id = k.value
       JOIN {_P} p ON p.project_id = t.project_id AND p.deleted_at IS NULL
       CROSS JOIN {_R} r INDEXED BY {_R}_thread_ordinal_idx ON r.thread_id = t.thread_id
@@ -87,8 +89,8 @@ def agrees(order: Order, id_: str, answer: str) -> bool:
     return verdict.state == order.state and recorded(verdict.found, order.findings)
 
 
-def _root(path: str) -> bool:
-    if not path:
+def _root(path: object) -> bool:
+    if not isinstance(path, str) or not path or not path.isprintable():
         return False
     root = PurePosixPath(path)
     return root.anchor == "/" and path != "/" and ".." not in root.parts and str(root) == path
@@ -104,6 +106,36 @@ def _local(prompt: str, tip: str, folder: str) -> str:
     return ""
 
 
+def _projects(state: Path) -> set[Key]:
+    with neighbours.opened(state, 0.2) as db:
+        offer: Row = migration_view.kept(db, "offer").get("offer", {}).get("said", {}) if db else {}
+    return {(p["id"], repo) for p in offer.get("projects", ()) for repo in p["repos"]}
+
+
+def _assigned(state: Path, names: Collection[str]) -> dict[str, tuple[str, str, float]]:
+    places = kept_messages.places(state)
+    ask = "SELECT thread,lead,at FROM json_each(?) k CROSS JOIN desk_led d ON d.thread=k.value"
+    with migration_view.opened(desk.store(state), 0.2) as db:
+        rows = db.execute(ask, (json.dumps(sorted(names)),)).fetchall() if db else []
+    return {name: (lead, places[machine], at) for name, lead, at in rows if (machine := neighbours.address(lead)[0]) in places}
+
+
+def _remote(prompt: str, ask: Row, order: Order, assignment: tuple[str, str, float], expected: str) -> str:
+    lead, called, at = assignment
+    if not 0 < at <= order.began:
+        return ""
+    prefix = "It lies on another machine, in the folder "
+    lines = [line for line in prompt.partition("\nTHE WRITER CLAIMS")[0].splitlines() if line.startswith("It lies ")]
+    if len(lines) != 1 or not lines[0].startswith(prefix):
+        return ""
+    quoted, _, _ = lines[0][len(prefix) :].partition(". Your `~/.config/agent-harness/host.toml`")
+    with suppress(ValueError):
+        (folder,) = shlex.split(quoted)
+        if _root(folder) and digest([ask["machine"], ask["repo"], order, lead, called, folder, prompt]) == expected:
+            return folder
+    return ""
+
+
 def relative(path: str, roots: Collection[str]) -> str | None:
     if not path:
         return path
@@ -116,12 +148,47 @@ def relative(path: str, roots: Collection[str]) -> str | None:
     return paths.pop() if len(paths) == 1 else None
 
 
-def _matches(order: Order, project: str, answer: str, wanted: Mapping[str, str], roots: Collection[str] = ()) -> list[str]:
+_TARGET: Final = re.compile(r"\[([^\[\]:]+):([1-9]\d{0,8})(?:[-–]([1-9]\d{0,8}))?\]\((?:file://)?(/[^():\s]+):\2\)")
+
+
+def _targets(part: str, folder: str) -> str:
+    if not folder or folder not in part:
+        return part
+    good, rest, _ = pieces.findings(part)
+    verified: list[str] = []
+    for row in (*good, *rest):
+        if folder in row:
+            fields = row.split(" · ")
+            if len(fields) != 3 or row.count("](") != 1 or not (link := _TARGET.fullmatch(fields[1])):
+                continue
+            label, start, end, target = link.groups()
+            path = relative(target, (folder,))
+            if not path or not target.startswith(folder + "/") or end and int(end) < int(start):
+                continue
+            if label != target and (not relative(label, ()) or not ("/" + path).endswith("/" + label)):
+                continue
+            fields[1] = f"{target}:{start}"
+            row = " · ".join(fields)
+        verified.append(f"- {row}")
+    return "\n".join(verified)
+
+
+def _matches(
+    order: Order,
+    project: str,
+    answer: str,
+    wanted: Mapping[str, str],
+    roots: Collection[str] = (),
+    *,
+    remote: str = "",
+    tickets: Mapping[str, str] | None = None,
+) -> list[str]:
     clean = pieces.prose(answer)
     found: list[str] = []
     for section in (readings.OLDER, readings.SAME_DAY, readings.TOO_MUCH):
         due = section != readings.OLDER
-        for item in older_read.entries(pieces.below(clean, section), due, set(), [], out=section == readings.TOO_MUCH):
+        part = _targets(pieces.below(clean, section), remote)
+        for item in older_read.entries(part, due, set(), [], out=section == readings.TOO_MUCH):
             if item.base and not (order.tip if due else order.base).startswith(item.base):
                 continue
             what = item.what[:3000]
@@ -131,24 +198,37 @@ def _matches(order: Order, project: str, answer: str, wanted: Mapping[str, str],
                 number = older.number(project, item.piece or order.ticket or order.unit, what)
             else:
                 number = older.number("", item.path, item.line, what)
+            if remote and PurePosixPath(item.path).is_relative_to(remote) and (not due or not tickets or tickets.get(number) != order.ticket):
+                continue
             path = relative(item.path, roots)
             if path is not None and number in wanted and _entry(item.weight, what, path, item.line) == wanted[number]:
                 found.append(number)
     return found
 
 
-def answered(ask: Row) -> Row:
+def answered(ask: Row, state: Path | None = None) -> Row:
     if ask["machine"] != threads.machine():
         return {}
     orders = {id_: Order(*row) for id_, row in ask["orders"].items()}
     names = {one.thread for one in orders.values() if one.thread.startswith(readings.OURS)}
-    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract",)) as db:
+    with (
+        t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract",)) as db,
+        t3_runs.deadline(db, time.monotonic() + 1 if ask.get("issued") or ask.get("assignment") else None),
+    ):
         rows = db.execute(_FINAL, (json.dumps(sorted(names)),)).fetchall()
+    issued: dict[str, str] = ask.get("issued", {})
+    assigned: dict[str, tuple[str, str, float]] = {}
+    projects: set[Key] = set()
+    if (issued or ask.get("assignment")) and state:
+        with suppress(*readings.broken()):
+            projects = _projects(state)
+            assigned = _assigned(state, names)
     seen: set[str] = set()
     found: Row = {}
     records: Row = {}
+    confirmed: set[str] = set()
     last = local = ""
-    for name, project, title, root, checkout, run, ordinal, status, start, prompt, message, answer in rows:
+    for name, project, title, root, checkout, run, ordinal, status, start, asked, prompt, message, answer in rows:
         prompt = prompt or ""
         again = prompt.startswith(who_hears.OURS) and prompt.endswith("Write it again in its form, under the same heading.")
         id_ = last if again else readings.marked(prompt) if prompt.startswith("[reading ") else ""
@@ -158,6 +238,12 @@ def answered(ask: Row) -> Row:
                 return {}
             continue
         if not again:
+            if expected := ask.get("assignment"):
+                if name not in assigned or asked != run or (project, ask["repo"]) not in projects:
+                    return {}
+                lead, called, since = assigned[name]
+                if not 0 < since <= order.began or digest([lead, called, ask["repo"]]) != expected:
+                    return {}
             if id_ in seen:
                 found[id_] = []
                 records.pop(id_, None)
@@ -175,12 +261,22 @@ def answered(ask: Row) -> Row:
             records.setdefault(id_, []).append([run, prompt, answer])
         if not agrees(order, id_, answer):
             continue
-        matches = _matches(order, threads.one_line(title, 80), answer, ask["wanted"], (root, checkout, local))
+        remote = ""
+        if id_ in issued and name in assigned and asked == run and ordinal == 1 and name == readings.OURS + id_ and (project, ask["repo"]) in projects:
+            remote = _remote(prompt, ask, order, assigned[name], issued[id_])
+        if remote and remote + "/" not in answer:
+            remote = ""
+        matches = _matches(
+            order, threads.one_line(title, 80), answer, ask["wanted"], (root, checkout, local, remote), remote=remote, tickets=ask.get("tickets")
+        )
         stamp = digest([project, root, checkout, local, run, ordinal, prompt, message, answer, previous])
+        if remote:
+            confirmed.add(id_)
+            stamp = digest([stamp, issued[id_], assigned[name]])
         found[id_] = [[number, stamp] for number in matches]
     if ask.get("history"):
-        return {"request": digest(ask), "records": {key: records[key] for key in found if key in records}, "last": last}
-    return {"request": digest(ask), "matches": {key: value for key, value in found.items() if value}}
+        return {"request": digest(ask), "records": {key: records[key] for key in found if key in records}, "last": last, "assignment": ask.get("assignment")}
+    return {"request": digest(ask), "matches": {key: value for key, value in found.items() if value}, "issued": sorted(confirmed)}
 
 
 _ORDERS: Final = """
@@ -193,6 +289,75 @@ _ORDERS: Final = """
        AND h.about ->> '$.said' <= r.at AND r.at <= r.ended AND r.began > 0 AND NOT r.halted
        AND length(r.base) IN (40,64) AND length(r.tip) IN (40,64) AND r.thread <> ''
 """
+
+
+class _Hand(NamedTuple):
+    machine: str
+    writer: str
+    project: str
+    repo: str
+    unit: str
+    order: Order
+    lead: str
+    said: float
+    folder: str
+
+
+class _Proof(NamedTuple):
+    stamp: str
+    earlier: str
+    included: tuple[str, ...]
+
+
+def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mapping[str, tuple[str, _Hand, float]]) -> dict[str, _Proof]:
+    if not candidates or not here or here != threads.machine() or not (called := neighbours.name_here(state)):
+        return {}
+    projects = _projects(state)
+    writers = {one.writer for one in candidates.values()}
+    sql = f"""SELECT t.thread_id, t.project_id, json_extract(t.payload_json, '$.worktreePath'), p.workspace_root
+                FROM json_each(?) k CROSS JOIN {_T} t ON t.thread_id = k.value
+                JOIN {_P} p ON t.project_id=p.project_id WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL"""
+    until = time.monotonic() + 1
+    with t3_runs.table_reader({_T: _COLUMNS[_T], _P: _COLUMNS[_P]}, {}, functions=("json_extract",)) as db, t3_runs.deadline(db, until):
+        known = {(writer, project, folder or root) for writer, project, folder, root in db.execute(sql, (json.dumps(sorted(writers)),))}
+    keys = [[id_, one.writer, one.order.tip] for id_, one in candidates.items()]
+    query = """SELECT k.value ->> 0,h.about -> '$.piece' FROM json_each(?) k CROSS JOIN reading_hands h
+             ON h.thread=k.value ->> 1 AND h.tip=k.value ->> 2"""
+    with migration_view.opened(readings.store(state), 0.2) as db:
+        if not db:
+            return {}
+        with t3_runs.deadline(db, until):
+            rows = db.execute(query, (json.dumps(keys),)).fetchall()
+    found: dict[str, _Proof] = {}
+    for id_, raw in rows:
+        machine, writer, project, repo, unit, order, lead, said, folder = candidates[id_]
+        if (project, repo) not in projects:
+            continue
+        with suppress(*readings.broken()):
+            fields = json.loads(raw)
+            if folder != fields["folder"] or (writer, project, folder) not in known:
+                continue
+            piece = readings.Piece(**(fields | {"folder": Path(folder)}))
+            if (piece.repo, piece.base, piece.tip) != (repo, order.base, order.tip):
+                continue
+            make = reading_order if repo in reading_order.HERE_FIRST else readings
+            prompt = make.task(id_, unit, piece, readings.Step(""), called)
+            earlier = ""
+            before = [past[oid] for oid in piece.older if oid != piece.base and oid in past]
+            if before:
+                ((earlier, previous, ended),) = before
+                if (
+                    (previous.writer, previous.project, previous.repo, previous.unit, previous.lead, previous.folder, previous.order.ticket)
+                    != (writer, project, repo, unit, lead, folder, order.ticket)
+                    or previous.order.state != readings.GO
+                    or not 0 < ended < said
+                    or previous.order.thread == order.thread
+                ):
+                    continue
+                head, _, rest = prompt.partition("\n")
+                prompt = f"{head} Another reader has read {previous.order.tip} of it.\n{rest}"
+            found[id_] = _Proof(digest([machine, repo, order, join((here, writer)), called, folder, prompt]), earlier, tuple(piece.older))
+    return found
 
 
 def recover(
@@ -233,8 +398,18 @@ def recover(
     by: defaultdict[Key, dict[str, Order]] = defaultdict(dict)
     originals: Row = {}
     folders: Row = {}
+    tickets = {(one.repo, one.ticket) for one in board.values() if one.id in wanted and one.repo}
+    peers: dict[str, str] = {}
+    if tickets:
+        with suppress(*readings.broken()):
+            peers = kept_messages.places(state)
+    candidates: dict[str, _Hand] = {}
+    past: dict[str, tuple[str, _Hand, float]] = {}
+    copies = Counter(row[4] for row in rows)
     for row in rows:
-        id_, writer, repo, base, tip, vote, reader, began, _, raw, found, project, ticket, _, _, _, unit, _, folder = row
+        id_, writer, repo, base, tip, vote, reader, began, ended, raw, found, project, ticket, _, said, lead, unit, _, folder = row
+        if copies[tip] != 1:
+            continue
         if (repo, project) not in projects:
             continue
         machine, thread = neighbours.address(reader)
@@ -242,17 +417,30 @@ def recover(
         if not machine or not thread.startswith(readings.OURS) or not target or target.get("environmentId", machine) != machine:
             continue
         by[machine, repo][id_] = Order(thread, tip, base, vote, began, ticket, "" if ticket else unit, target.get("projectId", ""), digest(json.loads(found)))
+        given = _Hand(machine, writer, project, repo, unit, by[machine, repo][id_], lead, said, folder)
+        past[tip] = id_, given, ended
         if machine == world.here and folder:
             folders[id_] = (project, folder)
+        elif machine != world.here and machine in peers and (repo, ticket) in tickets and thread == readings.OURS + id_ and _root(folder):
+            candidates[id_] = given
         originals[id_] = repo, writer, reader, tip, project, digest(row)
+    issued: dict[str, _Proof] = {}
+    with suppress(*readings.broken()):
+        issued = _issued(state, world.here, candidates, past)
     result: defaultdict[Key, list[Source]] = defaultdict(list)
     for (machine, scope), orders in by.items():
         needed = {number: mark for number, mark in wanted.items() if (scope, number) in requested}
-        request = {"machine": machine, "repo": scope, "orders": orders, "wanted": needed}
+        request: Row = {"machine": machine, "repo": scope, "orders": orders, "wanted": needed}
         if machine == world.here:
             request["folders"] = {key: folders[key] for key in orders if key in folders}
+        elif verified := {key: issued[key].stamp for key in orders if key in issued}:
+            request["issued"] = verified
+            request["tickets"] = {key: board[key].ticket for key in needed if board[key].repo == scope}
         proof = there(machine, {"do": "reader-stands", "readers": [], "evidence": request}).get("evidence", {})
         if proof.get("request") != digest(request):
+            return {}
+        confirmed: set[str] = set(proof.get("issued", ()))
+        if not confirmed <= set(request.get("issued", ())):
             return {}
         for id_, answers in proof["matches"].items():
             if id_ not in orders:
@@ -267,11 +455,17 @@ def recover(
                 source = Source(number, id_, tip, writer, reader, one.weight, what)
                 if existing and existing[0]._replace(what=what) != source:
                     return {}
-                result[repo, number].append((existing[0] if existing else source)._replace(evidence=digest([stamp, reply, one])))
+                source = (existing[0] if existing else source)._replace(evidence=digest([stamp, reply, one]))
+                if id_ in confirmed:
+                    verified_order = issued[id_]
+                    source = source._replace(
+                        evidence=digest([source.evidence, verified_order.stamp]), earlier=verified_order.earlier, included=verified_order.included
+                    )
+                result[repo, number].append(source)
     return result
 
 
-def history(state: Path, old: readings.Reading, hand: readings.Hand, now: float, there: Callable[[str, Row], Row]) -> str:
+def history(state: Path, old: readings.Reading, hand: readings.Hand, now: float, there: Callable[[str, Row], Row], *, paired: bool = False) -> str:
     machine, thread = old.reader
     sql = _ORDERS + " AND r.reader = ?3 ORDER BY r.at, r.id"
     with migration_view.opened(readings.store(state)) as db:
@@ -293,14 +487,39 @@ def history(state: Path, old: readings.Reading, hand: readings.Hand, now: float,
         orders[id_] = Order(thread, tip, base, vote, began, ticket, unit, json.loads(raw).get("projectId", ""), digest(json.loads(found)))
     if old.id not in orders or thread.removeprefix(readings.OURS) not in orders:
         return ""
-    request = {"machine": machine, "repo": old.repo, "orders": orders, "wanted": {}, "history": True}
+    request: Row = {"machine": machine, "repo": old.repo, "orders": orders, "wanted": {}, "history": True}
+    called = ""
+    if paired:
+        if any((row[1], row[12], row[15], row[16], row[18]) != (hand.thread, hand.about["ticket"], join(hand.lead), hand.unit, rows[-1][18]) for row in rows):
+            return ""
+        if rows[-1][0] != old.id or not (called := neighbours.name_here(state)) or machine not in kept_messages.places(state):
+            return ""
+        request["assignment"] = digest([join(old.writer), called, old.repo])
     reply = there(machine, {"do": "reader-stands", "readers": [], "evidence": request}).get("evidence", {})
-    if reply.get("request") != digest(request) or reply["records"].keys() != orders.keys() or reply["last"] != rows[-1][0]:
+    if (
+        reply.get("assignment") != request.get("assignment")
+        or reply.get("request") != digest(request)
+        or reply["records"].keys() != orders.keys()
+        or reply["last"] != rows[-1][0]
+    ):
         return ""
     recorded: list[str] = []
-    for row in rows:
+    for index, row in enumerate(rows):
         id_, writer, repo, base, tip, vote, reader = row[:7]
         recorded.append(f"Reading {id_} by {reader} for {writer}, {vote.upper()} on {base}..{tip}")
-        for _, prompt, answer in reply["records"][id_]:
+        for n, (_, prompt, answer) in enumerate(reply["records"][id_]):
+            if paired and not n:
+                prefix = prompt.partition("\n## Your first order")[0].partition("\n## Previous review")[0]
+                location = readings.remote_location(Path(row[18]), tip, called)
+                lines = prefix.splitlines()
+                role = (
+                    f"You have read {rows[index - 1][4]} of {hand.unit}. Now there is {tip}."
+                    if index
+                    else f"You are the independent reader of a finished piece, {hand.unit}."
+                )
+                if not prefix.startswith(f"{readings.mark(id_)} {role}") or [line for line in lines if line.startswith("It lies ")] != [location]:
+                    return ""
+                if [line for line in lines if line.startswith("The commit: ")] != [f"The commit: {tip}. What is new: git diff {base[:12]} {tip[:12]}"]:
+                    return ""
             recorded.extend((readings.told_of(prompt), readings.told_of(answer)))
     return "\n\n".join(recorded)

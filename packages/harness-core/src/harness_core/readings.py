@@ -605,12 +605,19 @@ class Piece(NamedTuple):
     mends: Mapping[str, Sequence[str]] | None = None
 
 
+class Earlier(NamedTuple):
+    order: Reading
+    first: str
+    second: str
+
+
 class Repair(NamedTuple):
     before: Reading | None = None
     why: str = ""
     points: tuple[str, ...] = ()
     successor: Row | None = None
     evidence: str = ""
+    earlier: Earlier | None = None
 
 
 class Step(NamedTuple):
@@ -715,6 +722,8 @@ def thread_provider(thread: str, now: float) -> str:
 def recheck(its: Known, mine: Address, before: Sequence[Reading], repair: Repair) -> Repair:
     latest = next((one for one in reversed(before) if one.state in (GO, FIX)), None)
     old = repair.before
+    if repair.earlier and (old != latest or repair.earlier.order not in before):
+        return Repair(why=UNKNOWN)
     if latest and latest.state == FIX:
         if old and old.reader != latest.reader:
             return Repair(why=UNKNOWN)
@@ -766,6 +775,8 @@ def chosen(
     repair = recheck(its, mine, verdicts, repair)
     if repair.why:
         return Step(repair.why)
+    if repair.earlier and not replace_closed:
+        return Step(ORIGINAL)
     old = repair.before
     if repair.successor:
         if not old or old != latest or old.id != repair.successor["fix"]:
@@ -906,10 +917,15 @@ def lies(piece: Piece, there: bool, called: str) -> str:
     folder = shlex.quote(str(piece.folder))
     if not there:
         return f"It lies in the folder {folder}. The writer goes on working there, so read the commit and not the open files: git -C {folder} show {piece.tip}:<path>"
+    return remote_location(piece.folder, piece.tip, called)
+
+
+def remote_location(path: Path, tip: str, called: str) -> str:
+    folder = shlex.quote(str(path))
     git = f"ssh ADDRESS git -C {folder}"
     return (
         f"It lies on another machine, in the folder {folder}. Your `~/.config/agent-harness/host.toml` has that machine as [machines.{called}], and its line `ssh` is the ADDRESS."
-        f" Read it there, for example `{git} show {piece.tip}:<path>`, and write nothing there. If your own checkout of the repository has the commit, read it in that one."
+        f" Read it there, for example `{git} show {tip}:<path>`, and write nothing there. If your own checkout of the repository has the commit, read it in that one."
     )
 
 
