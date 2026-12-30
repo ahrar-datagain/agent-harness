@@ -150,7 +150,7 @@ def status_work(
     with open_db(config, ws) as conn:
         if conn is not None:
             meta = _read_meta(conn)
-            saved_proj = meta.get("project_key", "")
+            saved_proj = meta.get("project_key", "").strip()
             rows = conn.execute(
                 "SELECT * FROM work_items WHERE status NOT IN ('done', 'landed', 'closed_unverified') ORDER BY updated_at DESC, id DESC LIMIT ?",
                 (local_limit,),
@@ -189,7 +189,8 @@ def status_work(
             projects = colophon_tickets.list_projects(binary=colophon_bin)
         except HarnessError as exc:
             ticket_warnings.append(_ticket_failure("project_list", exc, ruleset))
-    resolved_proj, proj_source = colophon_tickets.discover_project(ws, explicit=project_key, saved=saved_proj, projects=projects)
+    resolved_proj, proj_source = colophon_tickets.discover_project(ws, explicit=project_key, projects=() if saved_proj else projects)
+    history = {"saved_project_key": saved_proj, "project_association": "unverified"}
 
     remote_issues: list[dict[str, Any]] = []
     if not include_remote:
@@ -248,6 +249,7 @@ def status_work(
         "project_key": resolved_proj,
         "project_source": proj_source,
         "available_projects": projects,
+        **({"local_history": history} if saved_proj or local_items or closed_unverified else {}),
         "local_items": local_items,
         "closed_unverified": closed_unverified,
         "remote_open_issues": remote_issues,

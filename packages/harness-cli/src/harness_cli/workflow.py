@@ -511,6 +511,10 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         )
         proj_s = f"{res['project_key']} ({res['project_source']})" if res["project_key"] else "unconfigured"
         print(f"Work ({ws.name}): Colophon {conn_s} | project={proj_s}")
+        if history := res.get("local_history"):
+            saved = history["saved_project_key"]
+            detail = f" (saved project {saved})" if saved else ""
+            print(f"  Local history for this path{detail}. Its link to the current project is unverified.")
         local_items = cast(list[dict[str, Any]], res["local_items"])
         if local_items:
             print(f"  Old work items, never closed ({len(local_items)}):")
