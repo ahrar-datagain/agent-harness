@@ -221,7 +221,9 @@ def reported(state: Path, who: Address, lead: Address, now: float) -> None:
         record(state, choice, repos, now)
 
 
-def _confirmed(world: desk.World, me: Address, candidates: Collection[Address], exact: set[Address], wait: float) -> set[Address]:
+def _confirmed(
+    world: desk.World, me: Address, candidates: Collection[Address], exact: set[Address], pending: Mapping[Address, list[desk.Line]], wait: float
+) -> set[Address]:
     place = who_hears._place  # pyright: ignore[reportPrivateUsage]
     recent = who_hears._recent  # pyright: ignore[reportPrivateUsage]
     mine = set(place(world, me)[1])
@@ -234,6 +236,12 @@ def _confirmed(world: desk.World, me: Address, candidates: Collection[Address], 
         repos = place(world, who)[1]
         if mine and repos and mine.isdisjoint(repos):
             continue
+        if not open_ and (lines := pending.get(who)):
+            hand_ins = {desk.repo_of(world, line) for line in lines}
+            if mine and any(repo and repo not in mine for repo in hand_ins):
+                continue
+            if not repos and "" not in hand_ins and all(recent(world, line.sender) for line in lines):
+                repos = hand_ins
         if who[0] == me[0] == world.here and (not open_ or not mine or not repos):
             local.add(who[1])
         elif mine and repos and (open_ or recent(world, who)):
@@ -286,14 +294,14 @@ def found(
     exact, chosen = _fits(world, names, called)
     _, excluded = _fits(world, but, called)
     latest = world.latest()
-    leads.update(
-        world.now(line.lead)
-        for line in latest
-        if line.route != desk.ONCE
-        and not line.sender[1].startswith(desk.NOTICED)
-        and not world.dealt(line)
-        and (line.route or line.ready or not who_hears.above(world, line.sender, line.lead))
-    )
+    pending = defaultdict[Address, list[desk.Line]](list)
+    for line in latest:
+        if line.route == desk.ONCE or line.sender[1].startswith(desk.NOTICED) or world.dealt(line):
+            continue
+        if line.ready:
+            pending[world.now(line.sender)].append(line)
+        if line.route or line.ready or not who_hears.above(world, line.sender, line.lead):
+            leads.add(world.now(line.lead))
     leads.update(
         world.now(ask.lead) for ask in world.asks if ask.route != desk.ONCE and ask.kind in desk.KINDS and desk.is_thread(ask.sender) and world.open(ask)
     )
@@ -312,7 +320,7 @@ def found(
             continue
         candidates.append(who)
     wait = desk.HOOK_S if hinting else 1
-    confirmed = _confirmed(world, me, candidates, exact, wait)
+    confirmed = _confirmed(world, me, candidates, exact, pending, wait)
     readers, writers = set[Address](), set[tuple[Address, str]]()
     if state and len(confirmed) >= (HINT if hinting else 1):
         its = readings.known(state, world, world.at, wait=wait)
