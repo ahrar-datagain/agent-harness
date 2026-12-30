@@ -457,10 +457,38 @@ class Lands:
         return on
 
     def judged(self, its: Said, line: str, some: Collection[Piece]) -> list[Piece]:
+        found, low = self._candidates(its, line, some)
+        if low and not any(not x.why for x in found):
+            return self._check_low(its, found, low[min(low)])
+        return found
+
+    def _next(self, its: Said, line: str, some: Collection[Piece]) -> list[Piece]:
+        found, low = self._candidates(its, line, some)
+        if not low:
+            return found
+        turn = self.kept.get("low", {})
+        after, now = turn.get("after", ""), time.time()
+        if after in low and now < turn.get("next", 0):
+            return found
+        if not turn.get("first") and any(not x.why for x in found):
+            self.keeps(low={"after": after, "first": True, "next": now})
+            return found
+        tip = min(low, key=lambda x: (x <= after, x))
+        self.keeps(low={"after": tip, "next": now + (_PAUSE_S if tip < max(low) else live.AWAY_S)})
+        return self._check_low(its, found, low[tip])
+
+    def _check_low(self, its: Said, found: list[Piece], candidate: tuple[Piece, list[str]]) -> list[Piece]:
+        one, commits = candidate
+        if checked := review_captain.accepts(self.state, self.root, its.reads, its.words, one.lines[0], commits):
+            return [x for x in found if x.why] + [one._replace(low=checked)]
+        return found
+
+    def _candidates(self, its: Said, line: str, some: Collection[Piece]) -> tuple[list[Piece], dict[str, tuple[Piece, list[str]]]]:
         ours = bool(some) and is_harness(self.root)
         found, answered, on = list[Piece](), its.reads.answered(), self._stuck(its, line) if some else {}
         remote = self.how.line.startswith(live.REMOTE)
         picked = set[str]()
+        low: dict[str, tuple[Piece, list[str]]] = {}
         for one in some:
             if all(x.key in picked for x in one.lines):
                 continue
@@ -492,19 +520,10 @@ class Lands:
             ]
             if one.prior and (answers[one.tip].state != who_read.YES or any(answers[x].state in (who_read.NO, who_read.LOOK) for x in one.prior.tips)):
                 continue
-            if state != readings.GO and (no or unread or remote and not nobody):
-                if (
-                    no
-                    or read
-                    or one.prior
-                    or len(one.lines) != 1
-                    or any(others.values())
-                    or not its.world.mark(review_captain.key(one.lines[0])).said
-                    or self.held(its, one)
-                    or not (checked := review_captain.accepts(self.state, self.root, its.reads, its.words, one.lines[0], new.keys()))
-                ):
+            needs_check = state != readings.GO and bool(no or unread or remote and not nobody)
+            if needs_check:
+                if no or read or one.prior or len(one.lines) != 1 or any(others.values()) or not its.world.mark(review_captain.key(one.lines[0])).said:
                     continue
-                one = one._replace(low=checked)
                 unread = []
             who, stuck = next(((who, why) for its_ in others.values() for who, why in its_.items() if why), (None, ""))
             if who:
@@ -530,10 +549,14 @@ class Lands:
                     title += f"\n\nThis reverts commit {prior.back}."
                 else:
                     kind, why = _RED, f"the piece is missing. Run `git revert {prior.back}` or record `This reverts commit {prior.back}.` if restored by hand"
+            if needs_check:
+                if not why:
+                    low[one.tip] = one._replace(title=title), parts
+                continue
             found.append(one._replace(title=title, why=why, kind=kind))
             if not why:
                 picked.update(x.key for x in one.lines)
-        return found
+        return found, low
 
     def all(self) -> None:
         try:
@@ -558,7 +581,7 @@ class Lands:
             who_hears.matter(self.state, f"{desk.LANDS}{tip}", "", "")
         self.keeps(back={x.tip: back[x.tip] for x in handed if x.tip in back}, replaced=sorted(self.replaced))
         red = [x for x in handed if (was := back.get(x.tip)) and was == [_at(x), _RED]]
-        found = self.judged(its, line, [x for x in handed if x not in red])
+        found = self._next(its, line, [x for x in handed if x not in red])
         good = [x for x in found if not x.why]
         order = self.kept.get("alone", [])
         alone = [x for x in good if x.tip in order][:1]
@@ -983,9 +1006,11 @@ def due(config: paths.HarnessPaths, root: Path, now: float) -> None:
     its, before = said(config.state, now), cast(Row, files.read_state(it.folder / _LOOKED, default={}))
     handed = it.handed(its, line)
     signs = [f"{x.tip} {_at(x)} {_named(its, x)} {(read := its.reads.of(x.tip)) and read.state} {_steady(it.held(its, x))}" for x in handed]
-    signs += [name for x in handed for row in x.lines if (name := review_captain.key(row)) in its.world.marks]
+    low = [name for x in handed for row in x.lines if (name := review_captain.key(row)) in its.world.marks]
+    signs += low
+    turn = bool(low) and before.get("at", 0) < it.kept.get("low", {}).get("next", 0) <= now
     if signs or any(not x.yes for x in its.verdicts()):
         signs += [line, neighbours_list.digest(sorted((x.place, x.line, x.nth, x.yes, x.ids) for x in its.words))]
-    if (before.get("signs", []) != signs or signs and now - before["at"] >= live.AWAY_S) and not live.busy(it.folder / _LOCK):
+    if (turn or before.get("signs", []) != signs or signs and now - before["at"] >= live.AWAY_S) and not live.busy(it.folder / _LOCK):
         files.atomic_write(it.folder / _LOOKED, json.dumps({"signs": signs, "at": now}).encode())
         live.begin(root, lands=True)
