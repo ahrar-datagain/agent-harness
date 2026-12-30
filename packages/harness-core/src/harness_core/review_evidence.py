@@ -730,7 +730,15 @@ def successive(
 
 
 def history(
-    state: Path, old: readings.Reading, hand: readings.Hand, now: float, there: Callable[[str, Row], Row], *, paired: bool = False, replacement: str = ""
+    state: Path,
+    old: readings.Reading,
+    hand: readings.Hand,
+    now: float,
+    there: Callable[[str, Row], Row],
+    *,
+    paired: bool = False,
+    replacement: str = "",
+    expected: Mapping[str, str] | None = None,
 ) -> str:
     machine, thread = old.reader
     sql = _ORDERS + " AND r.reader = ?3 ORDER BY r.at, r.id"
@@ -755,10 +763,12 @@ def history(
         return ""
     request: Row = {"machine": machine, "repo": old.repo, "orders": orders, "wanted": {}, "history": True}
     called = ""
-    if paired or replacement:
+    if paired or replacement or expected:
         if any((row[1], row[12], row[15], row[16], row[18]) != (hand.thread, hand.about["ticket"], join(hand.lead), hand.unit, rows[-1][18]) for row in rows):
             return ""
-        if rows[-1][0] != old.id or not (called := neighbours.name_here(state)) or machine not in kept_messages.places(state):
+        if rows[-1][0] != old.id:
+            return ""
+        if (not expected or machine != old.writer[0]) and (not (called := neighbours.name_here(state)) or machine not in kept_messages.places(state)):
             return ""
         assignment = [join(old.writer), called, old.repo]
         if replacement:
@@ -783,6 +793,26 @@ def history(
         or reply["last"] != rows[-1][0]
     ):
         return ""
+    if expected:
+        if list(orders) != list(expected):
+            return ""
+        for key, task in expected.items():
+            records = reply["records"][key]
+            if len(records) != 1:
+                return ""
+            _, prompt, answer = records[0]
+            start, refresh, rest = prompt.partition("\n\nYou begin anew with this:")
+            if start != task or not agrees(orders[key], key, answer, forms.get(key, "")):
+                return ""
+            if refresh:
+                original, _, final = rest.partition("\n## Your first order\n")[2].partition("\n## Your last answer\n")
+                first = next(iter(expected))
+                if (
+                    key == first
+                    or original.strip() != readings.told_of(expected[first])
+                    or not final.strip().startswith(readings.told_of(reply["records"][first][0][2]))
+                ):
+                    return ""
     recorded: list[str] = []
     for index, row in enumerate(rows):
         id_, writer, repo, base, tip, vote, reader = row[:7]
