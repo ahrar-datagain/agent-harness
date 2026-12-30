@@ -282,7 +282,7 @@ def _direct(
                 held = reservations(db, now)
         if replay and (key := replay.get("reservation")) and (prior := held.get(key)):
             destination = (call.get("target") or {}) if helper else call
-            if prior["to"] == replay["to"] == (destination.get("environmentId") or here) and not prior["reader"] and _previous((prior,), replay):
+            if prior["to"] == replay["to"] == (destination.get("environmentId") or here) and _previous((prior,), replay):
                 del held[key]
         _local_sample(config, world, here)
         ratings = machine_table.by_destination(world.offers, now)
