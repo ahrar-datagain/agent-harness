@@ -46,6 +46,8 @@ class Ask(NamedTuple):
     cut: Callable[[str], object] = str
     routed: bool = False
     map_if_slow: Callable[[str], None] | None = None
+    same_batch: Callable[[str, int], bool] | None = None
+    claims_progress: Callable[[int], None] | None = None
 
 
 def calls(ask: Ask, *, original: bool = False) -> Iterator[Row]:
@@ -307,7 +309,7 @@ def _same(ask: Ask) -> str:
         return radar.acp_context(ask.event, ask.payload, ask.state / "radar")
     changed = edits(ask)
     if len(changed) > 1:
-        return radar.edit_batch(changed)
+        return radar.edit_batch(changed, ask.same_batch, ask.claims_progress)
     return _joined(radar.context("PostToolUse", call, ask.state / "radar") for call in changed)
 
 
@@ -823,6 +825,16 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
     def map_if_slow(text: str) -> None:
         says({"map_if_slow": text})
 
+    def same_batch(key: str, began: int) -> bool:
+        if began:
+            says({"editing": key, "began": began})
+            return False
+        says({"same_batch": key})
+        return hears() == b"1\n"
+
+    def progress(n: int) -> None:
+        says({"claims_progress": n})
+
     def notes() -> None:
         from harness_core import desk, migration_view
 
@@ -844,7 +856,17 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
         lambda: says({"ready": True}),
         cut,
         map_if_slow=map_if_slow if event in ("UserPromptSubmit", "PreInvocation") else None,
+        same_batch=same_batch if provider == "claude" and event == "PostToolBatch" and os.environ.get("T3CODE_THREAD_ID") else None,
+        claims_progress=progress,
     )
+    if remaining := head.get("remaining_claims"):
+        from harness_core import radar
+
+        at = _spent()
+        with unsaid.noted("remaining claims"):
+            answer = radar.edit_batch(edits(ask), resume=tuple(remaining))
+            says({"part": "remaining claims", "ms": round(_spent() - at, 3), "said": answer, "more": {}})
+        return
     parts = PARTS.get(provider, {}).get(event, ())
     if provider == "antigravity" and event == "PostToolUse":
         from harness_core import waiting
@@ -858,11 +880,13 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
             continue
         if part is _notices and not ask.later and not head.get("news"):
             continue
-        began, said = _spent(), cast("str | Row", "")
+        began, said, saved = _spent(), cast("str | Row", ""), False
         with unsaid.noted(name):
             if part is _notices and head.get("news"):
                 notes()
-            said = part(ask) if _fits(name, ask) else ""
+            if _fits(name, ask):
+                said = part(ask)
+                saved = part is _same
         if part in (_checks, _notices):
             if said:
                 says({"part": name, "ms": round(_spent() - began, 3), **cast(Row, said)})
@@ -873,6 +897,8 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
                 ask = ask._replace(routed=bool(text) or _has_captains(ask))
             more["routed"] = ask.routed
         row: Row = {"part": name, "said": text, "more": more}
+        if part is _same and ask.same_batch:
+            row["claims_saved"] = saved
         says({**row, "ms": round(_spent() - began, 3)})
         if part is _written:
             if ask.skills.need or ask.skills.read or ask.skills.results:
