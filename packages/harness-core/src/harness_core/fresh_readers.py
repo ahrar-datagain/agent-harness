@@ -62,6 +62,7 @@ AT_ONCE: Final = 4
 KEPT_S: Final = readings.KEPT_S
 SHORT: Final = 12
 WAITING: Final = "waiting for the required provider"
+UNCONFIRMED: Final = "waiting for the original machine to confirm whether this review started"
 TAKES_OVER: Final = "From the harness: another reader has taken this reading over."
 
 FIRST: Final = "first"
@@ -181,6 +182,30 @@ def keeps(
                 SELECT thread,tip FROM readings WHERE at >= ?1 AND own GLOB 'replacement:*')""",
             (now - KEPT_S,),
         )
+
+
+def _untracked_first(pending: Row) -> bool:
+    return (
+        not pending.get("fresh")
+        and not pending.get("successor")
+        and not pending.get("goes_on")
+        and not pending.get("old")
+        and pending.get("code") == FIRST
+        and pending.get("attempt") == 1
+    )
+
+
+def _legacy_first(hand: Hand) -> bool:
+    return (
+        _untracked_first(hand.next)
+        and hand.next.get("round") == 1
+        and not hand.next.get(review_pending.RETURN)
+        and not hand.about.get("retired")
+        and not hand.about.get("integration")
+        and not hand.ends
+        and not hand.began
+        and not hand.over
+    )
 
 
 def _piece(hand: Hand) -> Piece:
@@ -1417,18 +1442,18 @@ class _Go:
         query = """UPDATE reading_hands SET next=?,why=?,due=?
                    WHERE thread=? AND tip=? AND CASE WHEN json_valid(next) THEN json(next) END=json(?)
                      AND unit=? AND lead=? AND CASE WHEN json_valid(about) THEN json(about) END=json(?)
-                     AND NOT over AND NOT began AND ends='[]' AND avoid='[]'
+                     AND NOT over AND NOT began AND ends='[]' AND CASE WHEN json_valid(avoid) THEN json(avoid) END=json(?)
                      AND NOT EXISTS (SELECT 1 FROM readings WHERE tip=reading_hands.tip AND state<>'void')
                      AND NOT EXISTS (SELECT 1 FROM reading_starts WHERE tip=reading_hands.tip)
                      AND NOT EXISTS (SELECT 1 FROM reading_successors WHERE tip=reading_hands.tip)"""
         with readings.writing(self.state) as db:
             args = (json.dumps(pending), why, due, hand.thread, hand.tip, json.dumps(hand.next), hand.unit, "\t".join(hand.lead), json.dumps(hand.about))
-            if not db.execute(query, args).rowcount:
+            if not db.execute(query, (*args, json.dumps(hand.avoid if _legacy_first(hand) else []))).rowcount:
                 return None
         return hand._replace(next=pending, why=why, due=due)
 
     def postpones(self, hand: Hand, why: str) -> tuple[Hand, bool]:
-        if hand.next.get("fresh"):
+        if hand.next.get("fresh") or _legacy_first(hand):
             pending = {**hand.next, "waiting": True}
             return self.save_place(hand, pending, why, self.now + AGAIN_S) or hand, False
         if hand.next.get("waiting") and hand.why == why:
@@ -1551,6 +1576,17 @@ class _Go:
         required = self.required
         grant = its.get("successor")
         automatic = grant and grant.get("automatic")
+        legacy = _legacy_first(hand)
+        if legacy and _hands(self.state, "thread=? AND tip=?", hand.thread, hand.tip) != [hand]:
+            return hand, False
+        if legacy and not stand:
+            plan = self.its.plan(self.its.world.now(hand.lead), hand.unit)
+            if (
+                self.held(hand)
+                or not self.still(hand)
+                or (plan and plan.target != readings.ANY and not readings.matches({"environmentId": machine, **plan.target}, Place(**its["place"])))
+            ):
+                return self.postpones(hand, ORIGINAL)
         if not its["begun"] and not stand:
             recovered = its.get(review_pending.RETURN)
             if recovered:
@@ -1602,18 +1638,11 @@ class _Go:
                     return hand, False
                 its = hand.next
             if its.get("waiting"):
-                if (
-                    not its.get("fresh")
-                    and not grant
-                    and not its.get("goes_on")
-                    and not its.get("old")
-                    and its.get("code") == FIRST
-                    and its.get("attempt") == 1
-                ):
+                if _untracked_first(its):
                     its = {**its, "pinned": True}
                 arm = "at" if grant or its.get("goes_on") else "retry"
                 its = {**its, "waiting": False, arm: self.now}
-                if its.get("fresh"):
+                if its.get("fresh") or legacy:
                     if not (saved := self.save_place(hand, its, "", self.now + SHORT_S)):
                         return hand, False
                     hand = saved
@@ -1669,11 +1698,15 @@ class _Go:
                 if saved:
                     self.lets_go(saved)
                 return saved or hand, False
+            if legacy and (said.get("ok") is not True or said.get("how") not in ("begun", "there", "refused") or said.get("wait")):
+                return self.postpones(hand, said.get("why") or UNCONFIRMED)
             if (its.get("fresh") or its.get("pinned")) and (said.get("how") not in ("begun", "there") or said.get("ok") is not True):
                 return self.postpones(hand, said.get("why") or readings.UNKNOWN)
             if said.get("wait") or (grant or its.get("goes_on")) and said["how"] in ("refused", "away", "later"):
                 return self.postpones(hand, said.get("why") or ORIGINAL)
             if said["how"] == "refused":
+                if legacy and _hands(self.state, "thread=? AND tip=?", hand.thread, hand.tip) != [hand]:
+                    return hand, False
                 self.lets_go(hand)
                 return self.wrong(hand), True
             if said["how"] == "away":
@@ -1682,7 +1715,7 @@ class _Go:
             if said["how"] == "later":
                 return _notes(self.state, hand, due=due), False
             its = cast(Row, {**its, "begun": self.now})
-            if its.get("fresh"):
+            if its.get("fresh") or legacy:
                 if not (saved := self.save_place(hand, its, "", due)):
                     return hand, False
                 hand = saved
@@ -1710,6 +1743,8 @@ class _Go:
                 self.drops(hand)
             return hand, False
         if late:
+            if legacy:
+                return self.postpones(hand, UNCONFIRMED)
             if grant or its.get("goes_on") or its.get("fresh") or its.get("pinned"):
                 return self.postpones(hand, ORIGINAL)
             return self.wrong(hand, tells=True), True
