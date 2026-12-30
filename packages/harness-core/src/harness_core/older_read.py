@@ -186,7 +186,7 @@ def entries(part: str, due: bool, known: set[str], wrong: list[str], *, out: boo
 
 _MEASUREMENT: Final = re.compile(r"[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?(?:%| \w+)?")
 _UNOBSERVED: Final = frozenset(
-    "could may might should will would maybe perhaps possibly probably presumably likely unlikely guess guessed untested unobserved tbd todo".split()
+    "could may might should will would maybe perhaps possibly probably presumably likely unlikely guess guessed untested unobserved tbd".split()
 )
 
 
