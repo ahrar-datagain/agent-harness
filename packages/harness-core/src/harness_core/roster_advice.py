@@ -459,13 +459,14 @@ class Advice:
             "capacity": self._level(instance),
         }
 
-    def _usage(self, entries: list[Report], local: limits_read.LocalUsage) -> dict[str, bool]:
+    def _usage(self, entries: list[Report], local: limits_read.LocalUsage, limit: float = 100) -> dict[str, bool]:
         snapshot, pending = local.checked(self.catalog)
         fits: dict[str, bool] = {}
         if snapshot.reason in ("unsupported", "missing"):
             return fits
         now = self.catalog.current_time().timestamp()
         horizon = self.policy.thresholds["max_usage_age_minutes"] * 60
+        threshold = min(limit, self.policy.thresholds["exhausted_percent"])
         for entry in entries:
             target = entry.get("target")
             if not target or (instance := target["providerInstanceId"]) not in self.catalog.usage_allowed:
@@ -488,7 +489,7 @@ class Advice:
             }
             if pending == 0 and pace is not None and entry.get("eligible"):
                 used = max(used for used, _ in reading.windows)
-                fits[entry["selector"]] = used + pace * (elapsed + horizon) / 3600 < self.policy.thresholds["exhausted_percent"]
+                fits[entry["selector"]] = used + pace * (elapsed + horizon) / 3600 < threshold
         return fits
 
     def inventory(self) -> Report:
@@ -532,6 +533,7 @@ class Advice:
         wish = start_provider.read(paths.resolve(), now)
         warnings = [wish.warning] if wish.warning else []
         reviewing = kind in ("review", "evaluate")
+        limit = places.READER_LIMIT if reviewing else places.FULL
         provider = wish.at(Path.cwd()) if wish.required or not reviewing else ""
         status = limits_read.local(self.catalog, reread=True)
         local = limits_read.for_advice(self.catalog)
@@ -619,7 +621,7 @@ class Advice:
                 if (
                     self.catalog.instances.get(instance) != provider
                     or not self.available(instance, result)
-                    or places.account(status, instance, slug, now, places.READER_LIMIT if reviewing else places.FULL)
+                    or places.account(status, instance, slug, now, limit)
                 ):
                     entry["reason"] = "unavailable"
                     continue
@@ -653,10 +655,17 @@ class Advice:
             from harness_core import goes_on
 
             protected = () if reviewing else goes_on.reserved_for_readers()
-            peers = [other for other in eligible[1:] if other["providerInstanceId"] not in protected and _equal(scores, _passing(other))]
+            available_here = {"providers": self.catalog.ready(), **status}
+            peers = [
+                other
+                for other in eligible[1:]
+                if other["providerInstanceId"] not in protected
+                and _equal(scores, _passing(other))
+                and not places.account(available_here, other["providerInstanceId"], other["target"]["model"], now, limit)
+            ]
             if peers and start_provider.read(paths.resolve(), self.catalog.current_time().timestamp()) != wish:
                 peers.clear()
-        fits = self._usage(candidates, local)
+        fits = self._usage(candidates, local, limit)
         if eligible:
             pick = eligible[0]
             if fits.get(pick["selector"]) is False:
