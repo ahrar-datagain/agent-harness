@@ -74,8 +74,8 @@ _WAITING: Final = f"""
             SELECT message_id FROM {_T3} INDEXED BY {_T3}_latest_user_idx
             WHERE thread_id = json_extract(j.value, '$[0]') AND role = 'user'
               AND (updated_at, message_id) > (json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]'))
-              AND (updated_at, message_id) <= (json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'))
-            LIMIT {_MANY + 1}
+              AND (updated_at, message_id) <= (json_extract(j.value, '$[6]'), json_extract(j.value, '$[7]'))
+            LIMIT {2 * _MANY + 1}
         )),
         NOT EXISTS (
             SELECT 1 FROM json_each(json_extract(j.value, '$[5]')) check_id
@@ -88,6 +88,13 @@ _NEW: Final = f"""
     FROM json_each(?1) j CROSS JOIN {_T3} m
     WHERE m.message_id IN (SELECT message_id {_AFTER} LIMIT ?2)
     ORDER BY m.thread_id, m.updated_at, m.message_id
+"""
+_AHEAD: Final = f"""
+    SELECT json_extract(j.value, '$[0]'),
+        (SELECT json_array(count(message_id) OVER (), updated_at, message_id)
+           FROM (SELECT updated_at, message_id {_AFTER} LIMIT ?2)
+          ORDER BY updated_at DESC, message_id DESC LIMIT 1)
+    FROM json_each(?1) j
 """
 
 
@@ -291,18 +298,19 @@ def _speaks(
     return {**said, "ticket": ticket, "since": since, "on": on}
 
 
-def _orders(ids: Mapping[str, Row]) -> tuple[dict[str, list[_Message]], int]:
+def _orders(ids: Mapping[str, Row]) -> tuple[dict[str, list[_Message]], int, Row]:
     starts: list[list[Any]] = []
     for thread, last in ids.items():
         cursor = last.get("cursor", ("", ""))
         check = last.get("check", ("", ""))
-        expected = [name for name in (cursor[1], last.get("next"), last.get("order_id")) if name]
-        starts.append([thread, *cursor, *check, expected])
-    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract", "json_valid", "count")) as db:
+        through = last.get("through", cursor)
+        expected = [name for name in (cursor[1], last.get("next"), last.get("order_id"), through[1]) if name]
+        starts.append([thread, *cursor, *check, expected, *through])
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract", "json_valid", "count", "json_array")) as db:
         waiting: list[list[str]] = []
         found: dict[str, list[_Message]] = {}
         for raw, more, count, intact in db.execute(_WAITING, (json.dumps(starts),)):
-            thread, at, name, begin, first, _ = json.loads(raw)
+            thread, at, name, begin, first, *_ = json.loads(raw)
             prior = ids[thread].get("count", 0)
             if not intact or count < prior and (not more or ids[thread].get("partial")):
                 continue
@@ -313,7 +321,9 @@ def _orders(ids: Mapping[str, Row]) -> tuple[dict[str, list[_Message]], int]:
         size = max(1, _MANY // max(1, len(waiting)))
         for thread, at, name, text in db.execute(_NEW, (json.dumps(waiting), size + 1)):
             found[thread].append(_Message(at, name, text))
-    return found, size
+        pending = [[thread, page[size - 1].at, page[size - 1].id] for thread, page in found.items() if len(page) > size]
+        ahead: Row = {thread: json.loads(raw) for thread, raw in db.execute(_AHEAD, (json.dumps(pending), size))} if pending else {}
+    return found, size, ahead
 
 
 def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], heard: Collection[str], now: float) -> Row:
@@ -384,9 +394,9 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
     kept = _all(state)
     commits = kept.get(_COMMITS, {})
     try:
-        orders, size = _orders({one.id: kept.get(one.id, {}) for one in open_})
+        orders, size, ahead = _orders({one.id: kept.get(one.id, {}) for one in open_})
     except HarnessError, sqlite3.Error, OSError:
-        orders, size = {}, 0
+        orders, size, ahead = {}, 0, {}
     said: Row = {}
     changed: Row = {}
     for one in open_:
@@ -397,6 +407,10 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
         row = _page(one, last, orders.get(one.id), size, tuple(commits.get(one.id, ("", 0.0))), record, keys, now)
         if not row:
             continue
+        if one.id in ahead and not row.get("missing"):
+            count, at, name = ahead[one.id]
+            row["through"] = [at, name]
+            row["count"] += count
         row.pop("at", None)
         row["parent"] = one.parent
         if row != {k: v for k, v in last.items() if k != "at"}:
