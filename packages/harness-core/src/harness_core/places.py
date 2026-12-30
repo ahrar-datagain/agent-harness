@@ -821,14 +821,15 @@ def reservations(db: Any, now: float) -> dict[str, Row]:
     return {key: row for key, row in kept.items() if -FRESH_S < now - row["at"] < FRESH_S}
 
 
-def release(config: paths.HarnessPaths, reservation: str) -> None:
+def release(config: paths.HarnessPaths, reservation: str | set[str]) -> None:
     if not reservation:
         return
     now = time.time()
     with neighbours.writing(config.state, 1) as db:
         held = reservations(db, now)
-        if held.pop(reservation, None):
-            neighbours_list.keep(db, now, reservations=held)
+        keys = {reservation} if isinstance(reservation, str) else reservation
+        if not keys.isdisjoint(held):
+            neighbours_list.keep(db, now, reservations={key: row for key, row in held.items() if key not in keys})
 
 
 class _Choice(NamedTuple):

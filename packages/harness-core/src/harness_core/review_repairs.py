@@ -18,6 +18,7 @@ type Marks = Mapping[str, Sequence[str]]
 type Key = tuple[str, str]
 
 _ISSUED: Final = "issued:"
+UNVERIFIED: Final = "the older reservation no longer matches the review evidence, possibly after a clock change"
 
 
 class Source(NamedTuple):
@@ -360,7 +361,10 @@ def _integration(its: Known, hand: Hand, orders: list[tuple[Source, Reading]]) -
         else:
             prefix = _ISSUED
             proof = digest([proof, prefix, plan and (plan.lead, plan.unit, plan.target, plan.joined, plan.at)])
-    return Repair(before, points=tuple(points), evidence=prefix + digest([proof, covered]), covered=tuple(covered))
+    evidence = prefix + digest([proof, covered])
+    if before and not prefix and re.fullmatch("[0-9a-f]{16}", str(hand.next.get("evidence", ""))) and evidence != hand.next["evidence"]:
+        return Repair(why=f"{UNVERIFIED}. Check delivery before withdrawing or retrying with `harness readings --reservation {hand.tip}`")
+    return Repair(before, points=tuple(points), evidence=evidence, covered=tuple(covered))
 
 
 def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, list[Source]], independent: set[Key]) -> Repair:
