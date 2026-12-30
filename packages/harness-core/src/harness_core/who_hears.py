@@ -1,3 +1,5 @@
+import json
+import re
 import sqlite3
 import time
 from collections import Counter, defaultdict
@@ -43,9 +45,21 @@ class Hears(NamedTuple):
     after: float = 0
 
 
+class Dispute(NamedTuple):
+    name: str
+    choices: dict[str, Address]
+    chosen: Address | None
+    complete: bool
+
+    def confirmation(self, lead: Address, token: str, receipt: str) -> str:
+        return desk.key(json.dumps([self.name, lead, token]), receipt)
+
+
 @dataclass
 class _Known:
     heirs: dict[Address, tuple[float, Address]] = field(default_factory=dict[Address, tuple[float, Address]])
+    disputes: dict[Address, Dispute] = field(default_factory=dict[Address, Dispute])
+    returned: set[tuple[Address, str]] = field(default_factory=set[tuple[Address, str]])
     olds: dict[Address, list[Address]] = field(default_factory=lambda: defaultdict[Address, list[Address]](list))
     words: dict[Address, tuple[float, Address, list[Address]]] = field(default_factory=dict[Address, tuple[float, Address, list[Address]]])
     began: dict[Address, Address] = field(default_factory=dict[Address, Address])
@@ -73,6 +87,54 @@ def _now(world: World, address: Address) -> Address:
     return threads.follow(world.moves, address) if address in world.moves else address
 
 
+def _disputes(world: World, known: _Known) -> set[tuple[Address, Address]]:
+    claims: defaultdict[Address, list[tuple[Address, Address]]] = defaultdict(list)
+    latest: dict[Address, float] = {}
+    retired: set[tuple[Address, Address]] = set()
+    project_leads: set[Address] = set()
+    known.returned = {(_now(world, owner), target) for owner, target in world.returned.values()}
+    for when, source, target in world.heirs:
+        old = _now(world, source)
+        if desk.is_project(source):
+            project_leads.add(_now(world, target))
+        elif source[0] != desk.PART and old != _now(world, target):
+            if world.returned and (at := world.claimed_at.get((source, target))):
+                back = world.returned.get(desk.claim_id(source, target, at))
+                if back and _now(world, back[0]) == old and back[1] == desk.key(*target):
+                    retired.add((source, target))
+                    continue
+            claims[old].append((source, target))
+            latest[old] = max(latest.get(old, 0), when)
+    for old, rows in claims.items():
+        if len(rows) < 2 or len({_now(world, new) for _, new in rows}) < 2:
+            continue
+        identities = sorted((source, target, world.claimed_at.get((source, target), 0)) for source, target in rows)
+        name = desk.HANDOVER + desk.key("claims", json.dumps(identities))
+        choices = {desk.key(name, "\t".join(target)): _now(world, target) for _, target in rows}
+        complete = len(rows) == len(choices) == 2 and all(at > 0 for _, _, at in identities)
+        decisions = world.decisions.get(name, set())
+        case = Dispute(name, choices, None, complete)
+        if complete and len(decisions) == 1 and old not in project_leads:
+            by, answer = next(iter(decisions))
+            choice, _, proof = answer.partition(" ")
+            receipt, _, check = proof.partition(" ")
+            if (
+                by[1]
+                and _now(world, by) not in {old, *choices.values()}
+                and re.fullmatch("[0-9a-f]{16}", receipt)
+                and check == case.confirmation(by, choice, receipt)
+            ):
+                case = case._replace(chosen=choices.get(choice))
+        known.disputes[old] = case
+        if not case.chosen:
+            known.heirs[old] = latest[old], (name, "")
+    return retired
+
+
+def disputes(world: World) -> dict[Address, Dispute]:
+    return _known(world).disputes
+
+
 def _known(world: World) -> _Known:
     if world.known is not None:
         return cast(_Known, world.known)
@@ -86,17 +148,22 @@ def _known(world: World) -> _Known:
         there(new, world.left.get(old, 0))
         if (now := _now(world, old)) != old:
             found.olds[now].append(old)
+    retired = _disputes(world, found)
     for when, old, new in sorted(world.heirs):
         there(new, when)
+        if (old, new) in retired:
+            continue
         old, new = _now(world, old), _now(world, new)
-        if old != new:
+        if old == new or (old in found.disputes and found.disputes[old].chosen != new):
+            continue
+        if new not in found.disputes or found.disputes[new].chosen:
             found.heirs.pop(new, None)
-            found.heirs[old] = when, new
+        found.heirs[old] = when, new
     for part in found.heirs:
         if not desk.is_project(part):
             continue
         lead = found.heirs[part][1]
-        while lead not in found.project_desks:
+        while lead[1] and lead not in found.project_desks:
             found.project_desks.add(lead)
             if lead not in found.heirs:
                 break
@@ -627,8 +694,12 @@ def default_lead(world: World, mine: Address, last: Address | None, began: Addre
         world.led[mine], world.known = began, None
         bring(world)
     if last and not by_name(world, mine) and names(world, mine, last):
-        return whose(world, last)
-    return _above(world, _now(world, mine), None)
+        lead = whose(world, last)
+    else:
+        lead = _above(world, _now(world, mine), None)
+    if lead and desk.pending_handover(lead):
+        return next(old for old, dispute in disputes(world).items() if dispute.name == lead[0])
+    return lead
 
 
 def brought(world: World, x: Address, lead: Address, when: float, asks: bool = False, *, route: str = "", unit: str = "", tip: str = "") -> Address:
@@ -796,6 +867,8 @@ def _whole(world: World, one: Address, me: Address | None, waited: float) -> Hea
     for there in dict.fromkeys((one, desk.HARNESS)):
         if (who := whose(world, there)) == there:
             continue
+        if desk.pending_handover(who):
+            return Hears(None, UNKNOWN, "The project handover is disputed.", [])
         how, why = _how(world, who, me, waited)
         if how:
             return Hears(who, how, why, passed)
@@ -815,11 +888,13 @@ def instead(world: World, one: Line | Ask) -> str:
     return f"This comes to you because {why}. Whoever does says it once, in their own thread: `{desk.LEADS}`"
 
 
-def says(world: World, mine: Address) -> str:
+def _lead_text(world: World, mine: Address) -> str:
     if not (repos := world.repos.get(mine)):
         return ""
     one = belongs(world, repos)
     who, name = whose(world, one), called(world, one)
+    if desk.pending_handover(who):
+        return f"The handover of {name} is disputed. An independent owner designation is needed."
     if who == one:
         return f"Nobody has said who leads all of {name}. Whoever does says it once, in their own thread: `{desk.LEADS}`."
     if who == mine:
@@ -828,9 +903,19 @@ def says(world: World, mine: Address) -> str:
     return f'"{title}" leads all of {name}{", but " + why if (why := _unled(world, one)) else ""}.'
 
 
+def says(world: World, mine: Address) -> str:
+    lines = [_lead_text(world, mine)]
+    for old, case in disputes(world).items():
+        if case.chosen or (mine not in (old, *case.choices.values()) and set(_place(world, old)[1]).isdisjoint(world.repos.get(mine, ()))):
+            continue
+        lines.append(f"Conflicting handovers of {old[1]}. Check with `harness desk take-over {old[1]} --at {old[0]} --keep`.")
+    return " ".join(filter(None, lines))
+
+
 def all_led(world: World) -> list[str]:
     said = {one: whose(world, one) for one in _known(world).heirs if desk.is_project(one)}
-    out = {f'{called(world, one)}: "{threads.one_line(world.titles.get(who, ("",))[0] or who[1], 80)}"' for one, who in said.items()}
+    out = {f'{called(world, one)}: "{threads.one_line(world.titles.get(who, ("",))[0] or who[1], 80)}"' for one, who in said.items() if who[1]}
+    out.update(f"Conflicting handovers of {old[1]} on {old[0]} remain pending." for old, case in disputes(world).items() if not case.chosen)
     nobody = (
         []
         if desk.HARNESS in said
@@ -883,6 +968,8 @@ def hears(world: World, lead: Address, at: float | None = None, x: Address | Non
     if lead[0] == desk.PART:
         return _whole(world, lead, me, waited)
     who = whose(world, lead, at) if lead != NOBODY else NOBODY
+    if desk.pending_handover(who):
+        return Hears(None, UNKNOWN, "The handover is disputed.", [])
     found = _up(world, who, me, waited)
     if hold and me and found.passed and captain_hold(world, me, lead):
         return Hears(whose(world, me), STEP, ITSELF, [])
@@ -920,12 +1007,28 @@ def also(world: World, giver: Address, x: Address) -> bool:
     return hears(world, giver, x=x).whom == who != of(world, x).whom
 
 
+def recipient(world: World, one: Line | Ask) -> Address:
+    known = _known(world)
+    if one.route != desk.FOLLOW or not (known.disputes or known.returned):
+        return one.lead
+    parent = _now(world, known.leads.get(_now(world, one.sender), NOBODY))
+    case = known.disputes.get(parent)
+    if case and _now(world, one.lead) in case.choices.values():
+        if not case.chosen:
+            return one.lead
+    elif not known.returned or (parent, desk.key(*one.lead)) not in known.returned:
+        return one.lead
+    if isinstance(one, Line) and not one.ready and world.read(one, one.lead):
+        return one.lead
+    return parent
+
+
 def news(world: World, one: Line | Ask) -> Hears:
     waited = world.at - one.when
     if one.lead == NOBODY:
         return of(world, one.sender, waited=waited)
     hold = isinstance(one, Ask) and one.kind == desk.DONT
-    return hears(world, one.lead, x=one.sender, waited=waited, hold=hold)
+    return hears(world, recipient(world, one), x=one.sender, waited=waited, hold=hold)
 
 
 def nobody_yet(world: World, one: Line | Ask) -> bool:
