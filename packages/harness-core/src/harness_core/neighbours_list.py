@@ -58,6 +58,7 @@ NEW: Final = (
     "the latest progress report beside a hand-in",
     "the original order for a fresh review after verified closure",
     "the original assignment behind each retained review verdict",
+    "the format issued with each review order",
 )
 DOOR: Final = 17 + len(NEW)
 HANDED: Final = "handed"
@@ -500,6 +501,7 @@ def _readings(said: Any) -> Row:
                 "also": _ids(row.get("also", [])),
                 "ticket": _texts(30)(row.get("ticket")),
                 "replacement": _id_or_none(row.get("replacement", "")),
+                "form": _id_or_none(row.get("form", "")),
                 "target": target_from(row.get("target", {})),
             },
         }

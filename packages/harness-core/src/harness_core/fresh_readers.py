@@ -1,5 +1,6 @@
 import json
 import re
+import sqlite3
 import sys
 import time
 from collections import Counter, defaultdict
@@ -69,6 +70,7 @@ UNNAMED, UNSENT, NEVER, FAILED, SILENT, GONE = (
     "gone",
 )
 CAUSES: Final = {
+    "no_room": "no reader had room",
     UNNAMED: "nobody was named to read it",
     HUNG: "its lead has given up the one before, who said nothing",
     UNSENT: "its reader was never started",
@@ -108,6 +110,18 @@ def _notes(state: Path, hand: Hand, **new: object) -> Hand:
             (*raw.values(), hand.thread, hand.tip),
         )
     return hand._replace(**cast(dict[str, Any], new))
+
+
+def _hold_failed_hosts(db: sqlite3.Connection, holds: Sequence[tuple[str, str, str, str]], now: float) -> dict[tuple[str, str], list[list[Any]]]:
+    if not holds:
+        return {}
+    ask = """UPDATE reading_hands SET avoid = json_insert(
+                 (SELECT json_group_array(json(old.value)) FROM json_each(avoid) old
+                   WHERE old.value ->> 2 IS NOT NULL OR (old.value ->> 0, old.value ->> 1) IS NOT (h.value ->> 2, h.value ->> 3)),
+                 '$[#]', json_array(h.value ->> 2, h.value ->> 3, NULL, json(?)))
+               FROM json_each(?) h WHERE thread = h.value ->> 0 AND tip = h.value ->> 1 AND over = 0
+               RETURNING thread, tip, avoid"""
+    return {(thread, tip): json.loads(avoid) for thread, tip, avoid in db.execute(ask, (json.dumps(now), json.dumps(holds)))}
 
 
 def keeps(
@@ -168,10 +182,18 @@ def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float, *, full
         else:
             levels = {(x.providerInstanceId, x.model, x.line.lower()): [x.effort, x.options] for x in consult.load_policy(folder).allowed_models}
             models = [[*spec, *levels[tuple(spec[:3])]] for spec in about["may"] if tuple(spec[:3]) in levels]
-    full = ((one.reader[0], one.target["providerInstanceId"], one.until, one.ended) for one in its.readings if one.state == VOID and one.why == readings.FULL)
+    renewed = its.renewed(its.world.now(hand.lead), hand.unit)
+    failed = (
+        (one.reader[0], one.target["providerInstanceId"], one.until if one.why == readings.FULL else None, one.ended)
+        for one in its.readings
+        if one.state == VOID and (one.why == readings.FULL or one.tip == hand.tip and one.why in readings.TRANSIENT)
+    )
     avoid: dict[tuple[str, str], float] = {}
-    for machine, who, until, at in chain(hand.avoid, full):
-        if not machine or not until or until > now:
+    for machine, who, until, at in chain(hand.avoid, failed):
+        if machine and until is None:
+            if at >= renewed:
+                avoid[machine, who] = now
+        elif not machine or not until or until > now:
             key = machine, who
             avoid[key] = max(avoid.get(key, 0), now if until else at)
 
@@ -231,8 +253,8 @@ _MESSAGES: Final = "orchestration_v2_projection_messages"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
 _SHAPE: Final[dict[str, Mapping[str, str]]] = {
     _RUNS: dict.fromkeys(("run_id", "thread_id", "status", "payload_json"), "TEXT") | {"ordinal": "INTEGER"},
-    _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "created_at", "payload_json", "run_id"), "TEXT"),
-    _ITEMS: dict.fromkeys(("thread_id", "run_id", "type", "payload_json"), "TEXT"),
+    _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "created_at", "payload_json", "run_id"), "TEXT") | {"streaming": "INTEGER"},
+    _ITEMS: dict.fromkeys(("thread_id", "run_id", "type", "status", "payload_json"), "TEXT"),
 }
 _BY: Final = {
     _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
@@ -255,9 +277,18 @@ _ANSWER: Final = f"""
 
 
 _WHY: Final = f"""
-    SELECT i.type, json_extract(i.payload_json, '$.failure.message') FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
-     WHERE i.thread_id = ?1 AND i.type IN ('run_interrupt_request', 'error')
+    SELECT i.type, json_extract(i.payload_json, '$.failure.message'),
+           i.status = 'failed' AND json_extract(i.payload_json, '$.failure.class') = 'transport_error'
+           AND json_extract(i.payload_json, '$.failure.code') IS NULL
+           AND json_extract(i.payload_json, '$.failure.refusal') IS NULL AND json_extract(i.payload_json, '$.refusal') IS NULL
+      FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
+     WHERE i.thread_id = ?1 AND i.type IN ('run_interrupt_request', 'error', 'refusal')
        AND i.run_id = ?2
+    UNION ALL
+    SELECT 'reply', NULL, m.streaming = 0 AND json_extract(m.payload_json, '$.text') = ''
+           AND json_extract(m.payload_json, '$.refusal') IS NULL AND json_extract(m.payload_json, '$.failure') IS NULL
+      FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
+     WHERE m.thread_id = ?1 AND m.run_id = ?2 AND m.role = 'assistant'
 """
 
 
@@ -428,7 +459,9 @@ def _end(thread: str, status: str, ended: float, run: str, id_: str) -> Row:
         replies: dict[str, str] = {}
         for which, text in db.execute(_ANSWER, (thread,)):
             replies.setdefault(which, text or "")
-        whys = dict(db.execute(_WHY, (thread, run)))
+        evidence = db.execute(_WHY, (thread, run)).fetchall()
+        whys = {kind: message for kind, message, _ in evidence}
+    confirmed = evidence[0][0] if ended and len(evidence) == 1 and evidence[0][2] else ""
     ran = t3_runs.model_at(thread, ended)
     until = t3_runs.full_until(thread) if status == "failed" else None
     answer = next((text for text in replies.values() if f"VERDICT {id_} " in text.replace("*", "").replace("`", "")), replies.get(run, ""))
@@ -437,6 +470,8 @@ def _end(thread: str, status: str, ended: float, run: str, id_: str) -> Row:
         return {"status": "waiting"}
     return {
         "answer": str(whys.get("error") or "") if status == "failed" else answer,
+        "empty": status == "completed" and not answer and confirmed == "reply",
+        "transport": status == "failed" and until is None and confirmed == "error",
         "ran": [[ran.instance, ran.model]] if ran else [],
         "until": until,
         "stopped": stopped_,
@@ -620,6 +655,7 @@ class _Go:
 
     def settles(self, hands: Collection[Hand]) -> bool:
         ended: list[tuple[Any, ...]] = []
+        failed: dict[str, tuple[str, str, str, str]] = {}
         sources: list[review_repairs.Source] = []
         titles: dict[str, Verdict] = {}
         for hand in hands:
@@ -637,18 +673,23 @@ class _Go:
                 titles[one.id] = said
                 if said.state in (GO, FIX):
                     sources.extend(review_repairs.findings(one, self.its.world.projects.get(one.reader, ""), stand["answer"]))
-                ended.append((said.state, self.now, model, json.dumps(said.found), said.why, said.until, one.id))
+                if said.state == VOID and said.why in readings.TRANSIENT:
+                    failed[one.id] = hand.thread, hand.tip, one.reader[0], one.target["providerInstanceId"]
+                ended.append((one.id, said.state, model, said.found, said.why, said.until))
         if not ended:
             return False
         with readings.writing(self.state) as db:
-            changed = db.executemany(
-                f"""UPDATE readings SET told = CASE WHEN state = 'void' THEN 0 ELSE told END,
-                           state = ?, ended = ?, model = ?, found = ?, why = ?, until = ? WHERE id = ? AND {readings.STILL}""",
-                ended,
-            ).rowcount
+            ask = f"""UPDATE readings SET told = CASE WHEN state = 'void' THEN 0 ELSE told END,
+                           state = value ->> 1, ended = ?, model = value ->> 2, found = value -> 3, why = value ->> 4, until = value ->> 5
+                        FROM json_each(?) WHERE readings.id = value ->> 0 AND {readings.STILL} RETURNING id"""
+            changed = {row[0] for row in db.execute(ask, (self.now, json.dumps(ended)))}
+            held = _hold_failed_hosts(db, [failed[id_] for id_ in changed if id_ in failed], self.now)
             review_repairs.remember(db, sources, self.now)
         if not changed:
             return False
+        for hand in hands:
+            if (hand.thread, hand.tip) in held:
+                hand.avoid[:] = held[hand.thread, hand.tip]
         readings.show(self.state, titles, self.now)
         for thread in {hand.thread for hand in hands}:
             readings.look(self.state, (self.here, thread), self.now, spreads=False)
@@ -1017,6 +1058,7 @@ class _Go:
         new = move_t3.New(order, number, place.project, title, text, _model(place.target), "", False, "")
         about: Row = {
             "also": list(also),
+            "form": readings.SHORT_FORM if order_ is reading_order else readings.ORDINARY_FORM,
             **{"id": id_, "at": self.now, "begun": 0, "code": code, "old": old.id if old else ""},
             **{"round": step.round, "attempt": step.attempt, "place": asdict(place), "new": new._asdict(), "goes_on": bool(step.before)},
         }
@@ -1239,9 +1281,10 @@ class _Go:
             its["place"]["target"]["providerInstanceId"],
         )
         until = failure.get("until") if failure else self.now + AGAIN_S
-        key = ("" if until is None else machine, "" if whole else who)
+        transient = failure and failure.get("transport")
+        key = ("" if until is None and not transient else machine, "" if whole else who)
         avoid = {(m, p): [m, p, end, at] for m, p, end, at in hand.avoid if not m or not end or end > self.now}
-        avoid[key] = [*key, until or 0, self.now]
+        avoid[key] = [*key, None if transient else until or 0, self.now]
         ends_ = [*hand.ends, *([_its(its)] if tells else [])]
         return self.tells_ends(_notes(self.state, hand, next={}, avoid=list(avoid.values()), ends=ends_))
 
@@ -1256,6 +1299,9 @@ class _Go:
         model = f"{target['providerInstanceId']}/{target['model']}"
         because = f"because {CAUSES[its['code']]}" if its["code"] in CAUSES else ""
         about, ends_ = hand.about, [*hand.ends]
+        order: Row = {its["id"]: its.get("also", [])}
+        if "form" in its:
+            order["form"] = {its["id"]: its["form"]}
         with readings.writing(self.state) as db:
             ask = "SELECT id, state, reader, began FROM readings WHERE tip = ? AND state <> 'void'"
             was: tuple[str, str, str, float] | None = db.execute(ask, (hand.tip,)).fetchone()
@@ -1304,7 +1350,7 @@ class _Go:
                     json.dumps(ends_),
                     began,
                     self.now + SHORT_S,
-                    json.dumps({its["id"]: its.get("also", [])}),
+                    json.dumps(order),
                     hand.thread,
                     hand.tip,
                 ),
@@ -1342,9 +1388,13 @@ def _judged(stand: Row, one: Reading) -> Verdict | None:
         return Verdict(VOID, [], readings.FULL, stand["until"])
     if stand["stopped"]:
         return Verdict(VOID, [], readings.STOPPED)
+    if stand.get("transport"):
+        return Verdict(VOID, [], readings.DISCONNECTED)
+    if stand.get("empty"):
+        return Verdict(VOID, [], readings.EMPTY_REPLY)
     by, model = one.model.partition("/")[::2]
     child = readings.Child(one.id, stand["status"], "", one.reader, by, model, "", stand["began"], stand["answer"])
-    return readings.judged(child, one.tip, "")
+    return readings.judged(child, one.tip, "", one.form)
 
 
 class Wait(NamedTuple):

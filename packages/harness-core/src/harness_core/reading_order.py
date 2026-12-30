@@ -17,7 +17,6 @@ _REPAIR: Final = """\
 THIS IS A REPAIR. Do the steps of each earlier finding again, and say of each: gone, still there, or not real here.
 {points}
 Then use what the repair changed, and what that reaches."""
-_MORE: Final = " What in them is more than the repair you read like a finished piece."
 
 USE: Final = """\
 USE IT. `harness ways try {range}` lays out both versions (up to 3 min) and names the everyday questions that the new one answers \
@@ -76,7 +75,7 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
     what = [] if mine else [ASKED + (piece.asked + _CHECK if piece.asked else _NOT_WRITTEN)]
     if repair:
         points = "\n".join(f"- {one.partition(' ')[2]}" for one in repair.found)
-        what.append(_REPAIR.format(points=points) + (f" {unread}{_MORE}" if unread else ""))
+        what.append(f"{_REPAIR.format(points=points)} {readings.REPAIR_SCOPE} {unread}".rstrip())
     elif mine:
         what.append(f"Use what is new in it, and what that reaches. {unread}".rstrip())
     claims = desk.claims("", piece.seen, piece.unchecked, piece.different)

@@ -90,14 +90,16 @@ def _introduced(world: desk.World, me: Address, project: str, sender: Address) -
     return bool(source and source.project and source.root and source.project != project)
 
 
-def project(world: desk.World, me: Address, *, child: Address | None = None) -> set[str]:
+def project(world: desk.World, me: Address, *, child: Address | None = None, prompt: bool = False) -> set[str]:
     from harness_core import paths, radar
 
-    if not neighbours.switched_on() or me[0] != world.here or not who_hears.fresh(world, also=[me[1]]) or me not in world.states:
+    if not neighbours.switched_on() or me[0] != world.here:
+        return set()
+    if not (world.fresh if prompt else who_hears.fresh(world, also=[me[1]])) or me not in world.states:
         return set()
     names = {name for (here, name), (title, _) in world.titles.items() if here == world.here and title.casefold().startswith("captain · ")}
     names.update(who[1] for who, by in world.led.items() if who[0] == world.here and by == me and who not in world.titles)
-    places = words.places_of(names | {me[1]}, desk.HOOK_S)
+    places = words.places_of(names | {me[1]}, desk.HOOK_S, captains_for=me[1] if prompt else "")
     own = places.get(me[1])
     if not own or own.gone or not own.project or not own.root:
         return set()
@@ -122,13 +124,17 @@ def project(world: desk.World, me: Address, *, child: Address | None = None) -> 
     for name, (_, started) in (desk.begun(missing) if missing else {}).items():
         if started is not None:
             world.led[world.here, name] = started
+    changed = bool(missing)
     for name in same:
         who = world.here, name
         if not world.repos.get(who):
             world.repos[who] = repos
+            changed = True
         if who not in world.titles and places[name].gone:
             world.titles[who] = places[name].called, 0
-    world.known = None
+            changed = True
+    if changed or not prompt:
+        world.known = None
     if who_hears.unsaid(world, me):
         sender = world.led.get(me, desk.NOBODY)
         if not _owner(me[1], launched=sender != desk.NOBODY):

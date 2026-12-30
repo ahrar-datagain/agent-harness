@@ -1110,7 +1110,7 @@ def _first_commit(state: Path, changes: Collection[tuple[str, str, float, str]])
         db.execute("DELETE FROM desk_heirs WHERE old IN (SELECT value ->> 0 FROM json_each(?))", (rows,))
 
 
-def world(state: Path, here: str, wait: float = 1, *, discovered: bool = False) -> World:
+def world(state: Path, here: str, wait: float = 1, *, discovered: bool = False, prompt: str = "") -> World:
     from harness_core import who_hears
 
     found = World(here, time.time())
@@ -1135,9 +1135,14 @@ def world(state: Path, here: str, wait: float = 1, *, discovered: bool = False) 
         heirs[old] = new
     found.moved |= heirs
     _origins(found, wait)
-    who_hears.bring(found)
+    if prompt:
+        if not who_hears.fresh(found, prompt=prompt):
+            return found
+    else:
+        who_hears.bring(found)
     _pieces(state, found, wait)
-    _rests(found)
+    if not prompt:
+        _rests(found)
     _led_by(found)
     return found
 

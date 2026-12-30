@@ -190,6 +190,7 @@ class Reading(NamedTuple):
     also: tuple[str, ...] = ()
     replacement: str = ""
     receipt: str = ""
+    form: str = ""
 
     def counted(self) -> str:
         return _counted(self.found)
@@ -388,13 +389,26 @@ def writing(state: Path, wait: float = 5, reads: bool = False) -> Any:
     return migration_view.writing(state, store(state), wait, _DDL, reads)
 
 
-def orders(db: sqlite3.Connection, ids: Collection[str]) -> dict[str, tuple[float, str, tuple[str, ...]]]:
+class Order(NamedTuple):
+    handed: float = 0.0
+    ticket: str = ""
+    also: tuple[str, ...] = ()
+    form: str = ""
+
+
+FORM_SQL: Final = """CASE WHEN json_type(h.about, '$.order.form') IS NULL THEN ''
+    WHEN json_type(h.about, '$.order.' || r.id) = 'array' AND json_type(h.about, '$.order.form.' || r.id) = 'text'
+    THEN coalesce(nullif(h.about ->> ('$.order.form.' || r.id), ''), 'unknown') ELSE 'unknown' END"""
+
+
+def orders(db: sqlite3.Connection, ids: Collection[str]) -> dict[str, Order]:
     if not ids or not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():
         return {}
-    ask = """SELECT r.id, h.at, h.about ->> '$.ticket', h.about ->> '$.order'
+    ask = f"""SELECT r.id, h.at, h.about ->> '$.ticket',
+                    CASE WHEN json_type(h.about, '$.order.' || r.id) = 'array' THEN h.about -> ('$.order.' || r.id) END, {FORM_SQL}
              FROM json_each(?) k CROSS JOIN readings r ON r.id = k.value
              JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip WHERE json_valid(h.about)"""
-    return {id_: (at, ticket or "", tuple(json.loads(order or "{}").get(id_, ()))) for id_, at, ticket, order in db.execute(ask, (json.dumps([*ids]),))}
+    return {id_: Order(at, ticket or "", tuple(json.loads(also or "[]")), form) for id_, at, ticket, also, form in db.execute(ask, (json.dumps([*ids]),))}
 
 
 def _returns(db: sqlite3.Connection, rows: Sequence[Row]) -> list[Row]:
@@ -404,10 +418,10 @@ def _returns(db: sqlite3.Connection, rows: Sequence[Row]) -> list[Row]:
             latest.setdefault((row["thread"], row["unit"], row["reader"]), row["at"])
     if not latest or not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_findings'").fetchone():
         return []
-    ask = """
+    ask = f"""
         SELECT r.id, r.thread, r.unit, r.lead, r.repo, r.base, r.tip, r.round, r.at, r.state, r.reader, r.model,
                r.attempt, r.began, r.ended, r.until, r.target, h.at AS handed, json_extract(h.about, '$.order.' || r.id) AS placed,
-               h.about -> ('$.piece.mends.' || r.tip) AS marks
+               {FORM_SQL} AS form, h.about -> ('$.piece.mends.' || r.tip) AS marks
           FROM json_each(?) k CROSS JOIN readings first ON first.id = substr(k.value ->> 2, -8)
           CROSS JOIN readings r INDEXED BY readings_unit
             ON r.thread = k.value ->> 0 AND r.unit = k.value ->> 1 AND r.at BETWEEN first.at AND k.value ->> 3
@@ -485,7 +499,7 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
             found["returns"] = _returns(db, found["readings"])
             handed = orders(db, [one["id"] for one in found["readings"]])
             for one in found["readings"]:
-                one["handed"], one["ticket"], also = handed.get(one["id"], (0.0, "", ()))
+                one["handed"], one["ticket"], also, one["form"] = handed.get(one["id"], Order())
                 if also:
                     one["also"] = list(also)
             ask = """SELECT thread, tip, unit, lead, coalesce(json_extract(about, '$.said'), at) AS said,
@@ -507,7 +521,7 @@ def reported(machine: str, row: Row, shift: float) -> Reading:
         "model": model,
     }
     whose |= {name: row[name] + shift if row.get(name) else 0.0 for name in ("ended", "handed")}
-    about: Row = {"ticket": "", "replacement": "", "receipt": ""} | row | whose | {"also": tuple(row.get("also", ()))}
+    about: Row = {"ticket": "", "replacement": "", "receipt": "", "form": ""} | row | whose | {"also": tuple(row.get("also", ()))}
     return Reading(**{name: about[name] for name in Reading._fields})
 
 
@@ -831,7 +845,7 @@ def chosen(
     failed = {
         one.target["providerInstanceId"]
         for one in its.readings
-        if one.tip == piece.tip and one.state == VOID and one.why not in (GIVEN_UP, FULL, STOPPED, NEEDLESS) and not one.why.startswith(TAKEN)
+        if one.tip == piece.tip and one.state == VOID and one.why not in (GIVEN_UP, FULL, STOPPED, NEEDLESS, *TRANSIENT) and not one.why.startswith(TAKEN)
     }
     verdicts = [one for one in before if one.state in (GO, FIX)]
     latest = verdicts[-1] if verdicts else None
@@ -915,14 +929,11 @@ _REPAIR: Final = """\
 THIS IS A REPAIR, so answer two things.
 1. Each earlier point, yes or no, with the place. What may no longer stop the piece by the rule below goes under its heading.
 {points}
-2. Everything that uses the repaired part: search for it by its name, list each place, and say whether it still works.
-{made}No new hunt. What you see besides counts only if it may stop the piece."""
-_MADE: Final = "What was missing is newly made and no repair: look for faults in it, and assume that there are some until you have looked. "
-_REST: Final = "In all the rest: "
+2. Everything that uses the repaired part: search for it by its name, list each place, and say whether it still works."""
+REPAIR_SCOPE: Final = """\
+Read all new and changed work in full, including changes inside an amended commit. In unchanged work, check only the earlier findings \
+and what the repair affects."""
 _UNREAD: Final = "No reader of this piece has had these commits yet: {commits}."
-_NEW: Final = """\
-{unread} What repairs an earlier point in them belongs to 1 and 2. All else in them is new work and no repair: read it in full, look for \
-faults in it, and assume that there are some until you have looked. """
 _UNKNOWN: Final = """\
 Nobody could tell here which of its commits no reader has had yet. Look for them first, with `git log` and `git range-diff`."""
 
@@ -1034,10 +1045,9 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
         out.append(_NOT_IT if repair else f"{_NOT_IT}\n{_FAULTS}")
     if repair:
         points = _points(repair.found, bool(last))
-        made = _MADE if any(MISSING in one for one in repair.found) else ""
-        made += _NEW.format(unread=unread) if unread else ""
-        made += _REST if made else ""
-        out += ["", _REPAIR.format(points=points, made=made)]
+        out += ["", _REPAIR.format(points=points), REPAIR_SCOPE]
+        if unread:
+            out.append(unread)
     out += ["", f"The commit: {piece.tip}. What is new: {range_}"]
     if last and unread and not repair:
         out.append(f"{unread} Read them in full.")
@@ -1090,6 +1100,9 @@ def title(id_: str, unit: str, step: Step, writer: str = "") -> str:
 
 
 NOTHING: Final = "it ended without a verdict"
+EMPTY_REPLY: Final = "its completed reply was empty"
+DISCONNECTED: Final = "it ended with an error in the connection"
+TRANSIENT: Final = (EMPTY_REPLY, DISCONNECTED)
 NAMELESS: Final = "its FIX names nothing that stops the piece"
 FULL: Final = "its account is empty"
 _LIMIT: Final = re.compile(r"\b(?:quota|(?:rate|usage) limit)\b", re.IGNORECASE)
@@ -1134,9 +1147,24 @@ def _for_people(lines: list[str]) -> board.Shown:
     return board.Shown(people, rows=tuple(rows))
 
 
-def verdict(answer: str, id_: str, tip: str, *, complete: bool = False) -> Verdict:
+SHORT_FORM: Final = "short"
+ORDINARY_FORM: Final = "ordinary"
+UNKNOWN_FORM: Final = "the recorded review format is unknown"
+
+
+def short_order(form: str, answer: str) -> bool | None:
+    if form == "":
+        return f"## {TOO_MUCH}" in answer
+    return form == SHORT_FORM if form in (SHORT_FORM, ORDINARY_FORM) else None
+
+
+def verdict_lines(answer: str) -> tuple[list[str], list[tuple[int, re.Match[str]]]]:
     rows = [re.sub(r"[`*]", "", line).strip(" \t_>#-") for line in answer.splitlines()]
-    hits = [(n, hit) for n, row in enumerate(rows) if (hit := _VERDICT.fullmatch(row))]
+    return rows, [(n, hit) for n, row in enumerate(rows) if (hit := _VERDICT.fullmatch(row))]
+
+
+def verdict(answer: str, id_: str, tip: str, form: str = "", *, complete: bool = False) -> Verdict:
+    rows, hits = verdict_lines(answer)
     hits = [(n, hit) for n, hit in hits if hit[1] == id_]
     if not hits:
         return Verdict(VOID, [], NOTHING)
@@ -1146,23 +1174,25 @@ def verdict(answer: str, id_: str, tip: str, *, complete: bool = False) -> Verdi
     if hit[3] != tip:
         return Verdict(VOID, [], f"its verdict is about another commit, {hit[3][:12]}")
     found = [one for row in rows[at + 1 :] if (one := _FINDING.fullmatch(row)) and not one[2].startswith("<file:line>")]
-    open_ = [f"{one[1]} {threads.one_line(one[2], 600)}" for one in found if real(answer, one[2])]
+    if (short := short_order(form, answer)) is None:
+        return Verdict(VOID, [], UNKNOWN_FORM)
+    open_ = [f"{one[1]} {threads.one_line(one[2], 600)}" for one in found if real(short, one[2])]
     if hit[2] == "FIX" and not open_:
         return Verdict(VOID, [], NAMELESS)
     return Verdict(
         GO if hit[2] == "GO" and not open_ else FIX,
         open_ if complete else open_[:FOUND],
-        _beside(answer),
+        _beside(answer, short),
         shown=_for_people(answer.splitlines()[:at]),
     )
 
 
-def real(answer: str, finding: str, beside: bool = False) -> bool:
-    return f"## {TOO_MUCH}" not in answer or bool((_TWICE if beside else _REAL).search(finding))
+def real(short: bool, finding: str, beside: bool = False) -> bool:
+    return not short or bool((_TWICE if beside else _REAL).search(finding))
 
 
-def _beside(answer: str) -> str:
-    today, older = ([one for one in _under(answer, name) if real(answer, one, True)] for name in (SAME_DAY, OLDER))
+def _beside(answer: str, short: bool) -> str:
+    today, older = ([one for one in _under(answer, name) if real(short, one, True)] for name in (SAME_DAY, OLDER))
     today += _under(answer, TOO_MUCH)
     live = [threads.one_line(one.partition(" ")[2], 160) for one in older if one.startswith(WEIGHTS[0]) and not _WITH.search(one)]
     said = [
@@ -1214,7 +1244,7 @@ def children(mine: Address) -> list[Child]:
     return found
 
 
-def judged(child: Child, tip: str, here: str) -> Verdict | None:
+def judged(child: Child, tip: str, here: str, form: str) -> Verdict | None:
     if why := _FAILED.get(child.status):
         from harness_core import credential_text
 
@@ -1230,7 +1260,7 @@ def judged(child: Child, tip: str, here: str) -> Verdict | None:
         return Verdict(VOID, [], f"{why}: {said}" if known_ else why)
     if child.status != "completed":
         return None
-    return verdict(child.answer, child.id, tip)
+    return verdict(child.answer, child.id, tip, form)
 
 
 def show(state: Path, titles: Mapping[str, Verdict], now: float) -> None:
@@ -1251,6 +1281,7 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
     with migration_view.opened(store(state)) as db:
         ask = f"SELECT id, tip, began, state FROM readings WHERE thread = ? AND {STILL}"
         waits = {row[0]: row[1:] for row in db.execute(ask, (mine[1],))} if db else {}
+        issued = orders(db, waits) if db else {}
     if not waits:
         return []
     changed: list[tuple[Any, ...]] = []
@@ -1259,7 +1290,7 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
         if child.id not in waits:
             continue
         tip, began, was = waits[child.id]
-        said = judged(child, tip, mine[0])
+        said = judged(child, tip, mine[0], issued.get(child.id, Order()).form)
         state_, found, why, until, _ = said or Verdict(OPEN, [], "")
         if state_ != was or (said and was == OPEN) or not began:
             if said:

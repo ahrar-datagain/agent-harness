@@ -81,11 +81,11 @@ def recorded(found: list[str], expected: str) -> bool:
     return digest(historical) == expected
 
 
-def agrees(order: Order, id_: str, answer: str) -> bool:
+def agrees(order: Order, id_: str, answer: str, form: str = "") -> bool:
     votes = re.findall(r"VERDICT ([a-f0-9]{8}) (GO|FIX) ([a-f0-9]{40,64})", answer.replace("*", "").replace("`", ""))
     if votes != [(id_, order.state.upper(), order.tip)]:
         return False
-    verdict = readings.verdict(answer, id_, order.tip, complete=True)
+    verdict = readings.verdict(answer, id_, order.tip, form, complete=True)
     return verdict.state == order.state and recorded(verdict.found, order.findings)
 
 
@@ -206,6 +206,7 @@ def _matches(
     wanted: Mapping[str, str],
     roots: Collection[str] = (),
     *,
+    form: str = "",
     remote: str = "",
     original_unit: str = "",
     tickets: Mapping[str, str] | None = None,
@@ -216,6 +217,8 @@ def _matches(
         due = section != readings.OLDER
         part = _targets(pieces.below(clean, section), remote)
         for item in older_read.entries(part, due, set(), [], out=section == readings.TOO_MUCH):
+            if form == readings.SHORT_FORM and not item.out and not readings.real(True, f"{item.what} {item.day}", True):
+                continue
             if item.base and not (order.tip if due else order.base).startswith(item.base):
                 continue
             what = item.what[:3000]
@@ -244,6 +247,10 @@ def answered(ask: Row, state: Path | None = None) -> Row:
     if ask["machine"] != threads.machine():
         return {}
     orders = {id_: Order(*row) for id_, row in ask["orders"].items()}
+    forms: dict[str, str] = ask.get("forms", {})
+    reply: Row = {"request": digest(ask)}
+    if forms:
+        reply["forms"] = forms
     names = {one.thread for one in orders.values() if one.thread.startswith(readings.OURS)}
     with (
         t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract",)) as db,
@@ -299,7 +306,8 @@ def answered(ask: Row, state: Path | None = None) -> Row:
         last = id_
         if ask.get("history"):
             records.setdefault(id_, []).append([run, prompt, answer])
-        if not agrees(order, id_, answer):
+        form = forms.get(id_, "")
+        if not agrees(order, id_, answer, form):
             continue
         remote = original_unit = ""
         identified = order.project == project or order.project == "" and len(offered) == 1
@@ -315,6 +323,7 @@ def answered(ask: Row, state: Path | None = None) -> Row:
             answer,
             ask["wanted"],
             (root, checkout, local, remote),
+            form=form,
             remote=remote,
             original_unit=original_unit,
             tickets=ask.get("tickets"),
@@ -325,18 +334,18 @@ def answered(ask: Row, state: Path | None = None) -> Row:
             stamp = digest([stamp, issued[id_], assigned[name]])
         found[id_] = [[number, stamp] for number in matches]
     if ask.get("history"):
-        return {"request": digest(ask), "records": {key: records[key] for key in found if key in records}, "last": last, "assignment": ask.get("assignment")}
+        return {**reply, "records": {key: records[key] for key in found if key in records}, "last": last, "assignment": ask.get("assignment")}
     return {
-        "request": digest(ask),
+        **reply,
         "matches": {key: value for key, value in found.items() if value},
         "issued": sorted(confirmed),
         "unique_project": len(offered) == 1,
     }
 
 
-_ORDERS: Final = """
+_ORDERS: Final = f"""
     SELECT r.id, r.thread, r.repo, r.base, r.tip, r.state, r.reader, r.began, r.ended, r.target, r.found,
-           h.about ->> '$.project', h.about ->> '$.ticket', h.at, h.about ->> '$.said', h.lead, h.unit, r.at, h.about ->> '$.piece.folder'
+           h.about ->> '$.project', h.about ->> '$.ticket', h.at, h.about ->> '$.said', h.lead, h.unit, r.at, h.about ->> '$.piece.folder', {readings.FORM_SQL}
       FROM json_each(?) k CROSS JOIN readings r ON r.repo = k.value AND r.at >= ?2 AND r.state IN ('go','fix')
       JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip AND h.unit = r.unit AND h.lead = r.lead
      WHERE json_valid(h.about) AND h.about ->> '$.piece.repo' = r.repo AND h.about ->> '$.piece.tip' = r.tip
@@ -469,6 +478,7 @@ def recover(
     by: defaultdict[Key, dict[str, Order]] = defaultdict(dict)
     originals: Row = {}
     folders: Row = {}
+    forms: dict[str, str] = {}
     tickets = {(one.repo, one.ticket) for one in board.values() if one.id in wanted and one.repo}
     historical = {one.repo for one in board.values() if one.id in wanted and one.repo and one.weight == "MEDIUM"}
     peers: dict[str, str] = {}
@@ -479,7 +489,7 @@ def recover(
     past: dict[str, tuple[str, _Hand, float]] = {}
     copies = Counter(row[4] for row in rows)
     for row in rows:
-        id_, writer, repo, base, tip, vote, reader, began, ended, raw, found, project, ticket, _, said, lead, unit, _, folder = row
+        id_, writer, repo, base, tip, vote, reader, began, ended, raw, found, project, ticket, _, said, lead, unit, _, folder, form = row
         if copies[tip] != 1:
             continue
         if (repo, project) not in projects:
@@ -501,7 +511,9 @@ def recover(
             and _root(folder)
         ):
             candidates[id_] = given
-        originals[id_] = repo, writer, reader, tip, project, digest(row)
+        if form:
+            forms[id_] = form
+        originals[id_] = repo, writer, reader, tip, project, digest(row if form else row[:-1])
     issued: dict[str, _Proof] = {}
     with suppress(*readings.broken()):
         issued = _issued(state, world.here, candidates, past)
@@ -509,11 +521,15 @@ def recover(
     for (machine, scope), orders in by.items():
         needed = {number: mark for number, mark in wanted.items() if (scope, number) in requested}
         request: Row = {"machine": machine, "repo": scope, "orders": orders, "wanted": needed}
+        if issued_forms := {key: forms[key] for key in orders if key in forms}:
+            request["forms"] = issued_forms
         if machine == world.here:
             request["folders"] = {key: folders[key] for key in orders if key in folders}
         elif verified := {key: issued[key].stamp for key in orders if key in issued}:
             request["issued"] = verified
-            if same_day := {key: (candidates[key].unit, issued[key].same_day) for key in verified if issued[key].same_day and scope in historical}:
+            if same_day := {
+                key: (candidates[key].unit, issued[key].same_day) for key in verified if key not in forms and issued[key].same_day and scope in historical
+            }:
                 request["same_day"] = same_day
             request["tickets"] = {key: board[key].ticket for key in needed if board[key].repo == scope}
         proof = there(machine, {"do": "reader-stands", "readers": [], "evidence": request}).get("evidence", {})
@@ -527,6 +543,8 @@ def recover(
                 return {}
             if id_ in confirmed and not orders[id_].project and proof.get("unique_project") is not True:
                 return {}
+            if id_ in issued_forms and proof.get("forms") != issued_forms:
+                continue
             repo, writer, reader, tip, project, stamp = originals[id_]
             for number, reply in answers:
                 if number not in needed or not reply or requested.get((repo, number)) != {project}:
@@ -562,7 +580,7 @@ def history(
         rows = db.execute(sql, (json.dumps([old.repo]), now - readings.KEPT_S, "\t".join(old.reader))).fetchall()
     orders: dict[str, Order] = {}
     for row in rows:
-        id_, writer, repo, base, tip, vote, reader, began, ended, raw, found, project, ticket, _, _, lead, unit, _, _ = row
+        id_, writer, repo, base, tip, vote, reader, began, ended, raw, found, project, ticket, _, _, lead, unit, _, _, _ = row
         if (
             project != hand.about.get("project")
             or not project
@@ -587,7 +605,11 @@ def history(
             request["replacement"] = old.id
             assignment.append(replacement)
         request["assignment"] = digest(assignment)
+    if forms := {row[0]: row[-1] for row in rows if row[-1]}:
+        request["forms"] = forms
     reply = there(machine, {"do": "reader-stands", "readers": [], "evidence": request}).get("evidence", {})
+    if reply.get("forms") != request.get("forms"):
+        return ""
     if (
         reply.get("assignment") != request.get("assignment")
         or reply.get("request") != digest(request)

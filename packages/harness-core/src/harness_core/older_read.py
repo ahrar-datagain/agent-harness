@@ -180,11 +180,15 @@ def entries(part: str, due: bool, known: set[str], wrong: list[str], *, out: boo
         yield one._replace(what=f"Nobody needs this, so it goes out again: {one.what}", out=True) if out else one
 
 
-def parse(text: str, file: bool = False, own: bool = True) -> Report:
+def parse(text: str, file: bool = False, own: bool = True, *, reading: readings.Reading | None = None, manual: bool = False) -> Report:
     said = read_words.said(text, own)
     ready = {one.line for one in said} | {*read_words.odd(text)}
     text = "\n".join("" if n in ready and not _STAYS.match(line) else line for n, line in enumerate(text.split("\n"), 1))
     clean = pieces.prose(text)
+    if not reading and (file or manual):
+        short = any(line.rstrip() == f"## {readings.TOO_MUCH}" for line in clean.splitlines())
+    elif (short := readings.short_order(reading.form if reading else "", text)) is None:
+        return Report(None, [], [readings.UNKNOWN_FORM])
     parts = [pieces.below(clean, one) for one in (readings.OLDER, readings.SAME_DAY, readings.TOO_MUCH)]
     head = None
     if file:
@@ -202,7 +206,7 @@ def parse(text: str, file: bool = False, own: bool = True) -> Report:
     wrong: list[str] = []
     for part, due, out in zip(parts, (False, True, True), (False, False, True), strict=True):
         for one in entries(part, due, known, wrong, out=out):
-            if out or readings.real(text, f"{one.what} {one.day}", True):
+            if out or readings.real(short, f"{one.what} {one.day}", True):
                 found.append(one)
             else:
                 wrong.append(
