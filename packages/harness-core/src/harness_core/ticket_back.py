@@ -214,7 +214,7 @@ def instruction_ids(what: str, address: Address) -> tuple[str, str]:
     return urlsafe_b64encode(bytes.fromhex(key)).decode().rstrip("="), key[:6]
 
 
-def hands(state: Path, world: desk.World, who: Sequence[Address], what: str, text: str, now: float) -> list[str]:
+def hands(state: Path, world: desk.World, who: Sequence[Address], what: str, text: str, now: float, *, restart: tuple[str, float] | None = None) -> list[str]:
     if not who:
         return []
     digest = kept_messages._digest(text)  # pyright: ignore[reportPrivateUsage]
@@ -226,10 +226,20 @@ def hands(state: Path, world: desk.World, who: Sequence[Address], what: str, tex
     with kept_messages._writing(state) as db:  # pyright: ignore[reportPrivateUsage]
         saved = db.execute(
             """SELECT id, machine, dest FROM kept_out WHERE id IN (SELECT value FROM json_each(?))
-               AND (length(id) > 6 OR (thread = '' AND digest = ?))""",
-            (json.dumps([*ids.values(), *short_ids.values()]), digest),
+               AND (length(id) > 6 OR (thread = '' AND digest = ?))
+               UNION ALL SELECT NULL, '', '' FROM kept WHERE name = ? AND CAST(said AS REAL) > ?""",
+            (
+                json.dumps([*ids.values(), *short_ids.values()]),
+                digest,
+                f"ticket-withdrawn:{restart[0]}" if restart else None,
+                restart[1] if restart else None,
+            ),
         )
-        known = {id_: threads.follow(world.moves, (machine, thread)) for id_, machine, thread in saved}
+        known: dict[str, Address] = {}
+        for id_, machine, thread in saved:
+            if id_ is None:
+                return []
+            known[id_] = threads.follow(world.moves, (machine, thread))
         for address, short in short_ids.items():
             if ids[address] in known:
                 continue
@@ -239,13 +249,41 @@ def hands(state: Path, world: desk.World, who: Sequence[Address], what: str, tex
             else:
                 rows.append((ids[address], *target))
         if rows:
+            batch = json.dumps(rows)
             db.execute(
                 """INSERT INTO kept_out(id, thread, machine, dest, digest, text, wrote, due, how, why, told)
                    SELECT value ->> 0, '', value ->> 1, value ->> 2, ?1, ?2, ?3, ?3, ?4, '', ?5 FROM json_each(?6)""",
-                (digest, text, now, kept_messages.OPEN, kept_messages.LATE, json.dumps(rows)),
+                (digest, text, now, kept_messages.OPEN, kept_messages.LATE, batch),
             )
+            if restart is not None:
+                key, marked = restart
+                db.execute(
+                    """INSERT OR REPLACE INTO kept(name, at, said)
+                       SELECT ? || (value ->> 0), ?, json_array(value ->> 0, ?) FROM json_each(?)""",
+                    (f"ticket-restart:{key}:", marked, digest, batch),
+                )
     migration_view.away("from harness_core.kept_messages import goes; goes()")
     return [ids[address] for address in who]
+
+
+def withdraw_restarts(
+    state: Path, world: desk.World, rows: Mapping[str, Row], latest: Mapping[str, float], marks: Mapping[str, set[float]], tracked: set[str], now: float
+) -> None:
+    legacy: dict[str, list[tuple[str, Address, bool]]] = {}
+    for key, at in latest.items():
+        row = rows[key]
+        if not row.get("thread"):
+            continue
+        address = row["machine"], row["thread"]
+        target = threads.follow(world.moves, address)
+        for mark in (row["marked"], row.get("restart", {}).get("at"), *marks.get(key, ())):
+            if mark is not None and mark < at:
+                for id_ in instruction_ids(f"restart:{key}:{mark}", address):
+                    legacy.setdefault(id_, []).append((key, target, True))
+        if row["marked"] < at:
+            for id_ in instruction_ids(f"start:{key}:{row['since']:.0f}", address):
+                legacy.setdefault(id_, []).append((key, target, False))
+    kept_messages.withdraw_restarts(state, world, latest, legacy, tracked, now)
 
 
 def to_lead(state: Path, one: Row, why: str, folder: Path | None) -> bool:
