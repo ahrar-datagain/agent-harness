@@ -185,6 +185,9 @@ def entries(part: str, due: bool, known: set[str], wrong: list[str], *, out: boo
 
 
 _MEASUREMENT: Final = re.compile(r"[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?(?:%| \w+)?")
+_UNOBSERVED: Final = frozenset(
+    "could may might should will would maybe perhaps possibly probably presumably likely unlikely guess guessed untested unobserved tbd todo".split()
+)
 
 
 def _reproduced(one: Finding, base: str) -> bool:
@@ -204,16 +207,18 @@ def _reproduced(one: Finding, base: str) -> bool:
                 value = json.loads(value.removeprefix("OUTPUT "))
             except json.JSONDecodeError:
                 return False
-        elif label == "OBSERVED" and not _MEASUREMENT.fullmatch(value):
-            if not re.fullmatch(r"\w+|HTTP \d{3}|exit \d+", value):
-                return False
-            if value.upper() in (*labels, "OUTPUT") or value.lower() in {"maybe", "might", "would", "possibly", "untested"}:
-                return False
         payload = value.strip(" `'\"‘’“”").strip()
         if literal and not payload:
             payload = value.strip()
         if name != label or not payload or payload.startswith("<"):
             return False
+        if not literal:
+            word = payload.strip(" *_:.")
+            if word.upper() in (*labels, "OUTPUT"):
+                return False
+            if label == "OBSERVED" and not _MEASUREMENT.fullmatch(value):
+                if not re.fullmatch(r"\w+|HTTP \d{3}|exit \d+", value) or not word or word.lower() in _UNOBSERVED:
+                    return False
         if label in ("INPUT", "ACTION") and not re.search(r"\w", payload):
             return False
         values.append(payload.replace(",", "") if _MEASUREMENT.fullmatch(payload) else payload)
