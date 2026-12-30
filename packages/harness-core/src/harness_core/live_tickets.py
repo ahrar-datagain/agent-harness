@@ -140,7 +140,7 @@ def _tickets(state: Path, parts: Sequence[_Range], at: float) -> list[str]:
         except _BROKEN:
             lines.append("  A repository's release evidence is incomplete. Its ticket coverage is unverified.")
     if not tips:
-        return lines or ["  No changed repository commits in the recorded release."]
+        return lines
     try:
         world = desk.world(state, threads.machine())
         for line in world.lines:
