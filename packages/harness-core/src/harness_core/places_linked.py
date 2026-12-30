@@ -38,19 +38,13 @@ def native_models(config: paths.HarnessPaths) -> Row:
     return {}
 
 
-def constrained(offer: Row, physical: object) -> Row:
-    if not physical:
-        return offer
-    data = cast(list[object], physical) if isinstance(physical, list) else []
-    if len(data) != 3:
+def constrained(offer: Row, physical: object, now: float) -> Row:
+    incoming = machine_table.physical(physical, now)
+    if not incoming:
         raise Stays("no verified host measurements")
-    cpu, memory, active = machine_table.number(data[0], 100), machine_table.number(data[1]), data[2]
-    if cpu is None or memory is None or type(active) is not int or active < 0:
-        raise Stays("invalid host measurements")
-    sample = dict(offer["host"])
-    sample["cpu_pct"] = max(sample.get("cpu_pct", 0), cpu)
-    sample["memory_free_gb"] = min(sample.get("memory_free_gb", memory), memory)
-    return offer | {"host": sample, "memory": min(memory, offer["memory"]) if offer["memory"] >= 0 else memory, "physical": data}
+    if machine_table.physical(offer.get("physical"), now).get("at", 0) > incoming["at"]:
+        return offer
+    return offer | {"physical": physical}
 
 
 def answer(config: paths.HarnessPaths) -> Row:
@@ -151,13 +145,11 @@ def _report(name: str, row: Mapping[str, Any], result: Row, links: Mapping[str, 
         if not link.host or not matches or link.windows != bool(row.get("shell")):
             return {}
     info = result["offer"]
-    projects: list[Row] = []
+    physical: list[float] = []
     if native:
         if result["id"] == target or not allowed:
             return {}
-        projects = places_native.projects(machines.reach(row), target, allowed, timeout=12)
-        if not projects:
-            return {}
+        projects, physical = places_native.projects(machines.reach(row), target, allowed, timeout=12)
         info = info | result["native"] | {"projects": projects}
     else:
         info = info | {"projects": [p for p in info["projects"] if p["repos"] and allowed.keys() >= set(p["repos"])]}
@@ -166,7 +158,7 @@ def _report(name: str, row: Mapping[str, Any], result: Row, links: Mapping[str, 
     if not offer or not offer.get("host", {}).get("id") or not 0 <= now - offer["host"].get("at", 0) < machine_sample.STALE:
         return {}
     if native:
-        offer = constrained(offer, projects[0]["physical"])
+        offer = constrained(offer, physical, now)
         offer["running"], offer["readers"] = offer["physical"][2], 0
         offer["native"] = result["id"]
     else:
@@ -224,11 +216,11 @@ def refresh(config: paths.HarnessPaths) -> None:
             except _ERRORS:
                 pass
     with neighbours.writing(config.state) as db:
-        if denied:
-            for key, prior in migration_view.kept(db, "connected").get("connected", {}).items():
-                if key in missing and (prior.get("name"), prior.get("route")) in denied:
-                    saved = prior | {"at": 0, "unavailable": prior.get("unavailable", prior["at"])}
-                    received.setdefault(key, saved if prior["at"] <= began else prior)
+        for key, prior in migration_view.kept(db, "connected").get("connected", {}).items():
+            native = prior.get("offer", {}).get("native") and prior.get("name") in candidates
+            if key in missing and (native or (prior.get("name"), prior.get("route")) in denied):
+                saved = prior | {"at": 0, "unavailable": prior.get("unavailable", prior["at"])}
+                received.setdefault(key, saved if prior["at"] <= began else prior)
         neighbours_list.keep(db, time.time(), connected=received)
 
 
@@ -247,20 +239,22 @@ def expand(db: Any, world: neighbours_list.World) -> None:
         world.machines.setdefault(key, (link.label, 0, 0))
         if key in world.offers or link.access != "full-access":
             continue
-        row = connected.get(key)
-        if row and "unavailable" in row:
-            world.unread.setdefault(key, []).append("the machine could not read its local placement data")
+        if not (row := connected.get(key)):
             continue
-        if row and 0 <= now - row["at"] < machine_sample.STALE:
-            offer = row["offer"]
-            if guest := offer.get("native"):
-                current = world.offers.get(guest)
-                if offer.get("via_wsl") and not current:
-                    continue
-                if current and current.get("host", {}).get("id") != offer["host"]["id"]:
-                    continue
-                if current:
-                    world.offers[guest] = constrained(current, offer["physical"])
+        fresh = "unavailable" not in row and 0 <= now - row["at"] < machine_sample.STALE
+        offer = row["offer"]
+        if guest := offer.get("native"):
+            current = world.offers.get(guest)
+            if offer.get("via_wsl") and not current:
+                continue
+            if current and current.get("host", {}).get("id") != offer["host"]["id"]:
+                continue
+            if current:
+                world.offers[guest] = current | {"physical": offer.get("physical", []) if fresh else []}
+            fresh = fresh and bool(machine_table.physical(offer.get("physical"), now))
+        if "unavailable" in row:
+            world.unread.setdefault(key, []).append("the machine could not read its local placement data")
+        if fresh:
             world.machines[key] = link.label, row["at"], row["at"]
             world.offers[key] = offer
             world.routes[key] = row["name"], row["auto"], row["route"]
@@ -298,6 +292,14 @@ def check(key: str) -> None:
         raise Stays("the current T3 link no longer permits this start")
 
 
+def measurements(config: paths.HarnessPaths, machine: str) -> Row:
+    with neighbours.opened(config.state) as db:
+        if not db:
+            raise Stays("no current list of destinations")
+        offer = neighbours_list.placement(db).offers.get(machine, {})
+    return {"physical": offer["physical"]} if "physical" in offer else {}
+
+
 def read(config: paths.HarnessPaths, machine: str, ask: Row) -> Row:
     from harness_core import handed, places_files, places_trip
 
@@ -322,6 +324,8 @@ def read(config: paths.HarnessPaths, machine: str, ask: Row) -> Row:
             if places_files.has_secret(json.dumps(evidence).encode()):
                 raise Stays("the review includes private material")
         if ask["do"] == "reader-begins":
+            if "physical" in world.offers[machine]:
+                ask = ask | {"physical": world.offers[machine]["physical"]}
             repo, project = ask["repo"], ask["new"]["project"]
             if places_files.has_secret(ask["new"]["text"].encode()):
                 raise Stays("the review includes private material")
@@ -339,7 +343,7 @@ def read(config: paths.HarnessPaths, machine: str, ask: Row) -> Row:
                 "reading": True,
                 "start": {repo: ask["tip"]},
                 "branch": "",
-                "allow_busy": True,
+                "physical": world.offers[machine].get("physical"),
             }
             if ask.get("goes_on") and not ask.get("successor") and (prior := ask.get("prior")) and prior.get("thread") == ask["new"]["thread"]:
                 transfer["prior"] = prior

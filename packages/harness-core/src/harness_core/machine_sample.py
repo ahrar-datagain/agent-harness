@@ -13,6 +13,7 @@ from harness_core.errors import HarnessError
 type Row = dict[str, Any]
 PERIOD: Final = 60
 STALE: Final = 300
+FULL_PERCENT: Final = 80
 _GIB: Final = 1 << 30
 _STATE: Final = "machine.json"
 _MISSING: Final = (OSError, ValueError, LookupError, TypeError, OverflowError)
@@ -210,6 +211,10 @@ def _space(space: os.statvfs_result) -> Row:
     }
 
 
+def remaining(free: float, total: float, minimum: float = 0) -> float:
+    return free - max(minimum, total * (100 - FULL_PERCENT) / 100)
+
+
 def _read(home: Path) -> Row:
     row: Row = {"cores": os.cpu_count() or 1, "at": time.time()}
     ticks: Row = {"clock": time.monotonic()}
@@ -304,12 +309,15 @@ def _report(config: paths.HarnessPaths, sample: Row) -> Row:
         return row | {"host_error": error.code, "cutoff_error": str(error)}
     if volume is not None:
         row["disk_backed"] = True
+        if "microsoft" in os.uname().release.lower():
+            row["windows_host"] = True
+        floor = limits.get("cutoffs", {}).get("disk_free_gb", (0, 0))[1]
         space = backing_space(volume)
         backing = _space(space) if space is not None else {}
-        if not backing or type(row.get("disk_free_gb")) not in (int, float):
+        if not backing or type(row.get("disk_free_gb")) not in (int, float) or not row.get("disk_total_gb"):
             row.pop("disk_free_gb", None)
             row.pop("disk_total_gb", None)
-        elif backing["disk_free_gb"] < row["disk_free_gb"]:
+        elif remaining(backing["disk_free_gb"], backing["disk_total_gb"], floor) < remaining(row["disk_free_gb"], row["disk_total_gb"], floor):
             row.update(backing)
     return row | limits
 

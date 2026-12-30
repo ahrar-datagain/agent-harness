@@ -24,6 +24,7 @@ from harness_core import (
     places,
     places_files,
     start_provider,
+    t3_runs,
     threads,
     ticket_back,
     ticket_of,
@@ -230,6 +231,20 @@ def _changes(key: str, by: str, text: str) -> str:
     return f"{by} wants the order for {key} changed before it is built:\n\n{_quoted(text)}\n\nChange `{ORDER}`, all of it as it is then to be built. What they ask is answered in it as well. If you leave something of this out, say why in it, among what stays as it is. Then end your turn, and it goes into the ticket again."
 
 
+def _begun(thread: str) -> bool:
+    runs = "orchestration_v2_projection_runs"
+    columns = {runs: {"thread_id": "TEXT", "status": "TEXT", "payload_json": "TEXT"}}
+    with t3_runs.table_reader(columns, {}, functions=("json_extract",)) as db:
+        return (
+            db.execute(
+                f"""SELECT 1 FROM {runs} WHERE thread_id = ?
+                AND (status <> 'interrupted' OR json_extract(payload_json, '$.startedAt') IS NOT NULL) LIMIT 1""",
+                (thread,),
+            ).fetchone()
+            is not None
+        )
+
+
 def begins(state: Path, said: Row) -> Row:
     new = move_t3.New(**said["new"])
     lead: list[str] = said["lead"]
@@ -238,6 +253,11 @@ def begins(state: Path, said: Row) -> Row:
     if said.get("machine") and said["machine"] != threads.machine():
         return {"ok": True, "how": "later", "why": "There is no way from here to the machine that has its program."}
     config, now = paths.resolve(), time.time()
+    try:
+        if _begun(new.thread):
+            return {"ok": True, "how": "there", "why": ""}
+    except neighbours.broken():
+        return {"ok": True, "how": "later", "why": "The previous start could not be checked."}
     wish = start_provider.read(config, now)
     if wish.required or said.get("required"):
         wait = {"ok": True, "how": "later", "why": _NO_WRITER, "unavailable": True}
@@ -251,6 +271,10 @@ def begins(state: Path, said: Row) -> Row:
             return wait
         if not eligible or eligible != requested:
             return wait
+    try:
+        places.confirm_ticket(config, new.order, new.model, now, said.get("physical"))
+    except (places_files.Stays, *neighbours.broken()) as exc:
+        return {"ok": True, "how": "later", "why": _reason(exc), "unavailable": True}
     with desk.writing(state) as db:
         row = (new.thread, "\t".join(desk.address(*lead)) if lead else "", now)
         db.execute("INSERT OR IGNORE INTO desk_led(thread, lead, at) VALUES(?, ?, ?)", row)
@@ -871,7 +895,7 @@ class Starts:
         try:
             machine = here
             if here not in found:
-                machine, model = places.remote_project(self.config, all_, here, found, model, now, provider)
+                machine, model = places.remote_project(self.config, all_, here, found, model, now, provider, reservation=f"harness:ticket:{number}")
         except (places_files.Stays, *neighbours.broken()) as exc:
             return {}, f"No confirmed place for its agent. {_reason(exc)}"
         project = found[machine]
@@ -889,6 +913,7 @@ class Starts:
                 lead[1] if lead else MADE,
                 now,
                 pinned=pinned and not wish.required,
+                reservation=f"harness:ticket:{number}",
             )
             inside = _table(_table(said).get("hookSpecificOutput"))
             call = _table(inside.get("updatedInput"))
@@ -922,6 +947,8 @@ class Starts:
         if isinstance(model.get("options"), dict):
             model = model | {"options": [{"id": k, "value": v} for k, v in model["options"].items()]}
         ask_ = {"do": "ticket-thread", "new": row["new"] | {"model": model}, "lead": row["leads"], "machine": row["machine"]}
+        if physical := self.offers().offers.get(row["machine"], {}).get("physical"):
+            ask_["physical"] = physical
         if wish.required:
             ask_["required"] = wish.provider
         try:

@@ -51,7 +51,7 @@ BULK: Final = "create_threads"
 MATCHER: Final = f"^mcp__t3[-_]code([-_]direct)?__({LAUNCH}|{DELEGATE})$"
 PER_AGENT: Final = 0.35
 NEAR: Final = 0.1
-BUSY: Final = 1.0
+BUSY: Final = machine_sample.FULL_PERCENT / 100
 READER_LIMIT: Final = 80
 FULL: Final = 97
 TIGHT: Final = 90
@@ -76,6 +76,10 @@ class _Unknown(Stays):
     pass
 
 
+class _NoRoom(Stays):
+    pass
+
+
 class _Order(NamedTuple):
     call: Row
     strategy: Row
@@ -96,6 +100,7 @@ def decide(
     deadline: float = float("inf"),
     *,
     pinned: bool = False,
+    reservation: str = "",
 ) -> Row | None:
     tool = str(payload.get("tool_name", ""))
     if re.fullmatch(MATCHER, tool) or re.fullmatch(rf"mcp__t3[-_]code__{BULK}", tool):
@@ -117,7 +122,7 @@ def decide(
     if tool == BULK:
         answer = _direct(config, wish, tool, call, thread, now, pinned=pinned)
     else:
-        answer = _decide(config, payload, tool, call, thread, now, deadline, wish, pinned=pinned)
+        answer = _decide(config, payload, tool, call, thread, now, deadline, wish, pinned=pinned, reservation=reservation)
     notice = wish.warning
     if not pinned and (latest := start_provider.read(config, time.time())).all_projects and latest != wish:
         return _context(_wait(latest.provider))
@@ -264,6 +269,7 @@ def _direct(
     try:
         helper = tool != LAUNCH
         here, world = "", World({})
+        held: dict[str, Row] = {}
         with neighbours.opened(config.state) as db:
             if db:
                 saved = migration_view.kept(db, "here", "placed")
@@ -272,8 +278,11 @@ def _direct(
                     request["previous"] = old, here
                     return None
                 world = neighbours_list.placement(db)
+                held = reservations(db, now)
         _local_sample(config, world, here)
         ratings = machine_table.by_destination(world.offers, now)
+        pending = promises(ratings, held.values())
+        counts = processor_counts(world, now, ratings, running(world)) + pending
         own, parent = threads.about(thread)
         instance = parent.get("instanceId", "")
         projects = {(m, p["id"]) for m, offer in world.offers.items() for p in offer.get("projects", ()) if wish.covers(p["repos"])}
@@ -315,11 +324,11 @@ def _direct(
                 requested = requested | {"model": default or ""}
             empty = bool(by and exhausted(said, by, requested["model"], now))
             shared_here = helper and machine == here and one.get("isolation") != "worktree"
-            full = not shared_here and ratings.get(machine, {}).get("state") == "full"
+            full = not shared_here and machine in ratings and room(world.offers[machine], ratings[machine], counts[machine], pending[machine])
             target = _same(said, requested, now, choice.provider if choice.required else "") if empty and not pinned else {}
             if not target and (choice.provider or empty and not pinned and not goes_on.stays(one.get("title", ""))):
                 target = writer(said, choice.provider, now, "" if empty else instance, requested, required=choice.required)
-            reason = "it is full" if full else f"{by} has no room" if empty else ""
+            reason = f"it has no room ({full})" if full else f"{by} has no room" if empty else ""
             if choice.required and not target:
                 reason = reason or f"there is no confirmed room for {choice.provider}"
                 unconfirmed = True
@@ -327,7 +336,7 @@ def _direct(
                 warning = f"{choice.provider} is unavailable for new work here."
             if reason:
                 where = world.machines[machine][0] if machine in world.machines else "This machine"
-                if request is not None and not shared_here:
+                if request is not None and not shared_here and not (full and "environmentId" in dest and not empty):
                     request.setdefault("redirect", f"{where} cannot take this start because {reason}.")
                 if empty and target:
                     location = "here" if machine == here else f"on {where}"
@@ -361,6 +370,7 @@ def _decide(
     wish: start_provider.Preference,
     *,
     pinned: bool = False,
+    reservation: str = "",
 ) -> Row | None:
     end = min(deadline, time.monotonic() + 14) - 1
     asked = str(call.get("clientRequestId") or "")
@@ -410,6 +420,8 @@ def _decide(
     def unchanged(why: str) -> Row | None:
         if request.get("redirect"):
             return direct or _context(request["redirect"])
+        if auto:
+            return _context(_refusal(why, 0))
         return answer(staying(request | {"unknown": why}), "")
 
     if previous := request.pop("previous", None):
@@ -471,10 +483,14 @@ def _decide(
         if time.monotonic() >= end:
             raise Stays("no time left to check another machine")
         order = _Order(call, strategy, route, worktree, parent, here, now, end, pinned)
-        request["reservation"] = places_trip.key(now)
+        request["reservation"] = reservation or places_trip.key(now)
         row = _place(config, order, thread, all_, ways, missing, request, wish)
+    except _NoRoom as no:
+        with suppress(*neighbours.broken()):
+            release(config, request.get("reservation", ""))
+        return _context(str(no))
     except _Unknown as no:
-        if request.get("redirect") or not here:
+        if auto or not here:
             return unchanged(str(no))
         row = {"to": here, "unknown": str(no)}
     except (Stays, shared.No) as no:
@@ -684,13 +700,13 @@ def account(said: Row, instance: str, model: str, now: float, limit: int = FULL)
 
 
 def running(all_: World, *, readers: bool = False) -> Counter[str]:
-    counts = Counter({m: o["readers" if readers else "running"] for m, o in all_.offers.items() if "running" in o})
+    counts = Counter({m: o.get("readers" if readers else "running", 0) for m, o in all_.offers.items()})
     if readers:
         from harness_core import goes_on
 
-        counts.update(m for (m, _), row in all_.people.items() if row["state"] in (*_RUNS, "waiting", "queued") and goes_on.reads(row["title"]))
+        counts |= Counter(m for (m, _), row in all_.people.items() if row["state"] in (*_RUNS, "waiting", "queued") and goes_on.reads(row["title"]))
     else:
-        counts.update(m for (m, _), row in all_.people.items() if row["state"] in _RUNS)
+        counts |= Counter(m for (m, _), row in all_.people.items() if row["state"] in _RUNS)
     return counts
 
 
@@ -702,24 +718,29 @@ def processor_counts(
     pending: Collection[Row] = (),
 ) -> Counter[str]:
     counts = Counter({m: n for m, n in runs.items() if m in all_.machines and now - all_.machines[m][2] <= neighbours_place.FRESH_S})
-    counts.update(row["to"] for row in pending)
-    return _on_hosts(ratings, counts)
+    guests = {offer["native"] for offer in all_.offers.values() if offer.get("native")}
+    for machine, offer in all_.offers.items():
+        if "physical" in offer and machine not in guests and not offer.get("native"):
+            counts[machine] += machine_table.physical(offer["physical"], now).get("running", 0)
+    return _on_hosts(ratings, counts) + promises(ratings, pending)
 
 
 def promises(ratings: Mapping[str, Row], pending: Collection[Row]) -> Counter[str]:
-    return _on_hosts(ratings, Counter(row["to"] for row in pending))
+    hosts = {rating["host_id"]: name for name, rating in ratings.items() if rating.get("host_id")}
+    return _on_hosts(ratings, Counter(hosts.get(row.get("host")) or row["to"] for row in pending))
 
 
-def _room(said: Row, rating: Row, held: int) -> bool:
-    if not held:
-        return True
+def room(said: Row, rating: Row, count: int, pending: int, measured: float = 0.0) -> str:
+    if rating.get("state") in ("away", "full") or not rating.get("cpu_limit"):
+        return rating.get("reason") or "no current host measurements"
+    starts = pending + 1
+    projected = rating["cpu_pct"] / 100 + PER_AGENT * starts / rating["cores"]
+    if max(projected, measured, load(said, count)) * 100 >= rating["cpu_limit"]:
+        return "insufficient processor headroom"
     for key, need in (("memory", neighbours_place.MEMORY_GB), ("disk", neighbours_place.DISK_GB)):
-        free = rating.get(f"{key}_free_gb")
-        if said[key] >= 0:
-            free = min(said[key], free) if free is not None else said[key]
-        if free is not None and (held + 1) * need > free:
-            return False
-    return True
+        if rating.get(f"{key}_room", 0) < starts * need or 0 <= said[key] < starts * need:
+            return f"insufficient {key} headroom"
+    return ""
 
 
 def _on_hosts(ratings: Mapping[str, Row], counts: Counter[str]) -> Counter[str]:
@@ -779,7 +800,7 @@ def rank(
 ) -> Rank:
     pressure = max(measured, load(said, count))
     state = rating["state"]
-    over = pressure > BUSY
+    over = pressure >= BUSY
     partly = state == "partly"
     spare = said["memory"]
     cores = rating.get("cores") or said.get("cores")
@@ -803,7 +824,7 @@ def rank(
     bias = NEAR * (1 - 1 / (1 + tightness))
     cost = pressure + bias + 0.5 * (amount >= TIGHT)
     return Rank(
-        state == "full",
+        bool(room(said, rating, count, pending, measured)),
         not owner,
         not preferred,
         over,
@@ -838,7 +859,6 @@ class _Choice(NamedTuple):
     preferred: bool = False
     priority: int = 0
     pressure: float = 0.0
-    allow_full: bool = False
     owner: bool = False
 
 
@@ -883,6 +903,7 @@ def _reserve(
         if reading:
             readers.update(row["to"] for row in held.values() if row["reader"])
         offers: list[tuple[tuple[Rank, int, str], _Choice]] = []
+        short = ""
         for one in choices:
             where = one.machine
             said = all_.offers[where]
@@ -893,22 +914,17 @@ def _reserve(
             amount = used(said, target["providerInstanceId"], target["model"], now)
             if amount is None or amount >= _account_limit(reading, continuing):
                 continue
-            if not _room(said, ratings[where], pending[where]):
-                continue
             near = bool(request and not request["auto"] and where == here)
             count = runs[where] + pending[where]
             pressure = max(
                 one.pressure,
                 load(said, count, helper_at=now if reading or helper else None),
             )
-            over = pressure > BUSY
-            if over:
-                if confirming and not reading and not allow_busy:
-                    raise places_trip.Busy(pressure)
-                if not allow_busy:
-                    continue
-            if confirming and not (reading or allow_full) and ratings[where]["state"] == "full":
-                raise Stays(f"the receiving machine is full ({ratings[where]['reason']})")
+            if why := room(said, ratings[where], count, pending[where], pressure):
+                if confirming:
+                    raise Stays(f"the receiving machine has no room ({why})")
+                short = why
+                continue
             order = rank(
                 said,
                 count,
@@ -923,22 +939,21 @@ def _reserve(
             offers.append(
                 (
                     (order, one.priority, where),
-                    one._replace(pressure=pressure, allow_full=order.full),
+                    one._replace(pressure=pressure),
                 )
             )
         if not offers:
-            raise Stays("no processor or reader place is free for this model")
-        if not reading and all(one.allow_full for _, one in offers):
-            best = min(offers, key=lambda row: (ratings[row[1].machine]["tightness"], row[0]))[1]
-        else:
-            best = min(offers, key=lambda row: (row[1].priority if reading else 0, row[0]))[1]
-        if not confirming and not reading and len(offers) == 1:
-            best = best._replace(allow_full=True)
+            if short:
+                detail = f" ({short})" if len(choices) == 1 else ""
+                raise _NoRoom(f"No eligible machine can keep enough headroom for this start{detail}. Wait for room and retry.")
+            raise Stays("no eligible machine has enough headroom or a free place for this model")
+        best = min(offers, key=lambda row: (row[1].priority if reading else 0, row[0]))[1]
         if prior and not request and (prior["to"] != best.machine or prior["reader"] != reading):
             raise Stays("another launch already holds this place")
         held[key] = {
             "at": now,
             "to": best.machine,
+            "host": ratings[best.machine].get("host_id"),
             "reader": reading,
             "local_reader": local_reader if confirming else reading and best.machine == here,
             **{k: request[k] for k in ("thread", "tool", "asked") if request},
@@ -1036,7 +1051,7 @@ def admit(
     if not rules.take and not reading:
         raise Stays("it takes no agents of others")
     sample = dict(all_.offers[here].get("host", {}))
-    disk = neighbours_place.disk_room(config, sample=sample)
+    disk = neighbours_place.disk_room(config)
     if disk < 0:
         raise Stays("the receiving machine cannot measure the backing volume")
     limits = places_linked.native_models(config) if native else local_limits(config, writers=not reading and "options" in target)
@@ -1055,9 +1070,8 @@ def admit(
             "host": sample,
         }
     )
-    if physical:
-        said = all_.offers[here] = places_linked.constrained(said, physical)
-        said["running"], said["readers"] = said["physical"][2], 0
+    if physical is not None:
+        said = all_.offers[here] = places_linked.constrained(said, physical, now)
     sample = machine_table.fields(said.get("host"))
     at = machine_table.reading_time(sample.get("at"), now)
     if at and now - at < machine_sample.STALE:
@@ -1098,14 +1112,31 @@ def admit(
     return target if research is not None else None
 
 
-def still(config: paths.HarnessPaths, target: Row, now: float, *, reservation: str, continuing: bool = False) -> str:
+def still(config: paths.HarnessPaths, target: Row, now: float, *, reservation: str, continuing: bool = False, physical: object = None) -> str:
     try:
-        admit(config, target, now, reservation=reservation, reading=True, continuing=continuing, allow_busy=True)
+        admit(config, target, now, reservation=reservation, reading=True, continuing=continuing, physical=physical)
     except Stays as no:
         return str(no)
     except (KeyError, TypeError, *neighbours.broken()):
         return "could not verify the receiving machine's capacity"
     return ""
+
+
+def confirm_ticket(config: paths.HarnessPaths, key: str, model: Mapping[str, object], now: float, physical: object) -> None:
+    with neighbours.opened(config.state) as db:
+        if not db:
+            raise Stays("no current machine readings")
+        here = migration_view.kept(db, "here").get("here", {}).get("id", "")
+        world = neighbours_list.placement(db)
+    if not here or not world.offers.get(here):
+        raise Stays("no current local offer")
+    current(config, world, here)
+    if physical is not None:
+        world.offers[here] = places_linked.constrained(world.offers[here], physical, now)
+    if why := neighbours_place.resources(world, here, now):
+        raise Stays(why)
+    target = start_provider.requested({"modelSelection": model}, False)
+    _reserve(config, world, here, [_Choice(here, "", target)], now, key, confirming=True)
 
 
 def remote_project(
@@ -1116,6 +1147,8 @@ def remote_project(
     model: Row,
     now: float,
     provider: str = "",
+    *,
+    reservation: str = "",
 ) -> tuple[str, Row]:
     wish = start_provider.read(config, now)
     if wish.all_projects:
@@ -1151,19 +1184,18 @@ def remote_project(
             target,
             owner=bool(provider and target["providerInstanceId"] == provider),
         )
-    key = places_trip.key(now)
+    key = reservation or places_trip.key(now)
     end = time.monotonic() + places_trip.TRIP_S
     why = "no reachable machine can take this project"
     while choices and (left := end - time.monotonic()) > 0:
-        best = _reserve(config, all_, here, list(choices.values()), now, key, allow_busy=True)
+        best = _reserve(config, all_, here, list(choices.values()), now, key)
         name = ways[best.machine]
         asked: Row = {
             "project": best.project,
-            "key": key,
+            "key": places_trip.key(now),
             "reservation": key,
             "destination": best.machine,
-            "allow_busy": True,
-            "allow_full": best.allow_full,
+            "physical": all_.offers[best.machine].get("physical"),
             "target": best.target,
             "v": places_trip.ROOT,
             "branch": "",
@@ -1310,8 +1342,10 @@ def reader(
         if not chosen:
             return unavailable
         key = places_trip.key(now)
-        choice = _reserve(config, all_, here, chosen, now, key, reading=True, continuing=continuing, allow_busy=True)
+        choice = _reserve(config, all_, here, chosen, now, key, reading=True, continuing=continuing)
         return Place(choice.machine, choice.project, choice.target, reservation=key)
+    except _NoRoom as no:
+        return Place(why=str(no))
     except Stays:
         return unavailable
     except (TypeError, KeyError, *neighbours.broken()):
@@ -1467,8 +1501,6 @@ def _place(
             return "by the settings here it gets nothing of this project"
         if why := limit(said, id_):
             return why
-        if not auto and pressure(id_) > BUSY:
-            return "no processor room"
         choices[id_] = project
         return ""
 
@@ -1490,7 +1522,6 @@ def _place(
     prepared: places_files.Parcel | None = None
     starts: dict[str, str] = {}
     different = False
-    measured: dict[str, float] = {}
     while choices:
         if time.monotonic() >= end:
             raise Stays("no time left to confirm a place")
@@ -1500,7 +1531,6 @@ def _place(
                 p["id"],
                 targets.get(k, target),
                 preferred=bool(provider and targets[k]["providerInstanceId"] == provider) if reroute else bool(provider and targets[k] == chosen_model),
-                pressure=measured.get(k, 0.0),
                 owner=targets[k]["model"] == name if reroute else bool(provider and targets[k]["providerInstanceId"] == provider),
             )
             for k, p in choices.items()
@@ -1515,21 +1545,9 @@ def _place(
             request=request,
             helper=bool(parent),
             ratings=ratings,
-            allow_busy=True,
         )
         best = choice.machine
-        over = choice.pressure > BUSY
-        warning = (
-            (
-                "All eligible machines have busy processors or a busy T3 main thread. Starting on the best available one. "
-                if parent
-                else "Every eligible machine has busy processors. Starting on the best available one. "
-            )
-            if over
-            else ""
-        )
-        if reroute:
-            warning = ""
+        warning = ""
         if provider and not choice.owner and not reroute:
             warning += f"{provider} is unavailable for this start. "
         if best == here:
@@ -1580,8 +1598,6 @@ def _place(
                 prepared,
                 starts,
                 request["reservation"],
-                allow_busy=over,
-                allow_full=choice.allow_full,
                 selected=choice.target if provider or reroute else None,
             )
             line = _line(
@@ -1600,9 +1616,6 @@ def _place(
             line = screen.line(line, HINT - len(omitted)) + omitted
             return {"to": best, "why": "", "change": change, "line": warning + line}
         except places_trip.Busy as busy:
-            if auto and not over and busy.load > BUSY:
-                measured[best] = busy.load
-                continue
             nots[best] = str(busy)
         except places_trip.Different as no:
             different = True
@@ -1637,8 +1650,6 @@ def _send(
     starts: Mapping[str, str],
     reservation: str,
     *,
-    allow_busy: bool,
-    allow_full: bool,
     selected: Row | None,
 ) -> tuple[Row, places_files.Parcel]:
     call, strategy, _, worktree, parent, here, now, end, pinned = order
@@ -1652,8 +1663,6 @@ def _send(
         "project": project["id"],
         "key": places_trip.key(now),
         "reservation": reservation,
-        "allow_busy": allow_busy,
-        "allow_full": allow_full,
         "destination": best,
         "pinned": pinned,
         "target": selected or {"providerInstanceId": model["instanceId"], "model": model["model"]},

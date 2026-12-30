@@ -215,15 +215,22 @@ def _new(config: paths.HarnessPaths, call: Row, thread: str, helper: bool, now: 
     _require(not places_files.has_secret("\n".join((task, call.get("title", ""), call["clientRequestId"])).encode()))
     world.offers[here] |= places.local_limits(config, writers=True)
     ratings = machine_table.by_destination(world.offers, now)
-    runs = places.processor_counts(world, now, ratings, places.running(world))
+    with neighbours.opened(config.state) as db:
+        _require(db)
+        pending = places.promises(ratings, places.reservations(db, now).values())
+    runs = places.processor_counts(world, now, ratings, places.running(world)) + pending
     peers = places_linked.routes(config, world, ways)
     options: list[tuple[places.Rank, str, str, Row]] = []
     for where, said in world.offers.items():
-        if machine not in (machines.AUTO, where) or neighbours_place.resources(world, where, now) or ratings[where]["state"] == "full":
+        if (
+            machine not in (machines.AUTO, where)
+            or neighbours_place.resources(world, where, now)
+            or places.room(said, ratings[where], runs[where], pending[where])
+        ):
             continue
         if where != here:
             peer = peers.get(ways.get(where, ""))
-            if not peer or not said.get("takes") or said.get("native") or where not in world.offers[here]["links"]:
+            if not peer or not said.get("takes") or said.get("native") or said.get("physical") or where not in world.offers[here]["links"]:
                 continue
             shut = machines.exclusions(config, peer)
             if not all(machines.permits(shut, store) for store in stores.values()):
@@ -247,7 +254,7 @@ def _new(config: paths.HarnessPaths, call: Row, thread: str, helper: bool, now: 
         amount = places.used(said, target["providerInstanceId"], target["model"], now)
         if amount is None:
             continue
-        rank = places.rank(said, runs[where], amount, rating=ratings[where], owner=named, nearby=where == here)
+        rank = places.rank(said, runs[where], amount, rating=ratings[where], pending=pending[where], owner=named, nearby=where == here)
         options.append((rank, where, id_, target))
     _require(options)
     _, dest, project, _ = min(options)
@@ -371,7 +378,7 @@ def _select(
             peers = places_linked.routes(config, world, ways)
             name = ways[dest]
             peer = peers[name]
-            _require(said.get("takes") and not said.get("native") and dest in world.offers[here]["links"])
+            _require(said.get("takes") and not said.get("native") and not said.get("physical") and dest in world.offers[here]["links"])
             shut = machines.exclusions(config, peer)
             _require(all(machines.permits(shut, store) for store in stores.values()))
             _send(config, chosen, dict(peer), name, key, deadline)
