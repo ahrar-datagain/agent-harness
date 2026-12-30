@@ -612,15 +612,22 @@ def _interrupted_wait(config: paths.HarnessPaths, how: Plan, one: Run, outstandi
         missing = "a matching late receipt"
     else:
         return ""
+    mixed = 0 < len(unconfirmed) < len(outstanding)
     names = ", ".join(blocked)
-    summary = f"{len(blocked)} place{'s' if len(blocked) != 1 else ''} (see `harness live`)"
-    if notice and len(names) > len(summary):
-        names = summary
+    if notice:
+        count = f"{len(blocked)} place{'s' if len(blocked) != 1 else ''}"
+        pointer = " (see `harness live`)"
+        if mixed:
+            names = min(names, count, key=len) + pointer
+            if not one.seen_at:
+                missing += " and some late receipts"
+        elif len(names) > len(count + pointer):
+            names = count + pointer
     message = (
         f"Interrupted release {one.new[:9]}. No automatic retry for {names}. Missing {missing}. "
         "The authorized lead should check the approved release, holds, transfers, health and installed versions."
     )
-    if 0 < len(unconfirmed) < len(outstanding):
+    if mixed and not notice:
         if one.seen_at:
             message += f" Still waiting for {', '.join(name for name in outstanding if name in late)}."
         else:
