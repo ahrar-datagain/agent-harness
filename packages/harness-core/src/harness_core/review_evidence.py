@@ -537,7 +537,9 @@ def recover(
     return result
 
 
-def history(state: Path, old: readings.Reading, hand: readings.Hand, now: float, there: Callable[[str, Row], Row], *, paired: bool = False) -> str:
+def history(
+    state: Path, old: readings.Reading, hand: readings.Hand, now: float, there: Callable[[str, Row], Row], *, paired: bool = False, replacement: bool = False
+) -> str:
     machine, thread = old.reader
     sql = _ORDERS + " AND r.reader = ?3 ORDER BY r.at, r.id"
     with migration_view.opened(readings.store(state)) as db:
@@ -561,7 +563,7 @@ def history(state: Path, old: readings.Reading, hand: readings.Hand, now: float,
         return ""
     request: Row = {"machine": machine, "repo": old.repo, "orders": orders, "wanted": {}, "history": True}
     called = ""
-    if paired:
+    if paired or replacement:
         if any((row[1], row[12], row[15], row[16], row[18]) != (hand.thread, hand.about["ticket"], join(hand.lead), hand.unit, rows[-1][18]) for row in rows):
             return ""
         if rows[-1][0] != old.id or not (called := neighbours.name_here(state)) or machine not in kept_messages.places(state):

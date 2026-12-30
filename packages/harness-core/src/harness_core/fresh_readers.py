@@ -939,11 +939,13 @@ class _Go:
         repair = readings.recheck(self.its, mine, prior, self.repairs[hand.thread, hand.tip])
         grant = repair.successor
         closure = self.closures.get(repair.before.reader, "") if repair.before and not grant else ""
-        history = ""
-        if closure:
-            history = review_replacement.prepare(self.state, self.its, hand, repair, closure, self.there)
-            if not history:
+        history = checked = ""
+        if closure or repair.earlier and repair.earlier.refused:
+            checked = review_replacement.prepare(self.state, self.its, hand, repair, closure, self.there)
+            if not checked:
                 return _notes(self.state, hand, why=review_replacement.WAIT, due=self.now + AGAIN_S)
+            if closure:
+                history = checked
         old = self.its.of(hand.tip)
         required = self.required
         step = readings.chosen(
@@ -1018,6 +1020,8 @@ class _Go:
         }
         if repair.evidence:
             about["evidence"] = repair.evidence
+        if checked and not history:
+            about["checked"] = neighbours_list.digest(checked)
         if history and repair.before:
             grant = review_replacement.freeze(hand, repair.before, about, closure, history, self.here)
         if grant:
@@ -1134,6 +1138,10 @@ class _Go:
                     return _notes(self.state, hand, next={}, due=self.now), True
                 if not current or not repair.before or repair.before.reader != (machine, thread) or repair.before.repo != hand.about["piece"]["repo"]:
                     return self.postpones(hand, ORIGINAL)
+                if repair.earlier and repair.earlier.refused:
+                    checked = review_replacement.prepare(self.state, self.its, hand, repair, "", self.there)
+                    if not checked or neighbours_list.digest(checked) != its.get("checked"):
+                        return self.postpones(hand, review_replacement.WAIT)
                 assigned = repair.before
                 provider, name = current
                 if target.get("model") != name or not _matches(target, model, provider):

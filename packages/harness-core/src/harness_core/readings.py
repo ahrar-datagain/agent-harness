@@ -231,6 +231,7 @@ class Read(NamedTuple):
 
 
 type _HandIn = tuple[str, Address, float, str]
+type Reviewed = dict[tuple[str, str], dict[str, list[str]]]
 
 
 @dataclass
@@ -244,6 +245,7 @@ class Known:
     repositories: dict[tuple[Address, str], set[_HandIn]] = field(default_factory=dict[tuple[Address, str], set[_HandIn]])
     successors: dict[str, list[Row]] = field(default_factory=dict[str, list[Row]])
     retained: tuple[Assignment, ...] = ()
+    reviewed: Reviewed = field(default_factory=dict[tuple[str, str], dict[str, list[str]]])
 
     def of(self, tip: str, writer: Address | None = None) -> Reading | None:
         return self.tips.get((tip, writer))
@@ -442,7 +444,7 @@ def _returns(db: sqlite3.Connection, rows: Sequence[Row]) -> list[Row]:
     return [one for one in history if one["reader"] in returning]
 
 
-def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: float = 1) -> Row:
+def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: float = 1, reviewed: Reviewed | None = None) -> Row:
     found: Row = {"readings": [], "plans": [], "stops": [], "waits": []}
     with migration_view.opened(store(state), wait) as db:
         if db is None:
@@ -462,7 +464,7 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
             found["readings"].append(one)
         from harness_core import review_replacement
 
-        review_replacement.verify(db, found["readings"])
+        review_replacement.verify(db, found["readings"], reviewed)
         for row in db.execute("SELECT * FROM reading_plans ORDER BY at DESC LIMIT ?", (MOST,)):
             found["plans"].append({**dict(row), "target": json.loads(row["target"])})
         for row in db.execute("SELECT * FROM reading_stops ORDER BY at DESC LIMIT ?", (MOST,)):
@@ -531,7 +533,7 @@ def known(state: Path, world: World, now: float, tips: Collection[str] = (), *, 
     for machine, (shift, said) in world.readings.items():
         if machine != world.here:
             _add(found, machine, said, shift)
-    _add(found, world.here, everywhere(state, now, tips, wait=wait), 0)
+    _add(found, world.here, everywhere(state, now, tips, wait=wait, reviewed=found.reviewed), 0)
     all_, found.readings = found.readings, []
     found.tips.clear()
     for one in all_:
@@ -655,6 +657,8 @@ class Earlier(NamedTuple):
     order: Reading
     first: str
     second: str
+    refused: Reading | None = None
+    third: str = ""
 
 
 class Repair(NamedTuple):
@@ -770,6 +774,10 @@ def recheck(its: Known, mine: Address, before: Sequence[Reading], repair: Repair
     old = repair.before
     if repair.earlier and (old != latest or repair.earlier.order not in before):
         return Repair(why=UNKNOWN)
+    if repair.earlier and repair.earlier.refused:
+        decisions = [one for one in before if one.state in (GO, FIX)]
+        if decisions[-3:] != [repair.earlier.order, repair.earlier.refused, old]:
+            return Repair(why=UNKNOWN)
     if latest and latest.state == FIX:
         if old and old.reader != latest.reader:
             return Repair(why=UNKNOWN)
@@ -821,7 +829,7 @@ def chosen(
     repair = recheck(its, mine, verdicts, repair)
     if repair.why:
         return Step(repair.why)
-    if repair.earlier and not replace_closed:
+    if repair.earlier and not repair.earlier.refused and not replace_closed:
         return Step(ORIGINAL)
     old = repair.before
     if repair.successor:
