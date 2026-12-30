@@ -8,6 +8,7 @@ from invented import HOME, SHOP, git, harness, migration, note, put, shop, t3
 from harness_core import (
     desk,
     machine_sample,
+    machines,
     neighbours,
     neighbours_list,
     neighbours_look,
@@ -65,6 +66,20 @@ with sqlite3.connect(store) as db:
     put(db, "peer_environment_links", environment_id="visitor", label="Visiting PC", access="full-access", expires_at=expiry, urls_json="[]", fenced=1)
     db.commit()
     harness("8-linked", "work", "place", "The list", "--json", me=two)
+    config.config.mkdir(parents=True, exist_ok=True)
+    host = config.config / "host.toml"
+    with host.open("x") as settings:
+        settings.write("[helpers.visitor]\nssh='visitor.invalid'\nfolder='~/jobs'\npython='python3'\nuv='uv'\ncheckouts=['~/Documents/shop']\n")
+    visitor = machines.only_helpers(config)["visitor"]
+    offer = report["offer"] | {"takes": True, "links": [], "running": 0, "readers": 0}
+    route = {"name": "visitor", "auto": False, "route": neighbours_list.digest(visitor), "offer": offer, "at": time.time()}
+    with neighbours.writing(config.state) as peers:
+        neighbours_list.keep(peers, time.time(), connected={"visitor": route})
+    harness("8-writer", "work", "place", "The list", "--files", "src/prices.py", me=two)
+    direct = {"environmentId": "visitor", "projectId": "p", "workspaceStrategy": {"type": "worktree"}, "message": "Work on the list"}
+    decision = places.decide(config, {"tool_name": places.LAUNCH, "tool_input": direct}, two, time.time())
+    note("8-writer", json.dumps(decision, sort_keys=True))
+    host.unlink()
     db.execute("DELETE FROM peer_environment_links WHERE environment_id='visitor'")
     db.commit()
     harness("8-unlinked", "work", "place", "The list", "--json", me=two)

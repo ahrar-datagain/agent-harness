@@ -1069,6 +1069,33 @@ class World:
     unread: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
     whose: dict[tuple[str, str], set[str]] = field(default_factory=dict[tuple[str, str], set[str]])
     odd: list[list[Any]] = field(default_factory=list[list[Any]])
+    desk_gaps: dict[str, set[str]] = field(default_factory=dict[str, set[str]])
+
+    def desk_report(self, machine: str, said: Row) -> None:
+        from harness_core import desk
+        from harness_core.leak.repository import OID
+
+        if said["trouble"] or not said["desk"] or not said["readings"]:
+            self.desk_gaps[machine] = {""}
+            return
+        failures = {
+            desk.NO_DESK,
+            desk.NO_STOPS,
+            desk.NO_READINGS,
+            desk.NO_QUEUE,
+            "could not read what readers have said",
+            "could not read who has stopped which threads",
+            "could not note who gave the threads their work",
+        }
+        scoped = len(said["unread"]) == len(said["whose"])
+        for problem, repo in zip_longest(said["unread"], said["whose"], fillvalue=""):
+            if problem in failures:
+                self.desk_gaps.setdefault(machine, set()).add(repo if scoped and OID.fullmatch(repo) and repo.strip("0") else "")
+
+    def rejected(self, bad: Mapping[str, Row]) -> None:
+        for machine, parts in bad.items():
+            if parts.keys() & {THREADS, READ, READ_BEFORE}:
+                self.desk_gaps.setdefault(machine, set()).add("")
 
     def add(self, id_: str, path: str, who: Address, places: Mapping[str, float]) -> None:
         for place, when in places.items():
@@ -1135,13 +1162,21 @@ def placement(db: Any, *, connected: bool = True) -> World:
     now = time.time()
     for part in reports:
         if part.machine in known.machines:
+            known.desk_report(part.machine, part.said)
             known.offers[part.machine] = _by_our_clock(part.said["offer"], part.shift)
             known.people.update(((part.machine, who), _by_now(row, part.shift, now)) for who, row in part.said["threads"].items())
     if connected:
         from harness_core import places_linked
 
         places_linked.expand(db, known)
-    _local_projects(neighbours_identity.kept(db, "here", "offer"), known)
+    known.rejected(bad)
+    try:
+        kept = neighbours_identity.kept(db, "here", "offer", "refused")
+        known.rejected(kept.get("refused", {}))
+    except json.JSONDecodeError, AttributeError:
+        kept = neighbours_identity.kept(db, "here", "offer")
+        known.desk_gaps = {machine: {""} for machine in known.machines}
+    _local_projects(kept, known)
     return known
 
 
@@ -1197,6 +1232,7 @@ def world(db: Any, here: str, *, kept: Row | None = None) -> tuple[World, Found]
                 odd["of"] = [*odd["of"], [*row[:3], why]][-1000:]
         all_, found = used(fits)
         all_.odd = odd["of"]
+    all_.rejected(bad)
     for machine, of in bad.items():
         why = f"{len(of)} parts of what it says cannot be read here ({[*of.values()][0]})"
         all_.unread.setdefault(machine, []).append(why)
@@ -1223,7 +1259,10 @@ def _world(machines: Mapping[str, tuple[str, float, float]], rows: Iterable[Part
             to, _, sender = pair.partition("\t")
             both = (machine, to), address(sender)
             all_.heard[both] = max(all_.heard.get(both, 0.0), when + shift)
+        all_.desk_report(machine, said)
         all_.unread[machine] = [*filter(None, [said["trouble"]]), *said["unread"]]
+        if said["trouble"]:
+            all_.whose.setdefault((machine, said["trouble"]), set()).add("")
         for why, id_ in zip_longest(said["unread"], said["whose"], fillvalue=""):
             all_.whose.setdefault((machine, why), set()).add(id_)
         all_.offers[machine] = _by_our_clock(said["offer"], shift)
