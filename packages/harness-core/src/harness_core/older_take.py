@@ -90,12 +90,16 @@ def _odd(state: Path, world: desk.World, read: Row, odd: Sequence[tuple[Said, st
         who_hears.matter(state, f"faults:report:{key}", "FAULTS", text[: desk.LETTERS], folder=Path(one.root) if one.root else None)
 
 
+def report_key(number: str, who: Sequence[str], base: str, piece: str = "", group: str = "", kind: str = FOUND) -> str:
+    return digest([kind, number, piece, who, base, group])
+
+
 def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
     known: Row = {key: at for key, at in read.get("said", {}).items() if now - at < KEPT_S}
     read["said"] = known
     new: list[Word] = []
     for word in found:
-        key = digest([word.kind, word.id, word.piece, word.who, word.base, word.group])
+        key = report_key(word.id, word.who, word.base, word.piece, word.group, word.kind)
         if key not in known:
             known[key] = now
             new.append(word)
