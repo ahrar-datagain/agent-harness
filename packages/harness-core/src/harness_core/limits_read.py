@@ -5,6 +5,7 @@ from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, cast
+from weakref import WeakKeyDictionary
 
 from harness_core import files, paths
 from harness_core.catalog import Catalog
@@ -16,6 +17,7 @@ _RENEW_S: Final = 15 * 60
 AGAIN_S: Final = 240
 _WAITS_S: Final = 35
 _FILE: Final = "limits_asked.json"
+_LOCAL: Final = WeakKeyDictionary[Catalog, dict[str, Any]]()
 
 
 def read_at(catalog: Catalog, instance: str) -> float:
@@ -31,9 +33,11 @@ def _asked(file: Path) -> dict[str, float]:
     return {}
 
 
-def _readings(catalog: Catalog, instances: Collection[str], state: Path) -> dict[str, float]:
-    asked = _asked(state / _FILE)
+def _readings(catalog: Catalog, instances: Collection[str], state: Path | None) -> dict[str, float]:
     found = {one: read_at(catalog, one) for one in instances}
+    if state is None and catalog.home != paths.t3_home():
+        return found
+    asked = _asked((state or paths.resolve().state) / _FILE)
     return {one: 0.0 if at == asked.get("failed:" + one) else at for one, at in found.items()}
 
 
@@ -43,6 +47,7 @@ def _failed(state: Path, old: Mapping[str, float]) -> None:
         kept = _asked(file)
         kept.update({"failed:" + one: at for one, at in old.items()})
         files.atomic_write(file, json.dumps(kept).encode())
+        _LOCAL.clear()
 
 
 def said(catalog: Catalog, instances: Collection[str], *, state: Path | None = None) -> dict[str, Any]:
@@ -64,9 +69,18 @@ def said(catalog: Catalog, instances: Collection[str], *, state: Path | None = N
         }
     return {
         "used": used,
-        "read": _readings(catalog, instances, state or paths.resolve().state),
+        "read": _readings(catalog, instances, state),
         "capacity": models,
     }
+
+
+def local(catalog: Catalog, *, reread: bool = False) -> dict[str, Any]:
+    if reread:
+        _LOCAL.pop(catalog, None)
+    status = _LOCAL.setdefault(catalog, {})
+    if not status:
+        status.update(said(catalog, catalog.enabled_instances))
+    return status
 
 
 def fresh(config: paths.HarnessPaths, catalog: Catalog, empty: Mapping[str, float] | None = None, below: float = 100, *, age: float = OLD_S) -> Catalog:
