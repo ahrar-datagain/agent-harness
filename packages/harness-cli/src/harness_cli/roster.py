@@ -205,6 +205,7 @@ def run(argv: Sequence[str]) -> int:
         snapshot = catalog.Catalog(max_age_hours=args.max_age_hours)
         try:
             advice = roster_advice.Advice(snapshot)
+            result = advice.advise(args.kind) if args.kind else advice.inventory()
         except HarnessError as exc:
             if exc.code != "roster_config_invalid":
                 raise
@@ -217,8 +218,6 @@ def run(argv: Sequence[str]) -> int:
                     *result.get("warnings", []),
                     f"Showing the plain catalog without advice. {hint}",
                 ]
-        else:
-            result = advice.advise(args.kind) if args.kind else advice.inventory()
     if args.json:
         print(json.dumps(result, indent=2))
     else:

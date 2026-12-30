@@ -4,13 +4,13 @@ import math
 import os
 import stat
 from collections.abc import Generator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import _directories, files, paths
+from harness_core import _directories, paths
 from harness_core.catalog import Catalog
 from harness_core.errors import HarnessError
 
@@ -35,19 +35,28 @@ def _leased(fd: int) -> tuple[int, ...]:
 
 @contextmanager
 def _opened(home: Path) -> Generator[tuple[int, tuple[int, ...]]]:
-    with files.open_dir_below(home / ".cache/account-helper", base=home) as parent:
-        if parent is None:
-            raise FileNotFoundError
-        if stat.S_IMODE(os.fstat(parent).st_mode) != 0o700:
-            raise ValueError
-        fd = os.open(_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        try:
-            identity = _leased(fd)
-            yield fd, identity
-            if _directories.key(os.stat(_FILE, dir_fd=parent, follow_symlinks=False)) != identity or _leased(fd) != identity:
+    with ExitStack() as stack:
+        parent = None
+        folders: dict[int, tuple[int, ...]] = {}
+        for name in (str(home), ".cache", "account-helper"):
+            leaf = name == "account-helper"
+            try:
+                parent = _directories.open_folder(name, fd=parent, owner="user", search=not leaf)
+            except _directories.Refused as refusal:
+                raise refusal.plain() from None
+            stack.callback(os.close, parent)
+            info = os.fstat(parent)
+            if info.st_mode & stat.S_IWOTH or (leaf and stat.S_IMODE(info.st_mode) != 0o700):
                 raise ValueError
-        finally:
-            os.close(fd)
+            folders[parent] = _directories.key(info)
+        fd = os.open(_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        stack.callback(os.close, fd)
+        identity = _leased(fd)
+        yield fd, (*identity, *(part for key in folders.values() for part in key))
+        if _directories.key(os.stat(_FILE, dir_fd=parent, follow_symlinks=False)) != identity or _leased(fd) != identity:
+            raise ValueError
+        if any(_directories.key(os.fstat(folder)) != key for folder, key in folders.items()):
+            raise ValueError
 
 
 @dataclass(frozen=True)
@@ -72,9 +81,7 @@ class Summary:
             t3 = catalog.home
             if t3 != paths.t3_home() or t3 != paths.resolve().home / ".t3":
                 return False
-            inputs = [t3 / "userdata/settings.json"]
-            inputs.extend(t3 / "caches" / f"{name}.json" for name in {k[0] for k in self.targets})
-            if any(p.lstat().st_ctime_ns > catalog.started_ns for p in inputs):
+            if not catalog.summary_current({name for name, _ in self.targets}):
                 return False
             with _opened(t3.parent) as (_, identity):
                 if identity != self.identity:
@@ -160,7 +167,7 @@ def read(catalog: Catalog) -> Summary:
                 return Summary("invalid")
             instance = row["provider"]
             provider = catalog.providers.get(instance)
-            if instance not in allowed or not provider or provider.problem or not provider.signed_in or not provider.checked_at:
+            if instance not in allowed or not provider or provider.problem or not provider.summary_ready or not provider.checked_at:
                 continue
             models = provider.summary_order
             index, count = row["model_index"], row["model_count"]

@@ -65,8 +65,9 @@ def _snapshot(catalog: Catalog, instances: Collection[str], state: Path | None) 
     unverified: set[tuple[str, str]] = set()
     for provider, _, slug in catalog.models():
         if provider in capacity:
-            models[provider][slug] = capacity[provider].windows_for(slug)
-            if not capacity[provider].verified(slug):
+            verify = provider in catalog.usage_allowed and provider in ("codex", "claudeAgent")
+            models[provider][slug], verified = capacity[provider].resolved(slug, verify=verify)
+            if verify and not verified:
                 unverified.add((provider, slug))
     used: dict[str, dict[str, list[float]]] = {}
     for instance in instances:
