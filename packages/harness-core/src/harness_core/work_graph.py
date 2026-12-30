@@ -419,10 +419,8 @@ class Look:
         self.project = project
         self.repos = {*repos} or {repo for who, title in world.projects.items() if title == project for repo in world.repos.get(who, ())}
         self.reads = readings.known(state, world, self.now)
-        self.its = {who for who in world.projects if self._ours(who)}
-        self.lead = self._lead()
+        candidates = {who for who in world.projects if self._ours(who)}
         self.lands = min((x["since"] for x in landing.by_itself(state, self.repos).values()), default=float("inf"))
-        self.leading = {lead for who in self.its if (lead := who_hears.leads(world, who))}
         self.tickets = {(machine, id_): one for machine, (_, said) in world.tickets.items() for id_, one in said.get("threads", {}).items()}
         self.rests = {(machine, id_): (shift, one) for machine, (shift, said) in world.tickets.items() for id_, one in said.get("rests", {}).items()}
         self.says: dict[tuple[Address, str], tuple[float, str]] = {}
@@ -437,7 +435,10 @@ class Look:
         self.asks: defaultdict[Address, dict[str, list[desk.Ask]]] = defaultdict(dict)
         some = {threads.follow(world.moves, one.writer) for one in self.reads.readings}
         some.update(threads.follow(world.moves, line.sender) for line in world.lines)
-        self.closed = desk.closed(world, self.its | some)
+        self.closed = desk.closed(world, candidates | some)
+        self.its = {who for who in candidates if who in world.projects and self._ours(who)}
+        self.lead = self._lead()
+        self.leading = {lead for who in self.its if (lead := who_hears.leads(world, who))}
         self.reporting = _Reporting(world, self.repos, self.reads)
         self._collect()
         self.submitted = self._submissions()
