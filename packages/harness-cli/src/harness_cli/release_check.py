@@ -75,13 +75,7 @@ def scan_outputs(rules: leak.Ruleset, tree: Path, wheels: tuple[Path, ...]) -> t
 
 def execute(command: Sequence[str], cwd: Path, env: dict[str, str], timeout: float = STEP_S) -> bytes:
     with subprocess.Popen(
-        command,
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
+        command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
     ) as process:
         try:
             stdout, stderr = process.communicate(timeout=timeout)
@@ -99,66 +93,20 @@ def execute(command: Sequence[str], cwd: Path, env: dict[str, str], timeout: flo
 
 def build(tree: Path, work: Path, *, offline: bool = True) -> tuple[tuple[Path, ...], Path]:
     wheel_dir, environment = work / "wheels", work / "environment"
-    env = {
-        k: os.environ[k]
-        for k in (
-            "PATH",
-            "HOME",
-            "UV_CACHE_DIR",
-            "XDG_CACHE_HOME",
-            "UV_PYTHON_INSTALL_DIR",
-            "TMPDIR",
-        )
-        if k in os.environ
-    }
+    keep = ("PATH", "HOME", "UV_CACHE_DIR", "XDG_CACHE_HOME", "UV_PYTHON_INSTALL_DIR", "UV_OFFLINE", "TMPDIR")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(UV_PYTHON_DOWNLOADS="never", UV_NO_PROGRESS="1")
     uv = ["uv", *["--offline"] * offline, "--no-config"]
     python = ["--python", sys.executable]
-    execute(
-        [
-            *uv,
-            "build",
-            "--all-packages",
-            "--wheel",
-            "--out-dir",
-            str(wheel_dir),
-            *python,
-        ],
-        tree,
-        env,
-    )
+    execute([*uv, "build", "--all-packages", "--wheel", "--out-dir", str(wheel_dir), *python], tree, env)
     wheels = tuple(sorted(wheel_dir.glob("*.whl")))
     members = list((tree / "packages").glob("*/pyproject.toml"))
     if not wheels or len(wheels) != len(members):
         raise HarnessError("release_wheels_missing")
-    execute(
-        [
-            *uv,
-            "sync",
-            "--frozen",
-            "--no-install-workspace",
-            "--link-mode",
-            "copy",
-            *python,
-        ],
-        tree,
-        env | {"UV_PROJECT_ENVIRONMENT": str(environment)},
-    )
+    sync = [*uv, "sync", "--frozen", "--no-install-workspace", "--link-mode", "copy", *python]
+    execute(sync, tree, env | {"UV_PROJECT_ENVIRONMENT": str(environment)})
     interpreter = ["--python", str(environment / "bin/python")]
-    execute(
-        [
-            *uv,
-            "pip",
-            "install",
-            "--no-deps",
-            "--link-mode",
-            "copy",
-            *interpreter,
-            *map(str, wheels),
-        ],
-        tree,
-        env,
-    )
+    execute([*uv, "pip", "install", "--no-deps", "--link-mode", "copy", *interpreter, *map(str, wheels)], tree, env)
     execute([*uv, "pip", "check", *interpreter], tree, env)
     (lib,) = (environment / "lib").glob("python*/site-packages")
     return wheels, lib
@@ -168,20 +116,10 @@ def observe(tree: Path, lib: Path, work: Path) -> dict[str, Any]:
     home = work / "home"
     home.mkdir()
     with TemporaryDirectory(dir="/dev/shm" if os.access("/dev/shm", os.W_OK | os.X_OK) else None) as temp:
-        env = {
-            "PATH": os.defpath,
-            "HOME": str(home),
-            "TMPDIR": temp,
-            "PYTHONNOUSERSITE": "1",
-        }
+        env = {"PATH": os.defpath, "HOME": str(home), "TMPDIR": temp, "PYTHONNOUSERSITE": "1"}
         packages = sorted(p.name for p in (tree / "packages").glob("*/src/*") if (p / "__init__.py").is_file())
         # Keeps the user's packages, editable installs and .pth files out: https://docs.python.org/3/using/cmdline.html#cmdoption-S
-        raw = execute(
-            [sys.executable, "-ISB", "-c", WORKER, str(lib), *packages],
-            home,
-            env,
-        )
-        return json.loads(raw)
+        return json.loads(execute([str(lib.parents[2] / "bin/python"), "-ISB", "-c", WORKER, str(lib), *packages], home, env))
 
 
 CORE = Path("packages/harness-core/src/harness_core")

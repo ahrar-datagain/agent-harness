@@ -27,6 +27,7 @@ from harness_core import (
     radar,
     t3_runs,
     threads,
+    version_there,
     versions,
     ways_try,
     who_hears,
@@ -98,6 +99,8 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
         for one in (file, listener_cost.folder(config.state) / "hour"):
             with suppress(FileNotFoundError):
                 os.utime(one, (now, now - listener_cost.HOUR_S + SETTLED_S))
+    with suppress(OSError, ValueError):
+        version_there.retry()
 
 
 def _idle(config: paths.HarnessPaths, here: str, now: float, offered: dict[str, float]) -> dict[str, float] | None:

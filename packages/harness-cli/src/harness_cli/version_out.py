@@ -143,27 +143,11 @@ def pack(tree: Path, work: Path, commit: str, wheels: Sequence[Path]) -> bytes:
     (out / "wheels").mkdir(parents=True)
     for one in wheels:
         shutil.copy(one, out / "wheels")
-    _does(
-        [
-            "uv",
-            "--no-config",
-            "export",
-            "-q",
-            "--frozen",
-            "--all-packages",
-            "--no-dev",
-            "--no-emit-workspace",
-            "--format",
-            "requirements-txt",
-            "-o",
-            str(out / "needs.txt"),
-        ],
-        tree,
-        _env(),
-    )
+    export = ["uv", "--no-config", "export", "-q", "--frozen", "--all-packages", "--no-dev", "--no-emit-workspace", "--format", "requirements-txt"]
+    _does([*export, "-o", str(out / "needs.txt")], tree, _env())
     pin = hashlib.sha256((tree / "skills/manifest.json").read_bytes()).hexdigest()
     release_check.carry_skills(tree, out, commit, pin)
-    (out / "package.json").write_text(json.dumps({"commit": commit, "pin": pin}))
+    (out / "package.json").write_text(json.dumps({"commit": commit, "pin": pin, "tools": json.loads((tree / "runtime.json").read_text())}))
     packed = io.BytesIO()
     with tarfile.open(fileobj=packed, mode="w:gz") as tar:
         for name in ("package.json", "needs.txt", "wheels"):

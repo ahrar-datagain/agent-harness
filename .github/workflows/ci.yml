@@ -27,16 +27,19 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
 
+      - id: runtime
+        run: jq -r 'to_entries[] | select(.key=="uv" or .key=="python") | "\(.key)=\(.value)"' runtime.json >> "$GITHUB_OUTPUT"
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: "0.13.7"
+          version: ${{ steps.runtime.outputs.uv }}
           require-checksums: "true"
           enable-cache: "false"
 
-      - name: Install Python (from .python-version)
+      - name: Install the release Python
         timeout-minutes: 5
-        run: uv python install
+        run: uv python install "${{ steps.runtime.outputs.python }}" && echo "UV_PYTHON=${{ steps.runtime.outputs.python }}" >> "$GITHUB_ENV"
 
       - name: Lock file matches pyproject.toml
         run: uv lock --check

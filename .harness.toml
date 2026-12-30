@@ -34,7 +34,7 @@ our_words = [
 ]
 
 [ways]
-build = "uv sync -q --frozen --no-dev && { test -e .git || { git init -q && git add . && git -c user.name=ways -c user.email=ways@example.org commit -qm ways; }; }"
+build = "python3 packages/harness-core/src/harness_core/version_there.py check uv sync -q --frozen --no-dev && { test -e .git || { git init -q && git add . && git -c user.name=ways -c user.email=ways@example.org commit -qm ways; }; }"
 told = ".venv/bin/python ways/told.py"
 desk = ".venv/bin/python ways/desk.py"
 lands = ".venv/bin/python ways/lands.py"
