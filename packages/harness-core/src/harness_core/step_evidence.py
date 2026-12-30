@@ -215,19 +215,26 @@ def _resolve(key: str, bound: set[str], claims: list[Match], request: Request | 
     workspace = reader.workspace_id
     if not reader.tickets_enabled or not reader.replay_scope or not _uuid(workspace) or bound and bound != {workspace}:
         return {}
-    snapshots: dict[str, tuple[int, str]] = {}
+    snapshots: dict[str, tuple[int, int | None, str | None]] = {}
 
     def check(page: Row) -> None:
         if type(page["issue_version"]) is not int or page.get("workspace_id", workspace) != workspace:
             raise ValueError
         if "artifacts" in page:
             summary = page["summary"]
-            if summary["artifacts_visible"] is not True or summary.get("issue_version", page["issue_version"]) != page["issue_version"]:
+            if summary["artifacts_visible"] is not True:
                 raise ValueError
             name, count, visibility = "context", summary["artifact_count"], summary.get("visibility_hash", "")
+            context_version = summary["issue_version"]
+            if context_version is None:
+                if count:
+                    raise ValueError
+            elif type(context_version) is not int or not 0 < context_version <= page["issue_version"]:
+                raise ValueError
         else:
-            name, count, visibility = "work", page["work"]["criterion_count"], ""
-        if type(count) is not int or snapshots.setdefault(name, (count, visibility)) != (count, visibility):
+            name, count, visibility, context_version = "work", page["work"]["criterion_count"], "", None
+        snapshot = count, context_version, visibility
+        if type(count) is not int or snapshots.setdefault(name, snapshot) != snapshot:
             raise ValueError
 
     page, criteria = walks.ticket_rows(key, workspace, check=check)

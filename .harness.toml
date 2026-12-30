@@ -1,3 +1,6 @@
+[work]
+project = "HARNESS"
+
 [review]
 high_risk_paths = [
   "packages/harness-core/src/harness_core/receipts.py",
