@@ -209,6 +209,11 @@ def to(state: Path, world: desk.World, who: Sequence[Address], one: Row, now: fl
     return hands(state, world, who, f"{part(one)} {one['text']}", _message(one), now)
 
 
+def instruction_ids(what: str, address: Address) -> tuple[str, str]:
+    key = neighbours_list.digest([what, *address])
+    return urlsafe_b64encode(bytes.fromhex(key)).decode().rstrip("="), key[:6]
+
+
 def hands(state: Path, world: desk.World, who: Sequence[Address], what: str, text: str, now: float) -> list[str]:
     if not who:
         return []
@@ -216,9 +221,7 @@ def hands(state: Path, world: desk.World, who: Sequence[Address], what: str, tex
     short_ids: dict[Address, str] = {}
     ids: dict[Address, str] = {}
     for address in dict.fromkeys(who):
-        key = neighbours_list.digest([what, *address])
-        short_ids[address] = key[:6]
-        ids[address] = urlsafe_b64encode(bytes.fromhex(key)).decode().rstrip("=")
+        ids[address], short_ids[address] = instruction_ids(what, address)
     rows: list[tuple[str, str, str]] = []
     with kept_messages._writing(state) as db:  # pyright: ignore[reportPrivateUsage]
         saved = db.execute(
