@@ -1569,9 +1569,16 @@ def tell_each(state: Path, world_: World, now: float, by: str, said: Mapping[Add
 
 
 def spread(state: Path, now: float) -> None:
-    with suppress(*neighbours.broken()):
+    request_share(state, now)
+
+
+def request_share(state: Path, now: float) -> bool:
+    try:
         if neighbours.wants(state, str(Path.home()), now):
             neighbours.begin()
+    except neighbours.broken():
+        return False
+    return True
 
 
 def _withdraws(text: str, unit: str, tip: str) -> bool:
