@@ -44,7 +44,12 @@ _COMMITS: Final = "\tcommits"
 _LINK: Final = 500
 _ALONE: Final = r"(?!\s*(?:,|/|\.\.|…|–|-|and\b|or\b|to\b)\s*(?:and\s+|or\s+)?(?:[A-Z][A-Z0-9]+-)?\d)"
 _ONE: Final = re.compile(rf"{KEY.pattern}{_ALONE}")
-_FORM: Final = re.compile(rf"\bticket[:\s]+[`*\[(]*([A-Z][A-Z0-9]{{1,15}}-\d{{1,6}})\b{_ALONE}", re.I)
+_FORM: Final = re.compile(rf"\bticket[:\s]+[`*\[(]*({KEY.pattern})", re.I)
+_ASIDE: Final = re.compile(
+    r"\b(?:do not|don['’]t|never|not|leave|exclude|consult|see|refer to|for context|instead of|earlier ticket|previous(?:ly)?|closed ticket)\b", re.I
+)
+_REFUSAL: Final = re.compile(r"\b(?:leave (?:it|this|that) alone|(?:do not|don['’]t|never) (?:work on|start|take|touch) (?:it|this|that))\b", re.I)
+_COUNT: Final = re.compile(r"^\s*(?:,|[-–—])\s*(?:\d{4}-\d\d-\d\d\b|\d+\s+(?:files?|items?|steps?|tests?|days?|changes?|checks?|issues?|tasks?)\b)", re.I)
 _FILE: Final = re.compile(
     r"\border\b[^\n]{0,80}?((?:~|/)[^\s`'\"()<>]+\.md)\b|((?:~|/)[^\s`'\"()<>]+\.md)[^\n]{0,20}\bis your order\b",
     re.I,
@@ -126,14 +131,43 @@ def given(text: str, keys: Collection[str]) -> str:
     top = text[:_FEW]
     if (file := _FILE.search(top)) and (body := _read(file[1] or file[2])):
         top = body
-    if len(named := _ours(_FORM.findall(top), keys)) == 1:
-        return named[0]
-    return _only(next((line for line in top.splitlines() if line.strip()), "")[:_LETTERS], keys)
+    lines = [line.strip() for line in top.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    line = lines[0]
+    if (header := _FORM.match(line)) and line[header.end() :].lstrip().startswith("·"):
+        return next(iter(_ours([header[1]], keys)), "")
+    if re.match(r"""(?:["'“‘>]|(?:if|when|once|unless|status|example)\b)""", line, re.I):
+        return ""
+    if not KEY.search(line):
+        line = next((part for part in lines if _FORM.search(part) and not _ASIDE.match(part)), line)
+    if form := _FORM.search(line):
+        line = line[: form.start(1)] + form[1].upper() + line[form.end(1) :]
+    ticket = _only(line[:_LETTERS], keys)
+    for other in lines[1:]:
+        if re.match(r"^(?:or|and|alternatively)\b", other, re.I) and KEY.search(other):
+            return ""
+        if (form := _FORM.match(other)) and form[1].upper() != ticket:
+            return ""
+        if re.match(r"^(?:do not|don['’]t|never) (?:work on|start|take|touch)\b", other, re.I) and ticket in KEY.findall(other):
+            return ""
+    return ticket
 
 
 def _only(text: str, keys: Collection[str]) -> str:
-    named = _ours(KEY.findall(text), keys)
-    return named[0] if len(named) == 1 and _ours(_ONE.findall(text), keys) else ""
+    if aside := _ASIDE.search(text):
+        rest, text = text[aside.start() :], text[: aside.start()]
+        if _REFUSAL.match(rest) or rest.lower().startswith("for context") or set(KEY.findall(rest)).intersection(KEY.findall(text)):
+            return ""
+    found = set(KEY.findall(text))
+    if len(found) != 1:
+        return ""
+    key = found.pop()
+    if key.rpartition("-")[0] not in keys:
+        return ""
+    tail = text.partition(key)[2]
+    status = re.search(rf"\bfix\s*\({KEY.pattern}\s+-\s+[45]\d\d\)", text, re.I)
+    return key if _ONE.search(text) or _COUNT.match(tail) or status else ""
 
 
 def _read(name: str) -> str:
@@ -195,8 +229,8 @@ def _speaks(
 
     first = not last.get("cursor") and "on" not in last
     said: Row = {
-        "title": heading(thread.title, keys),
-        "record": heading(record[0], keys),
+        "title": _only(thread.title[:_LETTERS], keys),
+        "record": _only(record[0].lstrip().partition("\n")[0][:_LETTERS], keys),
         "commit": next(iter(_ours([commit[0]], keys)), ""),
         "branch": "",
         "order": last.get("order", ""),
@@ -209,11 +243,18 @@ def _speaks(
     changes: dict[float, str] = {at: key for key, at in last.get("on", ())}
     if first and orders:
         at, text = orders[0]
-        said["order"] = given(text, keys)
-        if said["order"]:
+        text = _T3_OWN.sub("", text)
+        instruction = packet.ticket_order(text[:_BEGINS], keys)
+        if instruction is not None:
+            said["order"], said["new"] = instruction, at
+        else:
+            said["order"] = "" if packet.gives_piece(text[:_BEGINS]) else given(text, keys)
+        if said["order"] or instruction is not None:
             said["issued"], said["order_id"] = at, identities[0] if identities else ""
         initial = said["order"] or last.get("ticket") or said["title"] or said["record"] or said["branch"]
-        if initial:
+        if instruction == "":
+            changes[at] = ""
+        elif initial:
             began = last.get("since") if not said["order"] and last.get("ticket") else at
             changes[began or at] = initial
     for i, (when, whole) in enumerate(orders):
@@ -221,20 +262,19 @@ def _speaks(
             continue
         message = identities[i] if identities else ""
         text = _T3_OWN.sub("", whole)[:_BEGINS]
-        if packet.gives_piece(text):
-            key = packet.new_ticket(text, keys) or given(text, keys)
-        elif message and message == said["order_id"] and when > said["issued"]:
+        key = packet.ticket_order(text, keys)
+        if key is None:
+            if not message or message != said["order_id"] or when <= said["issued"]:
+                continue
             key = given(text, keys)
-        else:
-            continue
         changes[when] = key if changes.get(when, key) == key else ""
         if when >= said["issued"]:
             said.update(order=changes[when], new=when, order_id=message, issued=when)
     if complete:
-        if not first and not said["new"]:
-            for place in ("branch", "title", "record"):
-                if said[place] and said[place] != last.get(place):
-                    changes[now] = said[place]
+        if not first and not said["new"] and not said["order"]:
+            for place, when in (("branch", now), ("title", now), ("record", record[1])):
+                if said[place] and said[place] != last.get(place) and when >= last.get("since", 0):
+                    changes[when] = said[place]
                     break
         if said["commit"] and commit[1] >= max(changes, default=0) and (first or said["commit"] != last.get("commit")):
             changes.setdefault(commit[1], said["commit"])
