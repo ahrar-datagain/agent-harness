@@ -1,6 +1,7 @@
 import argparse
 import json
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -18,7 +19,15 @@ _WHY = {
     "bench_no_since": "Say when this part was switched on: --since 2026-12-27",
     "bench_for_all": "This part divided the threads only until 27 December 2026, so there are no halves any more.",
     "bench_no_answers": "There is nothing to compare: either the trial has raised no point, or nobody has written the answers yet.",
-    "bench_answers_broken": "The answers aren't JSON.",
+    "bench_answers_broken": "The answers are invalid or incomplete, or they do not match this trial's judge file.",
+    "bench_judge_held": "The current provider setting does not allow this bench judge. No wording attempt or sample was used.",
+    "bench_not_here": "Nominate wording on the machine that runs the shared checks and has the Harness lead's desk. No sample was used here.",
+    "bench_too_few": "A wording trial needs at least 90 eligible moments from three other projects. No attempt was recorded.",
+    "bench_bad_wording": "Use --wording BEFORE AFTER without --old. Give two different, public single lines that fit the desk. The replacement must be no longer.",
+    "bench_wrong_group": "Wording needs a group of labelled objections shared by at least two projects.",
+    "bench_need_first": "First pass the same wording, part, scope and source projects on sample one and check its judge.",
+    "bench_already_tried": "That wording was already tried. Discarded and submitted changes are not proposed again.",
+    "bench_sample_taken": "Another trial used that second sample while this one ran. Try again on fresh moments.",
 }
 _EXAMPLES = """\
   harness bench collect                                  moments from what agents have recorded here
@@ -26,8 +35,11 @@ _EXAMPLES = """\
   harness bench try my_part.py:look --at end             a new part against saying nothing, first sample
   harness bench try my_part.py:look --old old.py:look --second --about hint
                                                          new against old, on the sample that is kept apart
+  harness bench try my_part.py:look --about waits --wording 'Should I proceed?' 'What blocks me?'
+                                                         compare one exact do sentence on other projects
   harness bench check-the-judge                          the last trial's points for a model of another company
   harness bench check-the-judge --answers FILE           how often the two agree
+  harness bench wording ID                               proof behind the wording question on the lead's desk
   harness bench halves NAME --since 2026-12-27           threads with a part against threads without it
 
 A part takes a recorded moment and returns {"points": [{"do": "..."}], "tokens": 0, "seconds": 0.0}.
@@ -93,6 +105,9 @@ def _tried(found: Any) -> tuple[dict[str, Any], str]:
         "It counts once the second sample says the same (`--second`) and `harness bench check-the-judge` agrees in 8 of 10.",
         f"For the commit: {line}.",
     ]
+    if found.id.startswith("wording."):
+        next_step = "Then repeat the nomination with --second." if found.sample == 1 else "The periodic check can then ask the Harness lead."
+        said[-2:] = [f"Run harness bench check-the-judge {found.id}. {next_step}" if keep else "Wording discarded. This pair will not be proposed again."]
     data = {"id": found.id, "keep": keep, "why": why, "line": line, "failed": found.failed, "kinds": found.kinds}
     sides = [{**row._asdict(), "old": row.old._asdict(), "new": row.new._asdict()} for row in (*found.rows, found.all)]
     return {**data, "rows": sides}, "\n".join(said)
@@ -156,9 +171,9 @@ def _judge(state: Path, name: str, answers: Path | None) -> tuple[dict[str, Any]
             f"Then: harness bench check-the-judge --answers {given.answers}"
         )
         return {"file": str(given.file), "answers": str(given.answers), "many": given.many, "order": order}, said
-    found = judge.compare(answers)
+    found = judge.compare(answers, state=state, name=name)
     many = found.many - found.missing
-    good = found.missing == 0 and found.same >= judge.ENOUGH * found.many
+    good = found.good
     said = [f"The same in {found.same} of {many} ({_between(sure.share(found.same, many))})."]
     if found.missing:
         said.append(f"{found.missing} have no answer.")
@@ -213,6 +228,14 @@ def _parser() -> argparse.ArgumentParser:
     one.add_argument("part", metavar="PART", help="module:function or file.py:function")
     one.add_argument("--old", default="", metavar="PART", help="what it takes the place of. Without it: nothing is said")
     one.add_argument(
+        "--wording",
+        nargs=2,
+        metavar=("BEFORE", "AFTER"),
+        help="Nominate a public Harness sentence on the lead's machine. Replace only an exact do field from PART. "
+        "Use --about with the largest objection group (waits, ignored, meant, unasked or way) shared by at least two projects. "
+        "Check the judge on both samples. Only two wins go to the lead for a decision. No text is deployed.",
+    )
+    one.add_argument(
         "--at", choices=("end", "between", "both"), default="both", help="only where the turn had ended, or only where the agent was still at work"
     )
     one.add_argument("--second", action="store_true", help="the sample that is kept apart, without what any trial has seen of it before")
@@ -227,6 +250,8 @@ def _parser() -> argparse.ArgumentParser:
     one = command("check-the-judge", "let another company's model judge 40 again")
     one.add_argument("trial", nargs="?", default="", help="its ID, or `labels` for the sorting. Without it: the last trial")
     one.add_argument("--answers", type=Path, metavar="FILE", help="compare what came back")
+    one = command("wording", "look up both sample results and judge checks on the Harness lead's machine")
+    one.add_argument("reference", metavar="ID", help="reference from the desk")
     one = command("halves", "threads with a part against those without it")
     one.add_argument("name", metavar="NAME", help="the name under which the part divides the threads")
     one.add_argument("--since", type=_when, default=0.0, metavar="DAY", help="when it was switched on")
@@ -249,16 +274,25 @@ def run(argv: Sequence[str]) -> int:
 
                 if args.most < 2:
                     parser.error("--most has to be 2 or more")
-                found = trial.run(state, args.part, args.old, args.most, args.at, args.second, args.source, args.about)
+                pair = (args.wording[0], args.wording[1]) if args.wording else None
+                found = trial.run(state, args.part, args.old, args.most, args.at, args.second, args.source, args.about, pair)
                 said = _tried(found)
             case "check-the-judge":
                 said = _judge(state, args.trial, args.answers)
+            case "wording":
+                from harness_core.bench import wording
+
+                lines = wording.evidence(state, args.reference, time.time())
+                said = {"lines": lines}, "\n".join(lines)
             case _:
                 said = _halves(state, args.name, args.since)
     except HarnessError as exc:
         if exc.code not in _WHY:
             raise
-        print(_WHY[exc.code], file=sys.stderr)
+        if exc.code == "bench_wrong_group" and (topic := exc.detail.get("topic")):
+            print(f"The largest eligible group is --about {topic}. No sample was used.", file=sys.stderr)
+        else:
+            print(_WHY[exc.code], file=sys.stderr)
         return 1
     print(json.dumps(screen.data(said[0])) if args.json else said[1])
     return 0
