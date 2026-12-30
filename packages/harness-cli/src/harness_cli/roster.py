@@ -79,6 +79,22 @@ def _samples(entry: Report, result: Report) -> None:
     print(f"    all tasks · {days}d · " + ", ".join(samples))
 
 
+def _local_usage(entry: Report) -> None:
+    if not (usage := entry.get("local_usage")):
+        return
+    if not usage.get("windows"):
+        print(f"    Local usage {usage['status']}.")
+        return
+    details = [f"{window['used_pct']:g}% used, resets {window['reset_at']}" for window in usage["windows"]]
+    pace = usage["pace_pct_hour"]
+    details.append("pace unknown" if pace is None else f"fastest pace {pace:g} percentage points per hour")
+    if usage["pending"] is None:
+        details.append("pending starts unknown")
+    elif usage["pending"]:
+        details.append("starts pending")
+    print("    Local usage · " + " · ".join(details))
+
+
 def _advice(result: Report) -> None:
     order = result["preference"]
     last = result["last_sync"]
@@ -90,6 +106,9 @@ def _advice(result: Report) -> None:
         mark = "Recommended" if result["recommended"] == entry["selector"] else "Eligible" if entry["eligible"] else "Excluded"
         detail = entry["target"]["model"] + _version(entry) if entry["ok"] else f"{entry['code']} · {entry['hint']}"
         print(f"{mark} · {entry['selector']} · {detail} · {entry['capacity']} · {entry['billing_model']}")
+        _local_usage(entry)
+        if entry["reason"] == "local_headroom":
+            print("    Equally suitable for this task, with more room at the measured pace.")
         for warning in entry.get("warnings", []):
             print("  Warning:", warning)
         if entry["ok"] and result["local_evidence"] == "available":
@@ -130,6 +149,7 @@ def _render(result: Report) -> None:
             for line in provider["lines"]:
                 state = f" · {line['capacity']}" if "capacity" in line else ""
                 print("  " + _line(line) + state)
+                _local_usage(line)
         return
     if "providerInstanceId" in result:
         print(_header(result))

@@ -1,5 +1,6 @@
 import json
 import re
+import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -360,16 +361,22 @@ class _Provider:
     defaults: list[_Model] = field(default_factory=list[_Model])
     by_slug: dict[str, _Model] = field(default_factory=dict[str, _Model])
     signed_in: bool = False
+    summary_order: tuple[str | None, ...] = ()
 
     def project(self, obj: dict[str, JSON], now: datetime) -> None:
         checked = _timestamp(obj.get("checkedAt"))
         self.checked_at = checked.isoformat()
         elapsed = (now - checked).total_seconds()
         self.age = int(elapsed)
-        models = [_model(row) for row in _array(obj.get("models"))]
+        rows = _array(obj.get("models"))
+        models = [_model(row) for row in rows]
         self.by_slug = {m.slug.lower(): m for m in models}
         if len(self.by_slug) != len(models):
             raise ValueError
+        if obj.get("modelsRetained", False) is False and obj.get("modelsIncomplete", False) is False:
+            self.summary_order = tuple(
+                model.key if not model.legacy and _object(row).get("isCustom") is False else None for model, row in zip(models, rows, strict=True)
+            )
         for model in models:
             self.lines.setdefault(model.line, []).append(model)
             if model.default and not model.legacy:
@@ -561,11 +568,13 @@ class _LegacySettings(ValueError):
     pass
 
 
-def _settings(home: Path) -> dict[str, str | None]:
+def _settings(home: Path) -> tuple[dict[str, str | None], set[str]]:
     raw = _read(home / "userdata/settings.json")
     if _object(raw.get("providers", {})):
         raise _LegacySettings
     instances: dict[str, str | None] = {key: key for key in _IMPLICIT}
+    allowed: set[str] = set()
+    other_profiles: set[str] = set()
     for key, entry in _object(raw.get("providerInstances", {})).items():
         if not _INSTANCE.fullmatch(key):
             raise ValueError
@@ -574,7 +583,11 @@ def _settings(home: Path) -> dict[str, str | None]:
         config = _object(instance.get("config", {}))
         enabled = _flag(instance, "enabled", True) and _flag(config, "enabled", True)
         instances[key] = driver if enabled else None
-    return instances
+        if key != driver:
+            other_profiles.add(driver)
+        elif enabled and instance.get("usageAccess") == "allowed":
+            allowed.add(key)
+    return instances, allowed - other_profiles
 
 
 def _provider(
@@ -615,19 +628,21 @@ class Catalog:
         max_age_hours: int | None = None,
         now: datetime | None = None,
     ):
+        self.started_ns = time.time_ns()
         self.now = now or clock()
         self._given = now
         self.limit = max_age_hours
         self.home = home or paths.t3_home()
         self.providers: dict[str, _Provider] = {}
         self.instances: dict[str, str | None] = {}
+        self.usage_allowed: set[str] = set()
         self.problem: Report | None = None
         try:
             if self.home.parts[:1] == ("~",):
                 self.home = Path.home().joinpath(*self.home.parts[1:])
             if not self.home.is_absolute():
                 raise ValueError
-            self.instances = _settings(self.home)
+            self.instances, self.usage_allowed = _settings(self.home)
         except FileNotFoundError:
             self.problem = _error("settings_missing", _SETTINGS)
         except _LegacySettings:
@@ -642,6 +657,9 @@ class Catalog:
     def enabled_instances(self) -> tuple[str, ...]:
         return tuple(sorted(key for key, driver in self.instances.items() if driver))
 
+    def current_time(self) -> datetime:
+        return self._given or clock()
+
     def _get(self, instance: str) -> _Provider:
         if instance not in self.providers:
             driver = self.instances.get(instance)
@@ -651,7 +669,7 @@ class Catalog:
                     instance,
                     driver,
                     self.limit,
-                    self._given or clock(),
+                    self.current_time(),
                     lambda: self.record,
                 )
             else:

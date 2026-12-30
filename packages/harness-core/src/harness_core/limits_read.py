@@ -4,10 +4,10 @@ from collections.abc import Collection, Mapping
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, NamedTuple, cast
 from weakref import WeakKeyDictionary
 
-from harness_core import files, paths
+from harness_core import active_summary, files, paths
 from harness_core.catalog import Catalog
 from harness_core.errors import HarnessError
 
@@ -81,6 +81,51 @@ def local(catalog: Catalog, *, reread: bool = False) -> dict[str, Any]:
     if not status:
         status.update(said(catalog, catalog.enabled_instances))
     return status
+
+
+def _pending(state: Path, now: float) -> int | None:
+    from harness_core import migration_view, neighbours, places, threads
+
+    try:
+        with neighbours.opened(state, 0.1) as db:
+            if db is None:
+                return None
+            db.execute("BEGIN")
+            here = migration_view.kept(db, "here").get("here", {}).get("id")
+            if not here or here != threads.machine() or not db.execute("SELECT 1 FROM kept WHERE name='reservations'").fetchone():
+                return None
+            held = places.reservations(db, now)
+            return sum(row["to"] == here for row in held.values())
+    except (*neighbours.broken(), AttributeError, LookupError, TypeError, OverflowError):
+        return None
+
+
+class LocalUsage(NamedTuple):
+    summary: active_summary.Summary
+    pending: int | None
+
+    def checked(self, catalog: Catalog) -> LocalUsage:
+        from harness_core import places
+
+        if not self.summary.targets:
+            return self
+        state = paths.resolve().state
+        now = catalog.current_time().timestamp()
+        pending = self.pending if type(self.pending) is int and self.pending >= 0 else None
+        if pending == 0:
+            pending = _pending(state, now)
+        providers = {name for (name, _), row in self.summary.targets.items() if row.windows}
+        if not all(_readings(catalog, providers, state).values()) or not self.summary.current(catalog):
+            return LocalUsage(active_summary.Summary("unavailable"), None)
+        if not 0 <= catalog.current_time().timestamp() - catalog.now.timestamp() < places.FRESH_S:
+            pending = None
+        return LocalUsage(self.summary, pending)
+
+
+def for_advice(catalog: Catalog) -> LocalUsage:
+    summary = active_summary.read(catalog)
+    pending = _pending(paths.resolve().state, catalog.now.timestamp()) if summary.targets else None
+    return LocalUsage(summary, pending)
 
 
 def fresh(config: paths.HarnessPaths, catalog: Catalog, empty: Mapping[str, float] | None = None, below: float = 100, *, age: float = OLD_S) -> Catalog:
