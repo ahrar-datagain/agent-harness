@@ -207,7 +207,8 @@ def status_work(
             raw_issues = colophon_tickets.list_issues(
                 resolved_proj,
                 tql=f"project = {resolved_proj} AND statusCategory != done",
-                limit=limit if one_page else None,
+                limit=limit,
+                exclude_done=True,
                 binary=colophon_bin,
                 timeout=15 if one_page else 90,
                 pagination=pagination,
@@ -223,11 +224,6 @@ def status_work(
                 if not isinstance(key, str) or not key.strip() or not isinstance(cat, str) or not cat.strip():
                     read = "incomplete"
                     continue
-                if cat.lower() == "done":
-                    continue
-                if len(remote_issues) == limit:
-                    pagination["more"] = True
-                    break
                 remote_issues.append(
                     {
                         "key": key,

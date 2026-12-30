@@ -697,6 +697,7 @@ def list_issues(
     *,
     tql: str = "",
     limit: int | None = 50,
+    exclude_done: bool = False,
     binary: str | None = None,
     timeout: int = 15,
     pagination: dict[str, bool] | None = None,
@@ -724,14 +725,19 @@ def list_issues(
         page = cast(dict[str, Any], raw)
         if page.get("error") or page.get("ok") is False:
             raise TicketCallError("colophon_issue_list_failed")
-        more = more or bool(page.get("next") or page.get("next_cursor") or page.get("has_more"))
+        more = more or bool(page.get("next"))
         raw = page.get("issues")
     if not isinstance(raw, list) or any(not isinstance(item, dict) for item in cast(list[Any], raw)):
         raise TicketCallError("colophon_answer_unreadable")
     rows = cast(list[dict[str, Any]], raw)
+    if exclude_done:
+        rows = [row for row in rows if str(row.get("status_category", "")).lower() != "done"]
+    if limit is not None and len(rows) > limit:
+        more = True
+        del rows[limit:]
     if pagination is not None:
-        pagination["more"] = more or (limit is not None and len(rows) >= limit)
-    return rows[:limit] if all_pages and limit is not None else rows
+        pagination["more"] = more
+    return rows
 
 
 def view_issue(
