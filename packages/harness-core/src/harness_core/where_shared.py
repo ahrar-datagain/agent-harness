@@ -479,6 +479,7 @@ def keep(
     *,
     parts: Row | None = None,
     read_old: Callable[[Path], Row] | None = None,
+    local: Row | None = None,
 ) -> Row:
     config = paths.resolve()
     place = shared.place(config)
@@ -521,6 +522,8 @@ def keep(
     def save(row: Row) -> None:
         if asked and unfinished(row):
             row["asked"] = asked
+        if local and unfinished(row):
+            row["local"] = local
         data = json.dumps(row, ensure_ascii=False).encode()
         if not row.get("busy"):
             with files.exclusive_lock(last.with_suffix(".last.lock"), timeout_s=wait_s):
@@ -532,6 +535,8 @@ def keep(
     previous = read()
     if ready(previous):
         return previous
+    if local is not None:
+        local.update(previous.get("local", {}))
     asked = previous.get("asked", 0) if current(previous) else 0
     offer = _content(previous) if reusable(previous) else {}
     draft = previous.get("draft", "") if offer else ""
@@ -566,6 +571,9 @@ def keep(
                 draft = latest.get("draft", "")
         if not offer:
             before = previous if previous and here.follows(previous) else {}
+            if local is not None:
+                local.clear()
+                local.update(latest.get("local", {}))
             offer = make(before, busy)
             if not busy and unfinished(offer):
                 asked = time.time()
