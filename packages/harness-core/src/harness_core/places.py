@@ -949,6 +949,25 @@ def _account_limit(reading: bool, continuing: bool) -> int:
     return READER_LIMIT if reading and not continuing else FULL
 
 
+@dataclass
+class _TicketReservation:
+    key: str
+    before: Row | None = None
+    after: Row | None = None
+
+    def undo(self, config: paths.HarnessPaths) -> None:
+        with neighbours.writing(config.state, 1) as db:
+            now = time.time()
+            held = reservations(db, now)
+            if self.after is None or held.get(self.key) != self.after:
+                return
+            if self.before is None:
+                del held[self.key]
+            else:
+                held[self.key] = self.before
+            neighbours_list.keep(db, now, reservations=held)
+
+
 def _reserve(
     config: paths.HarnessPaths,
     all_: World,
@@ -958,6 +977,7 @@ def _reserve(
     key: str,
     *,
     request: Row | None = None,
+    ticket: _TicketReservation | None = None,
     reading: bool = False,
     continuing: bool = False,
     confirming: bool = False,
@@ -1042,6 +1062,8 @@ def _reserve(
             **{k: request[k] for k in ("thread", "tool", "asked") if request},
         }
         neighbours_list.keep(db, now, reservations=held)
+        if ticket is not None:
+            ticket.before, ticket.after = prior, held[key]
         return best
 
 
@@ -1271,7 +1293,8 @@ def remote_project(
     end = time.monotonic() + places_trip.TRIP_S
     why = "no reachable machine can take this project"
     while choices and (left := end - time.monotonic()) > 0:
-        best = _reserve(config, all_, here, list(choices.values()), now, key)
+        ticket = _TicketReservation(key)
+        best = _reserve(config, all_, here, list(choices.values()), now, key, ticket=ticket)
         name = ways[best.machine]
         asked: Row = {
             "project": best.project,
@@ -1297,11 +1320,12 @@ def remote_project(
                 places_files.Parcel([], [], [], {}),
                 left,
             )
+            _confirm_writer(config, here, best.machine, best.project, scope)
             chosen = start_provider.model(best.target) if provider else model
             return best.machine, chosen
-        except (shared.No, Stays, OSError) as exc:
-            why = str(exc)
-            release(config, key)
+        except (Stays, *neighbours.broken(), LookupError, TypeError) as exc:
+            why = str(exc) if isinstance(exc, (shared.No, Stays)) else neighbours_place.NO_RETURN
+            ticket.undo(config)
             del choices[best.machine]
     raise Stays(why)
 
