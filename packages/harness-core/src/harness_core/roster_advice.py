@@ -233,13 +233,17 @@ class _Capacity:
         ids = {w.get("id") for w in windows}
         for window in windows:
             key = window.get("id", "")
-            if driver == "codex" and key == "individual" and ids.intersection({"primary", "secondary"}):
-                continue
-            if driver == "claudeAgent" and key == "monthly_spend" and ids.intersection({"seven_day", "five_hour"}):
-                continue
-            state = state_of(window, checked, now, thresholds)
             models: list[str] | None = window.get("modelIds")
             vendors: list[str] | None = window.get("providerIds")
+            if models is None and vendors is None:
+                if driver == "codex" and key == "individual" and ids.intersection({"primary", "secondary"}):
+                    continue
+                if driver == "claudeAgent" and key == "monthly_spend" and ids.intersection({"seven_day", "five_hour"}):
+                    continue
+            scope = ""
+            if driver == "claudeAgent" and key.startswith("seven_day_"):
+                scope = "scope:" + key.removeprefix("seven_day_") + ":"
+            state = state_of(window, checked, now, thresholds)
             if models is not None:
                 allowed = None if vendors is None else set(vendors)
                 matched: set[str] = set()
@@ -249,17 +253,15 @@ class _Capacity:
                         continue
                     if allowed is None or allowed.intersection(self._vendors(model.key)):
                         matched.add(model.key)
-                for key in matched:
-                    self._add("model:" + key, state, window)
+                for name in matched:
+                    self._add(scope + "model:" + name, state, window)
             elif vendors is not None:
                 for vendor in vendors:
-                    self._add("provider:" + vendor, state, window)
-            elif driver == "claudeAgent" and key.startswith("seven_day_"):
-                self._add("scope:" + key.removeprefix("seven_day_"), state, window)
+                    self._add(scope + "provider:" + vendor, state, window)
             elif driver == "antigravity" and key.startswith(("gemini-", "3p-")):
                 self._add("scope:" + key.split("-")[0], state, window)
             else:
-                self._add("general", state, window)
+                self._add(scope + "general", state, window)
 
     def _add(self, key: str, state: str, window: Report) -> None:
         self.windows.setdefault(key, []).append(window)
@@ -274,8 +276,7 @@ class _Capacity:
         keys = ["general", "model:" + slug, *("provider:" + vendor for vendor in self._vendors(slug))]
         if self.driver == "claudeAgent":
             tokens = re.split("[^a-z0-9]+", slug)
-            keys.extend("scope:" + token for token in tokens)
-            keys.append("scope:" + "_".join(tokens))
+            keys += [f"scope:{token}:{key}" for token in (*tokens, "_".join(tokens)) if token for key in keys]
         elif self.driver == "antigravity":
             if slug.startswith("gemini-"):
                 keys.append("scope:gemini")
