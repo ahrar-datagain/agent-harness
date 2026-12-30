@@ -712,6 +712,8 @@ def _shown(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
     out += filter(None, [world.trouble, *world.blind])
     out = out or ["Nothing lies on your desk, and nothing of yours is open."]
     out += filter(None, [whole := who_hears.says(world, mine)])
+    if opts.action is None and not opts.json:
+        out += _handover(state, world, mine, out, [*asks, *my_asks])
     found = {
         "ok": True,
         "leads": whole,
@@ -723,6 +725,63 @@ def _shown(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
         },
     }
     return found, out
+
+
+def _handover(state: Path, world: desk.World, mine: Address, shown: list[str], asks: list[desk.Ask]) -> list[str]:
+    repos = world.repos.get(mine)
+    if not repos or world.now(mine) != mine or mine not in world.states or mine in world.children or mine in world.done or mine in world.moving:
+        return []
+    lead = world.now(who_hears.belongs(world, repos))
+    project = world.projects.get(mine) or "project unknown"
+    if lead == mine and all(world.now((desk.PART, repo)) == mine for repo in repos):
+        scope = f"Project lead · {project}"
+    elif subject := who_hears.subjects(world, lead, repos).get(mine):
+        scope = f"Captain · {subject} · {project}"
+    else:
+        return []
+
+    from harness_core import packet, starts
+
+    tip = ""
+    with suppress(HarnessError, OSError):
+        tip = parity.read(Path.cwd(), "rev-parse", "HEAD").decode().strip()
+    room = packet.room(mine[1])
+    decisions = sum(ask.kind == desk.WORD for ask in asks)
+    holds = sum(ask.kind in (desk.DONT, desk.STOPPED) for ask in asks)
+    stops = "review stops unknown"
+    with suppress(*core.broken()):
+        reviews = core.known(state, world, world.at)
+        stopped = set(reviews.dropped_by(mine))
+        if world.halted:
+            stopped.update(one.unit for one in (*world.newest.values(), *world.asks) if world.dropped(one) and world.on(one, mine))
+        stops = f"stopped units {len(stopped)}"
+        if reviews.stopped(mine, ""):
+            stops += ", new reviews stopped"
+    work = f"Open decisions {decisions} · holds {holds} · {stops}"
+    if room.queued is None:
+        work += " · T3 queue, requests, native children and background tasks unknown"
+    else:
+        work += f" · queued turns {room.queued} · pending requests {room.pending} · T3 children active or delivery unconfirmed {room.children}"
+        if room.background != 0:
+            work += f" · background tasks {room.background or 'unknown'}"
+    if mine in world.queue_held:
+        work += " · queue held"
+    if world.trouble or world.blind or world.unread or world.lost or world.machines.get(mine[0]) or world.listed_before_silence:
+        work += " · desk may be incomplete"
+
+    context = "Remaining context unknown" + (" (stale T3 data)" if room.source == "stale" else "")
+    if room.used is not None and room.limit is not None:
+        context = f"T3 {room.source} · {room.used:,} of {room.limit:,} tokens used · {room.limit - room.used:,} left"
+    letters = sum(map(len, shown)) + len(shown) - 1
+    rate = starts.LETTERS.get("claude" if room.driver == "claudeAgent" else room.driver)
+    estimate = f"estimated {round(letters / rate):,} tokens at {rate:g} characters/token" if rate else "tokens unknown"
+    return [
+        f"Handover between pieces · {scope} · checkout HEAD {tip or 'unknown'}",
+        f"{context} vs. {estimate} to reread the desk above ({letters:,} characters). Restart, lookup and rework costs unknown.",
+        work,
+        "After urgent replies, weigh the next piece against that room. If handing over, keep one page of owner requests, commitments, decisions, stops, work, results and gaps. "
+        "Check native child results here and name who checks late ones. Confirm the successor accepts the same scope and revision.",
+    ]
 
 
 def _handed_in(line: desk.Line) -> tuple[Address, str, str]:
