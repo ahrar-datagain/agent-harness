@@ -8,7 +8,7 @@ from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from itertools import batched
 from pathlib import Path
-from typing import NamedTuple
+from typing import Final, NamedTuple
 
 from harness_core import desk, migration_view, neighbours, older, older_git, older_read, older_take, own_changes, parity, readings, threads, who_hears
 from harness_core.neighbours_list import digest
@@ -16,6 +16,8 @@ from harness_core.readings import CAPTAIN, FIX, GO, UNKNOWN, Hand, Known, Readin
 
 type Marks = Mapping[str, Sequence[str]]
 type Key = tuple[str, str]
+
+_ISSUED: Final = "issued:"
 
 
 class Source(NamedTuple):
@@ -350,9 +352,15 @@ def _integration(its: Known, hand: Hand, orders: list[tuple[Source, Reading]]) -
     if older != set(piece["older"]) or current or readings.receipts(covered) != saved.get("receipts"):
         return Repair(why=UNKNOWN)
     proof = digest([hand.thread, hand.tip, hand.unit, hand.lead, hand.about, [source for source, _ in orders]])
+    prefix = ""
     if before:
-        proof = digest([proof, its.plan(hand.lead, hand.unit)])
-    return Repair(before, points=tuple(points), evidence=digest([proof, covered]), covered=tuple(covered))
+        plan = its.plan(hand.lead, hand.unit)
+        if hand.next and not str(hand.next.get("evidence", "")).startswith(_ISSUED):
+            proof = digest([proof, plan and (plan.lead, plan.unit, plan.target, plan.joined, plan.when)])
+        else:
+            prefix = _ISSUED
+            proof = digest([proof, prefix, plan and (plan.lead, plan.unit, plan.target, plan.joined, plan.at)])
+    return Repair(before, points=tuple(points), evidence=prefix + digest([proof, covered]), covered=tuple(covered))
 
 
 def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, list[Source]], independent: set[Key]) -> Repair:
