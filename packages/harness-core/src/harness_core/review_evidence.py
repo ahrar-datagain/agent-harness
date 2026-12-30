@@ -173,6 +173,32 @@ def _targets(part: str, folder: str) -> str:
     return "\n".join(verified)
 
 
+_SAME_DAY_FORMAT: Final = "6f8b3eb021969a3f"
+
+
+def _same_day(prompt: str, id_: str, order: Order, ask: Row, project: str, assignment: tuple[str, str, float]) -> str:
+    lead, called, at = assignment
+    if id_ in ask.get("forms", {}) or not 0 < at <= order.began or order.state != readings.GO:
+        return ""
+    with suppress(ValueError):
+        unit, proof = ask["same_day"][id_]
+        head, first, use, real, remove, rules, place, claims, leave, end, example, go = prompt.split("\n\n")
+        start, asked, quote = first.split("\n")
+        if head != f"{readings.mark(id_)} You are the independent reader of a finished piece, {unit}.":
+            return ""
+        revisions = f"{order.base[:12]}..{order.tip[:12]}"
+        if use.count(revisions) != 2 or rules.count(order.base[:12]) != 1 or example.count(f"VERDICT {id_} FIX {order.tip}") != 1:
+            return ""
+        use = use.replace(revisions, "RANGE")
+        rules = rules.replace(order.base[:12], "BASE")
+        example = example.replace(f"VERDICT {id_} FIX {order.tip}", "VERDICT")
+        if digest([start, quote, use, real, remove, rules, leave, end, example, go]) != _SAME_DAY_FORMAT:
+            return ""
+        if digest([ask["machine"], ask["repo"], order, lead, called, project, head, asked, place, claims]) == proof:
+            return unit
+    return ""
+
+
 def _matches(
     order: Order,
     project: str,
@@ -181,6 +207,7 @@ def _matches(
     roots: Collection[str] = (),
     *,
     remote: str = "",
+    original_unit: str = "",
     tickets: Mapping[str, str] | None = None,
 ) -> list[str]:
     clean = pieces.prose(answer)
@@ -195,7 +222,14 @@ def _matches(
             if due:
                 if not project or item.piece and order.ticket and item.piece != order.ticket:
                     continue
-                number = older.number(project, item.piece or order.ticket or order.unit, what)
+                if original_unit and section == readings.SAME_DAY and not item.piece:
+                    if item.weight != "MEDIUM" or not item.path or not relative(item.path, ()):
+                        continue
+                    number = older.number(project, original_unit, what)
+                    if not tickets or number not in tickets:
+                        continue
+                else:
+                    number = older.number(project, item.piece or order.ticket or order.unit, what)
             else:
                 number = older.number("", item.path, item.line, what)
             if remote and PurePosixPath(item.path).is_relative_to(remote) and (not due or not tickets or tickets.get(number) != order.ticket):
@@ -223,6 +257,7 @@ def answered(ask: Row, state: Path | None = None) -> Row:
         with suppress(*readings.broken()):
             projects = _projects(state)
             assigned = _assigned(state, names)
+    offered = {project for project, repo in projects if repo == ask["repo"]}
     seen: set[str] = set()
     found: Row = {}
     records: Row = {}
@@ -261,22 +296,37 @@ def answered(ask: Row, state: Path | None = None) -> Row:
             records.setdefault(id_, []).append([run, prompt, answer])
         if not agrees(order, id_, answer):
             continue
-        remote = ""
-        if id_ in issued and name in assigned and asked == run and ordinal == 1 and name == readings.OURS + id_ and (project, ask["repo"]) in projects:
+        remote = original_unit = ""
+        identified = order.project == project or order.project == "" and len(offered) == 1
+        if id_ in issued and name in assigned and asked == run and ordinal == 1 and name == readings.OURS + id_ and identified and project in offered:
             remote = _remote(prompt, ask, order, assigned[name], issued[id_])
+            if not remote and id_ in ask.get("same_day", {}):
+                original_unit = _same_day(prompt, id_, order, ask, threads.one_line(title, 80), assigned[name])
         if remote and remote + "/" not in answer:
             remote = ""
         matches = _matches(
-            order, threads.one_line(title, 80), answer, ask["wanted"], (root, checkout, local, remote), remote=remote, tickets=ask.get("tickets")
+            order,
+            threads.one_line(title, 80),
+            answer,
+            ask["wanted"],
+            (root, checkout, local, remote),
+            remote=remote,
+            original_unit=original_unit,
+            tickets=ask.get("tickets"),
         )
         stamp = digest([project, root, checkout, local, run, ordinal, prompt, message, answer, previous])
-        if remote:
+        if remote or original_unit:
             confirmed.add(id_)
             stamp = digest([stamp, issued[id_], assigned[name]])
         found[id_] = [[number, stamp] for number in matches]
     if ask.get("history"):
         return {"request": digest(ask), "records": {key: records[key] for key in found if key in records}, "last": last, "assignment": ask.get("assignment")}
-    return {"request": digest(ask), "matches": {key: value for key, value in found.items() if value}, "issued": sorted(confirmed)}
+    return {
+        "request": digest(ask),
+        "matches": {key: value for key, value in found.items() if value},
+        "issued": sorted(confirmed),
+        "unique_project": len(offered) == 1,
+    }
 
 
 _ORDERS: Final = """
@@ -307,6 +357,7 @@ class _Proof(NamedTuple):
     stamp: str
     earlier: str
     included: tuple[str, ...]
+    same_day: str = ""
 
 
 def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mapping[str, tuple[str, _Hand, float]]) -> dict[str, _Proof]:
@@ -314,12 +365,15 @@ def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mappi
         return {}
     projects = _projects(state)
     writers = {one.writer for one in candidates.values()}
-    sql = f"""SELECT t.thread_id, t.project_id, json_extract(t.payload_json, '$.worktreePath'), p.workspace_root
+    sql = f"""SELECT t.thread_id, t.project_id, json_extract(t.payload_json, '$.worktreePath'), p.workspace_root, p.title
                 FROM json_each(?) k CROSS JOIN {_T} t ON t.thread_id = k.value
                 JOIN {_P} p ON t.project_id=p.project_id WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL"""
     until = time.monotonic() + 1
     with t3_runs.table_reader({_T: _COLUMNS[_T], _P: _COLUMNS[_P]}, {}, functions=("json_extract",)) as db, t3_runs.deadline(db, until):
-        known = {(writer, project, folder or root) for writer, project, folder, root in db.execute(sql, (json.dumps(sorted(writers)),))}
+        known = {
+            (writer, project, folder or root): threads.one_line(title or "", 80)
+            for writer, project, folder, root, title in db.execute(sql, (json.dumps(sorted(writers)),))
+        }
     keys = [[id_, one.writer, one.order.tip] for id_, one in candidates.items()]
     query = """SELECT k.value ->> 0,h.about -> '$.piece' FROM json_each(?) k CROSS JOIN reading_hands h
              ON h.thread=k.value ->> 1 AND h.tip=k.value ->> 2"""
@@ -356,7 +410,14 @@ def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mappi
                     continue
                 head, _, rest = prompt.partition("\n")
                 prompt = f"{head} Another reader has read {previous.order.tip} of it.\n{rest}"
-            found[id_] = _Proof(digest([machine, repo, order, join((here, writer)), called, folder, prompt]), earlier, tuple(piece.older))
+            origin = join((here, writer))
+            same_day = ""
+            if not earlier and make is reading_order and order.state == readings.GO and order.ticket and piece.asked and "mends" not in fields:
+                title = known[writer, project, folder]
+                parts = prompt.split("\n\n")
+                if title and len(parts) == 12:
+                    same_day = digest([machine, repo, order, origin, called, title, parts[0], f"Asked: {piece.asked}", parts[6], parts[7]])
+            found[id_] = _Proof(digest([machine, repo, order, origin, called, folder, prompt]), earlier, tuple(piece.older), same_day)
     return found
 
 
@@ -399,6 +460,7 @@ def recover(
     originals: Row = {}
     folders: Row = {}
     tickets = {(one.repo, one.ticket) for one in board.values() if one.id in wanted and one.repo}
+    historical = {one.repo for one in board.values() if one.id in wanted and one.repo and one.weight == "MEDIUM"}
     peers: dict[str, str] = {}
     if tickets:
         with suppress(*readings.broken()):
@@ -421,7 +483,13 @@ def recover(
         past[tip] = id_, given, ended
         if machine == world.here and folder:
             folders[id_] = (project, folder)
-        elif machine != world.here and machine in peers and (repo, ticket) in tickets and thread == readings.OURS + id_ and _root(folder):
+        elif (
+            machine != world.here
+            and machine in peers
+            and ((repo, ticket) in tickets or repo in historical and vote == readings.GO)
+            and thread == readings.OURS + id_
+            and _root(folder)
+        ):
             candidates[id_] = given
         originals[id_] = repo, writer, reader, tip, project, digest(row)
     issued: dict[str, _Proof] = {}
@@ -435,6 +503,8 @@ def recover(
             request["folders"] = {key: folders[key] for key in orders if key in folders}
         elif verified := {key: issued[key].stamp for key in orders if key in issued}:
             request["issued"] = verified
+            if same_day := {key: (candidates[key].unit, issued[key].same_day) for key in verified if issued[key].same_day and scope in historical}:
+                request["same_day"] = same_day
             request["tickets"] = {key: board[key].ticket for key in needed if board[key].repo == scope}
         proof = there(machine, {"do": "reader-stands", "readers": [], "evidence": request}).get("evidence", {})
         if proof.get("request") != digest(request):
@@ -444,6 +514,8 @@ def recover(
             return {}
         for id_, answers in proof["matches"].items():
             if id_ not in orders:
+                return {}
+            if id_ in confirmed and not orders[id_].project and proof.get("unique_project") is not True:
                 return {}
             repo, writer, reader, tip, project, stamp = originals[id_]
             for number, reply in answers:
