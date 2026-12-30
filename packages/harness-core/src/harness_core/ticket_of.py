@@ -1,13 +1,15 @@
 import json
+import math
 import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     desk,
@@ -32,7 +34,6 @@ _HEAD: Final = 3000
 _FEW: Final = 1000
 _BEGINS: Final = 1500
 _T3_OWN: Final = re.compile(r"^\s*<t3_code_instructions>.*?</t3_code_instructions>\s*", re.S)
-_LATE: Final = 60
 _MANY: Final = 2000
 _KEPT_S: Final = 60 * 86_400
 _KEYS: Final = "\tkeys"
@@ -56,17 +57,42 @@ _RECORDS: Final = (".lane/PIECE.md", "PIECE.md")
 _T3: Final = "orchestration_v2_projection_messages"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {_T3: dict.fromkeys(("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT")}
 _INDEXES: Final = {_T3 + "_latest_user_idx": ("thread_id", "updated_at", "message_id")}
-_SAID: Final = "SELECT m.thread_id, m.updated_at, CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.text') END"
+_AFTER: Final = f"""
+    FROM {_T3} INDEXED BY {_T3}_latest_user_idx
+    WHERE thread_id = json_extract(j.value, '$[0]') AND role = 'user'
+      AND (updated_at, message_id) > (json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'))
+    ORDER BY updated_at, message_id
+"""
+_WAITING: Final = f"""
+    SELECT j.value, EXISTS (SELECT 1 {_AFTER}),
+        (SELECT count(message_id) FROM (
+            SELECT message_id FROM {_T3} INDEXED BY {_T3}_latest_user_idx
+            WHERE thread_id = json_extract(j.value, '$[0]') AND role = 'user'
+              AND (updated_at, message_id) > (json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]'))
+              AND (updated_at, message_id) <= (json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'))
+            LIMIT {_MANY + 1}
+        )),
+        NOT EXISTS (
+            SELECT 1 FROM json_each(json_extract(j.value, '$[5]')) check_id
+            WHERE NOT EXISTS (SELECT 1 FROM {_T3} m WHERE m.message_id = check_id.value AND m.thread_id = json_extract(j.value, '$[0]') AND m.role = 'user')
+        )
+    FROM json_each(?) j
+"""
 _NEW: Final = f"""
-    {_SAID} FROM json_each(?1) j CROSS JOIN {_T3} m INDEXED BY {_T3}_latest_user_idx
-        ON m.thread_id = json_extract(j.value, '$[0]') AND m.role = 'user' AND m.updated_at > json_extract(j.value, '$[1]') ORDER BY m.updated_at LIMIT {_MANY}
+    SELECT m.thread_id, m.updated_at, m.message_id, CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.text') END
+    FROM json_each(?1) j CROSS JOIN {_T3} m
+    WHERE m.message_id IN (SELECT message_id {_AFTER} LIMIT ?2)
+    ORDER BY m.thread_id, m.updated_at, m.message_id
 """
-_OF_ONE: Final = f"SELECT message_id FROM {_T3} INDEXED BY {_T3}_latest_user_idx WHERE thread_id = j.value AND role = 'user' ORDER BY updated_at"
-_FIRST: Final = f"""
-    {_SAID} FROM json_each(?1) j CROSS JOIN {_T3} m
-        ON m.message_id IN (SELECT * FROM ({_OF_ONE} LIMIT 1) UNION SELECT * FROM ({_OF_ONE} DESC LIMIT {_LATE}))
-     ORDER BY m.updated_at
-"""
+
+
+class _Message(NamedTuple):
+    at: str
+    id: str
+    text: str | None
+
+    def when(self) -> float:
+        return threads._seconds(self.at)  # pyright: ignore[reportPrivateUsage]
 
 
 class Of(NamedTuple):
@@ -154,11 +180,20 @@ def written(thread: threads.Thread) -> str:
 
 
 def _speaks(
-    thread: threads.Thread, last: Row, orders: list[tuple[float, str]], commit: tuple[str, float], record: tuple[str, float], keys: Collection[str], now: float
+    thread: threads.Thread,
+    last: Row,
+    orders: list[tuple[float, str]],
+    commit: tuple[str, float],
+    record: tuple[str, float],
+    keys: Collection[str],
+    now: float,
+    *,
+    complete: bool = True,
+    identities: Sequence[str] = (),
 ) -> Row:
     from harness_core import packet
 
-    first = not last
+    first = not last.get("cursor") and "on" not in last
     said: Row = {
         "title": heading(thread.title, keys),
         "record": heading(record[0], keys),
@@ -166,52 +201,79 @@ def _speaks(
         "branch": "",
         "order": last.get("order", ""),
         "new": last.get("new", 0.0),
+        "order_id": last.get("order_id", ""),
+        "issued": last.get("issued", 0.0),
     }
     named = _ours(re.findall(r"(?<![a-z0-9])[a-z][a-z0-9]{1,15}-\d{1,6}(?![a-z0-9])", thread.branch, re.I), keys)
     said["branch"] = named[0] if len(named) == 1 else ""
+    changes: dict[float, str] = {at: key for key, at in last.get("on", ())}
     if first and orders:
-        said["order"] = given(orders[0][1], keys)
-    new: list[tuple[float, str]] = []
-    for when, whole in orders[1:] if first else orders:
+        at, text = orders[0]
+        said["order"] = given(text, keys)
+        if said["order"]:
+            said["issued"], said["order_id"] = at, identities[0] if identities else ""
+        initial = said["order"] or last.get("ticket") or said["title"] or said["record"] or said["branch"]
+        if initial:
+            began = last.get("since") if not said["order"] and last.get("ticket") else at
+            changes[began or at] = initial
+    for i, (when, whole) in enumerate(orders):
+        if first and not i:
+            continue
+        message = identities[i] if identities else ""
         text = _T3_OWN.sub("", whole)[:_BEGINS]
         if packet.gives_piece(text):
-            new.append((when, packet.new_ticket(text, keys) or given(text, keys)))
-    if first:
-        since = orders[0][0] if orders else thread.last or now
-        ticket = said["title"] or said["record"] or said["order"] or said["branch"]
-        if new:
-            since, ticket = new[-1]
-            ticket = ticket or (said["record"] if record[1] > since else "")
-        if said["commit"] and commit[1] >= since:
-            ticket, since = said["commit"], since if ticket in ("", said["commit"]) else commit[1]
+            key = packet.new_ticket(text, keys) or given(text, keys)
+        elif message and message == said["order_id"] and when > said["issued"]:
+            key = given(text, keys)
+        else:
+            continue
+        changes[when] = key if changes.get(when, key) == key else ""
+        if when >= said["issued"]:
+            said.update(order=changes[when], new=when, order_id=message, issued=when)
+    if complete:
+        if not first and not said["new"]:
+            for place in ("branch", "title", "record"):
+                if said[place] and said[place] != last.get(place):
+                    changes[now] = said[place]
+                    break
+        if said["commit"] and commit[1] >= max(changes, default=0) and (first or said["commit"] != last.get("commit")):
+            changes.setdefault(commit[1], said["commit"])
     else:
-        ticket, since = last.get("ticket", ""), last.get("since", now)
-        spoke = [(when, name) for when, name in new]
-        for place, when in (("branch", now), ("title", now), ("record", now), ("commit", commit[1] or now)):
-            if said[place] and said[place] != last.get(place, ""):
-                spoke.append((when, said[place]))
-        if spoke:
-            since_, ticket_ = max(spoke, key=lambda one: one[0])
-            if ticket_ != ticket:
-                since = since if not ticket and ticket_ == said["commit"] else since_
-                ticket = ticket_
-    if new:
-        said["order"], said["new"] = new[-1][1], new[-1][0]
-    return {**said, "ticket": ticket, "since": since}
+        for place in ("branch", "title", "record", "commit"):
+            said[place] = last.get(place, said[place])
+    on: list[list[Any]] = []
+    for at, key in sorted(changes.items()):
+        if at and (not on or on[-1][0] != key):
+            on.append([key, at])
+    expired = sum(at < now - _KEPT_S for _, at in on)
+    on = on[max(0, expired - 1) :]
+    ticket, since = on[-1] if on else ("", last.get("since") or (orders[0][0] if orders else thread.last or now))
+    return {**said, "ticket": ticket, "since": since, "on": on}
 
 
-def _orders(ids: Mapping[str, str]) -> tuple[dict[str, list[tuple[float, str]]], dict[str, str]]:
-    found: dict[str, list[tuple[float, str]]] = {thread: [] for thread in ids}
-    until = dict(ids)
-    known = {thread: since for thread, since in ids.items() if since}
-    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract", "json_valid")) as db:
-        rows = db.execute(_NEW, (json.dumps([*known.items()]),)).fetchall() if known else []
-        if known.keys() != ids.keys():
-            rows += db.execute(_FIRST, (json.dumps(sorted(ids.keys() - known)),)).fetchall()
-    for thread, at, text in rows:
-        found[thread].append((threads._seconds(at), str(text or "")))  # pyright: ignore[reportPrivateUsage]
-        until[thread] = at
-    return found, until
+def _orders(ids: Mapping[str, Row]) -> tuple[dict[str, list[_Message]], int]:
+    starts: list[list[Any]] = []
+    for thread, last in ids.items():
+        cursor = last.get("cursor", ("", ""))
+        check = last.get("check", ("", ""))
+        expected = [name for name in (cursor[1], last.get("next"), last.get("order_id")) if name]
+        starts.append([thread, *cursor, *check, expected])
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract", "json_valid", "count")) as db:
+        waiting: list[list[str]] = []
+        found: dict[str, list[_Message]] = {}
+        for raw, more, count, intact in db.execute(_WAITING, (json.dumps(starts),)):
+            thread, at, name, begin, first, _ = json.loads(raw)
+            prior = ids[thread].get("count", 0)
+            if not intact or count < prior and (not more or ids[thread].get("partial")):
+                continue
+            if count > prior or more:
+                waiting.append([thread, begin, first] if count > prior else [thread, at, name])
+            if at or more:
+                found[thread] = []
+        size = max(1, _MANY // max(1, len(waiting)))
+        for thread, at, name, text in db.execute(_NEW, (json.dumps(waiting), size + 1)):
+            found[thread].append(_Message(at, name, text))
+    return found, size
 
 
 def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], heard: Collection[str], now: float) -> Row:
@@ -227,8 +289,10 @@ def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], he
                 page["ran"] = sorted([repo, oid] for repo, ids in runs.items() for oid in ids)
     if not keys:
         return pages if pages["walks"] else {}
+    history: Row = {}
     said: Row = {
-        "threads": look(config, open_, keys, now),
+        "threads": look(config, open_, keys, now, history=history),
+        "history": history,
         "keys": own,
         **pages,
         "orders": {one.id: text for one in open_ if (text := written(one))},
@@ -238,35 +302,94 @@ def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], he
     return said
 
 
-def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Collection[str], now: float) -> Row:
+def _page(
+    one: threads.Thread,
+    last: Row,
+    page: list[_Message] | None,
+    size: int,
+    commit: tuple[str, float],
+    record: tuple[str, float],
+    keys: Collection[str],
+    now: float,
+) -> Row:
+    batch = page[:size] if page else []
+    if page is None or any(not item.when() or not isinstance(item.text, str) for item in batch):
+        return {**last, "missing": True, "ticket": ""} if last else {}
+    cursor = last.get("cursor", ["", ""])
+    ordered = sorted(batch, key=_Message.when)
+    orders = [(item.when(), item.text or "") for item in ordered]
+    row = _speaks(one, last, orders, commit, record, keys, now, complete=len(page) <= size, identities=[item.id for item in ordered])
+    if batch:
+        second = batch[-1].at[:19]
+        check = cursor if cursor[0][:19] == second else [second, ""]
+        if (batch[0].at, batch[0].id) <= tuple(cursor):
+            check = last["check"] if cursor[0][:19] == second else [second, ""]
+        count = sum(item.at[:19] == second for item in batch)
+        cursor = [batch[-1].at, batch[-1].id]
+        row.update(check=check, count=count)
+    else:
+        row.update(check=last["check"], count=last["count"])
+    row.update(cursor=cursor, until=cursor[0])
+    if len(page) > size:
+        after = page[size]
+        at = batch[-1].when()
+        row["partial"] = after.when() if 0 < after.when() <= at else math.nextafter(at, math.inf)
+        row["ticket"] = ""
+        row["next"] = after.id
+    return row
+
+
+def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Collection[str], now: float, *, history: Row | None = None) -> Row:
     state = config.state
     kept = _all(state)
-    before = json.dumps(kept, sort_keys=True)
     commits = kept.get(_COMMITS, {})
     try:
-        orders, until = _orders({one.id: str(kept.get(one.id, {}).get("until", "")) for one in open_})
+        orders, size = _orders({one.id: kept.get(one.id, {}) for one in open_})
     except HarnessError, sqlite3.Error, OSError:
-        orders, until = {}, {}
+        orders, size = {}, 0
     said: Row = {}
+    changed: Row = {}
     for one in open_:
         last: Row = kept.get(one.id, {})
         if not last and not orders.get(one.id):
             continue
         record = _record(one)
-        row = _speaks(one, last, orders.get(one.id, []), tuple(commits.get(one.id, ("", 0.0))), record, keys, now)
-        row["until"] = until.get(one.id) or last.get("until", "")
-        row["parent"], row["at"] = one.parent, now
-        kept[one.id] = {**row, "at": last.get("at", now) if {**last, "at": 0} == {**row, "at": 0} else now}
+        row = _page(one, last, orders.get(one.id), size, tuple(commits.get(one.id, ("", 0.0))), record, keys, now)
+        if not row:
+            continue
+        row.pop("at", None)
+        row["parent"] = one.parent
+        if row != {k: v for k, v in last.items() if k != "at"}:
+            kept[one.id] = changed[one.id] = {**row, "at": now}
         fits = row["ticket"] and row["record"] in ("", row["ticket"]) and record[1] >= row["since"]
         said[one.id] = {"steps": steps(record[0]) if fits else []}
     for id_ in said:
         found = _of(kept, id_)
         said[id_] = {"ticket": found.ticket, "since": found.since, "helps": found.helps, "steps": [] if found.helps else said[id_]["steps"]}
-    if json.dumps(kept, sort_keys=True) != before:
-        old = [name for name, one in kept.items() if name not in said and now - one.get("at", now) > _KEPT_S]
+    old: list[str] = []
+    for id_, row in kept.items():
+        if id_.startswith("\t"):
+            continue
+        if id_ not in said:
+            if now - row.get("at", now) > _KEPT_S:
+                old.append(id_)
+                continue
+            if not row.get("partial") and (not row.get("on") or row["on"][-1][0]):
+                continue
+        if history is not None and (not row.get("missing") or row.get("partial")):
+            on = row.get("on", [])
+            if end := row.get("partial"):
+                on = [[key, at] for key, at in on if at < end] + [["", end]]
+            if on:
+                history[id_] = {"on": on, "direct": row.get("issued", 0), "partial": bool(end)}
+    if changed or old:
         with migration_view.writing(state, store(state)) as db:
-            neighbours_list.keep_all(db, now, {name: one for name, one in kept.items() if name[0] != "\t"})
-            db.executemany("DELETE FROM kept WHERE name = ?", [(name,) for name in old])
+            db.execute(
+                """INSERT INTO kept(name, at, said) SELECT value ->> 0, ?, value -> 1 FROM json_each(?) WHERE true
+                   ON CONFLICT(name) DO UPDATE SET at = excluded.at, said = excluded.said WHERE kept.at <= excluded.at""",
+                (now, json.dumps([*changed.items()])),
+            )
+            db.execute("DELETE FROM kept WHERE name IN (SELECT value FROM json_each(?)) AND at < ?", (json.dumps(old), now - _KEPT_S))
     return {id_: one for id_, one in said.items() if one["ticket"]}
 
 
@@ -441,6 +564,8 @@ def _of(kept: Row, thread: str) -> Of:
     who = thread
     while who and who not in seen and (row := kept.get(who)):
         seen.add(who)
+        if row.get("partial") or row.get("missing"):
+            break
         if row.get("ticket"):
             return Of(row["ticket"], float(row["since"]), who != thread)
         if row.get("new"):
@@ -460,8 +585,28 @@ def _lines(said: object) -> str:
     return "".join(one for one in str(said)[:ORDER_LETTERS] if one == "\n" or one.isprintable())
 
 
+def _history(said: Any, id_: Any, time_: Any) -> Row:
+    found: Row = {}
+    if not isinstance(said, Mapping):
+        return found
+    for name, row in cast(Row, said).items():
+        with suppress(ValueError, TypeError, KeyError, AttributeError):
+            thread = id_(name)
+            found[thread] = {}
+            on = [[key, time_(at)] for key, at in row["on"]]
+            if not on or any(not at or key != "" and not KEY.fullmatch(key) for key, at in on):
+                continue
+            if any(left[1] >= right[1] for left, right in pairwise(on)):
+                continue
+            if not isinstance(row.get("partial", False), bool) or row.get("partial") and on[-1][0]:
+                continue
+            found[thread] = {"on": on, "direct": time_(row.get("direct", 0)), "partial": row.get("partial") is True}
+    return found
+
+
 def plain(said: Any, text: Any, id_: Any, time_: Any) -> Row:
     return {
+        "history": _history(said.get("history"), id_, time_),
         "threads": {
             id_(thread): {
                 "ticket": text(30)(one["ticket"]),
