@@ -29,6 +29,7 @@ from harness_core import (
     places_linked,
     pulls_ask,
     readings,
+    review_captain,
     rules_source,
     threads,
     waits,
@@ -118,6 +119,7 @@ class Piece(NamedTuple):
     kind: str = ""
     prior: Join | None = None
     guides: bool = False
+    low: review_captain.Check | None = None
 
     @property
     def name(self) -> str:
@@ -491,7 +493,19 @@ class Lands:
             if one.prior and (answers[one.tip].state != who_read.YES or any(answers[x].state in (who_read.NO, who_read.LOOK) for x in one.prior.tips)):
                 continue
             if state != readings.GO and (no or unread or remote and not nobody):
-                continue
+                if (
+                    no
+                    or read
+                    or one.prior
+                    or len(one.lines) != 1
+                    or any(others.values())
+                    or not its.world.mark(review_captain.key(one.lines[0])).said
+                    or self.held(its, one)
+                    or not (checked := review_captain.accepts(self.state, self.root, its.reads, its.words, one.lines[0], new.keys()))
+                ):
+                    continue
+                one = one._replace(low=checked)
+                unread = []
             who, stuck = next(((who, why) for its_ in others.values() for who, why in its_.items() if why), (None, ""))
             if who:
                 title = threads.one_line(its.world.titles.get(who[0], ("", 0))[0], 60)
@@ -734,12 +748,14 @@ class Lands:
             with readings.writing(state), migration_view.writing(state, who_read.store(state)), desk.writing(state), neighbours.writing(state):
                 if self.line() != line:
                     return True, ""
-                if said(state, now).facts() != its.facts():
+                current = said(state, now)
+                if current.facts() != its.facts() or any(x.low and not review_captain.still(current.reads, x.lines[0], x.low, self._repo) for x in picked):
                     continue
                 refused = self._forward(line, new)
             text = f"{picked[-1].name} is checked, and the main checkout can't move forward: {refused}"
             who_hears.matter(state, f"landing.{self.folder.name}", "THE MAIN LINE", threads.one_line(text, desk.LETTERS) if refused else "", folder=self.root)
             if not refused:
+                desk.landed(state, [x.lines[0] for x in picked if x.low], now)
                 live.begin(self.root)
             return not refused, refused
         (self.folder / _LOOKED).unlink(missing_ok=True)
@@ -965,7 +981,9 @@ def due(config: paths.HarnessPaths, root: Path, now: float) -> None:
     if not (line := it.line()) or "since" not in it.kept:
         return
     its, before = said(config.state, now), cast(Row, files.read_state(it.folder / _LOOKED, default={}))
-    signs = [f"{x.tip} {_at(x)} {_named(its, x)} {(read := its.reads.of(x.tip)) and read.state} {_steady(it.held(its, x))}" for x in it.handed(its, line)]
+    handed = it.handed(its, line)
+    signs = [f"{x.tip} {_at(x)} {_named(its, x)} {(read := its.reads.of(x.tip)) and read.state} {_steady(it.held(its, x))}" for x in handed]
+    signs += [name for x in handed for row in x.lines if (name := review_captain.key(row)) in its.world.marks]
     if signs or any(not x.yes for x in its.verdicts()):
         signs += [line, neighbours_list.digest(sorted((x.place, x.line, x.nth, x.yes, x.ids) for x in its.words))]
     if (before.get("signs", []) != signs or signs and now - before["at"] >= live.AWAY_S) and not live.busy(it.folder / _LOCK):

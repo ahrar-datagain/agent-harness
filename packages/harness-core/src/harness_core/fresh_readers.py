@@ -417,8 +417,37 @@ def _authorized(state: Path, grant: Row) -> bool:
         return actual == hands and (grant["machine"] == here or review_replacement.admit(db, grant))
 
 
+def low_repair(state: Path, tip: str) -> tuple[Known, Hand, review_repairs.Marks, list[review_repairs.Source]] | None:
+    hands = _hands(state, "tip = ? AND over = 0", tip)
+    if len(hands) != 1:
+        return None
+    hand = hands[0]
+    if hand.next or hand.began:
+        return None
+    current = _Go(paths.resolve(), threads.machine(), time.time())
+    current.names = kept_messages.places(state)
+    current.marks = review_repairs.requests(state, hands)
+    links = current.reads(hands)
+    its, key = current.its, (hand.thread, tip)
+    mine = current.here, hand.thread
+    before = readings.read_before(its, mine, hand.lead, hand.unit, _piece(hand))
+    repair = readings.recheck(its, mine, before, current.repairs[key])
+    if repair.why != readings.CAPTAIN or repair.before or not review_repairs.submitted(its, hand):
+        return None
+    marks = current.marks[key]
+    numbers = sorted({n for names in marks.values() for n in names})
+    matched = [links.get((hand.about["piece"]["repo"], n), []) for n in numbers]
+    if any(len(group) != 1 for group in matched) or hands != _hands(state, "tip = ? AND over = 0", tip):
+        return None
+    return its, hand, marks, [group[0] for group in matched]
+
+
 def stands(state: Path, said: Row) -> Row:
     found: Row = {}
+    if low := said.get("check_low"):
+        from harness_core import review_captain
+
+        return {"ok": True, "readers": {}, "check_low": review_captain.answer(state, low)}
     if authorize := said.get("authorize"):
         return {"ok": True, "readers": {}, "authorized": _authorized(state, authorize)}
     if names := said.get("closures"):
@@ -592,7 +621,7 @@ class _Go:
             theirs = "SELECT id, state, began > 0, why FROM readings WHERE tip IN (SELECT value FROM json_each(?)) ORDER BY id"
             return [*db.execute(mine, tips), *db.execute(theirs, tips)]
 
-    def reads(self, hands: Collection[Hand]) -> None:
+    def reads(self, hands: Collection[Hand]) -> dict[review_repairs.Key, list[review_repairs.Source]]:
         world = desk.world(self.state, self.here)
         links, self.keep = review_repairs.sources(self.state, hands, self.marks)
         issuer_projects: dict[str, str] = {}
@@ -609,6 +638,7 @@ class _Go:
         self.repairs = {
             (hand.thread, hand.tip): review_successor.resolve(self.its, hand, self.marks.get((hand.thread, hand.tip)), links, independent) for hand in hands
         }
+        return links
 
     def there(self, machine: str, ask: Row) -> Row:
         place = "" if machine == self.here else self.names.get(machine)
