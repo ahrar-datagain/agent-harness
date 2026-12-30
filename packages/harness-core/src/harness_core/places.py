@@ -263,6 +263,7 @@ def _direct(
     request: Row | None = None,
     *,
     pinned: bool = False,
+    replay: Row | None = None,
 ) -> Row | None:
     from harness_core import goes_on
 
@@ -279,6 +280,10 @@ def _direct(
                     return None
                 world = neighbours_list.placement(db)
                 held = reservations(db, now)
+        if replay and (key := replay.get("reservation")) and (prior := held.get(key)):
+            destination = (call.get("target") or {}) if helper else call
+            if prior["to"] == replay["to"] == (destination.get("environmentId") or here) and not prior["reader"] and _previous((prior,), replay):
+                del held[key]
         _local_sample(config, world, here)
         ratings = machine_table.by_destination(world.offers, now)
         pending = promises(ratings, held.values())
@@ -402,7 +407,7 @@ def _decide(
         result = _answer(call, row, row.get("auto", auto))
         if asked and ("reservation" not in request or row.get("reservation") != request.get("reservation")):
             saved = result and result["hookSpecificOutput"].get("updatedInput")
-            if not saved or _direct(config, wish, tool, saved, thread, now):
+            if not saved or _direct(config, wish, tool, saved, thread, now, replay=row):
                 return _context(_wait(wish.provider))
         return result
 
@@ -774,7 +779,6 @@ def load(offer: Row, count: int, *, helper_at: float | None = None) -> float:
 
 
 class Rank(NamedTuple):
-    full: bool
     other_provider: bool
     secondary: bool
     busy: bool
@@ -824,7 +828,6 @@ def rank(
     bias = NEAR * (1 - 1 / (1 + tightness))
     cost = pressure + bias + 0.5 * (amount >= TIGHT)
     return Rank(
-        bool(room(said, rating, count, pending, measured)),
         not owner,
         not preferred,
         over,
