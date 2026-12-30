@@ -127,6 +127,12 @@ def mark(id_: str) -> str:
     return f"[reading {id_}]"
 
 
+def remind(task: str, id_: str, points: Sequence[str]) -> str:
+    first = mark(id_)
+    reminder = "THIS IS A REPAIR. Check each earlier finding again and what the repair affects."
+    return "\n".join([f"{first} {reminder}", *points, "", task.removeprefix(first).lstrip()])
+
+
 def told_of(text: str) -> str:
     return _MARK.sub(r"reading \1", text)
 
@@ -709,6 +715,7 @@ class Repair(NamedTuple):
     evidence: str = ""
     earlier: Earlier | None = None
     covered: tuple[Reading, ...] = ()
+    withdrawn: Reading | None = None
 
 
 class Step(NamedTuple):
@@ -822,41 +829,46 @@ def conflicts(state: Path, its: Known, hands: Collection[Hand], repairs: Mapping
     }
     if not due:
         return set()
-    assignments = {key: (h.thread, h.unit, h.about["piece"]["repo"], "\t".join(h.lead)) for key, h in due.items()}
     older = {oid for h in due.values() for oid in h.about["piece"]["older"]}
     shown = [one.id for one in its.readings if one.writer[0] == its.world.here]
-    expected: set[str] = set()
-    for key in due:
+    groups = dict[tuple[str, str, str, str, tuple[str, ...]], int]()
+    assignments = dict[tuple[str, str], int]()
+    for key, hand in due.items():
         repair = repairs[key]
-        expected.update(one.id for one in repair.covered)
+        expected = {one.id for one in repair.covered}
         if (last := repair.before) and last.writer[0] == its.world.here:
             expected.add(last.id)
+            if repair.withdrawn:
+                expected.add(repair.withdrawn.id)
             if earlier := repair.earlier:
                 expected.add(earlier.order.id)
                 if earlier.refused:
                     expected.add(earlier.refused.id)
                 expected.update(step.order.id for step in earlier.following)
+        group = hand.thread, hand.unit, hand.about["piece"]["repo"], "\t".join(hand.lead), tuple(sorted(expected))
+        assignments[key] = groups.setdefault(group, len(groups))
     ask = """
-        SELECT r.thread, r.unit, r.repo, r.lead,
-               max(max(r.at, r.began, r.ended)) FILTER (WHERE r.state IN ('go', 'fix') AND r.id NOT IN (SELECT value FROM json_each(?2))),
+        SELECT a.key,
+               max(max(r.at, r.began, r.ended)) FILTER (WHERE r.state IN ('go', 'fix') AND r.id NOT IN (SELECT value FROM json_each(a.value, '$[4]'))),
                max(r.at) FILTER (WHERE r.state = 'open'),
-               json_group_array(r.tip) FILTER (WHERE r.state = 'fix' AND r.tip IN (SELECT value FROM json_each(?3))
-                                                AND r.id NOT IN (SELECT value FROM json_each(?4)))
+               json_group_array(r.tip) FILTER (WHERE r.state = 'fix' AND r.tip IN (SELECT value FROM json_each(?2))
+                                                AND r.id NOT IN (SELECT value FROM json_each(?3)))
           FROM json_each(?1) a CROSS JOIN readings r INDEXED BY readings_unit
             ON r.thread = a.value ->> 0 AND r.unit = a.value ->> 1
            AND r.repo = a.value ->> 2 AND r.lead = a.value ->> 3
          WHERE r.state <> 'void'
-         GROUP BY r.thread, r.unit, r.repo, r.lead"""
-    args = json.dumps(list(set(assignments.values()))), json.dumps(list(expected)), json.dumps(list(older)), json.dumps(shown)
+         GROUP BY a.key"""
+    args = json.dumps(list(groups)), json.dumps(list(older)), json.dumps(shown)
     with migration_view.opened(store(state)) as db:
         if not db:
             return set(due)
-        facts = {tuple(row[:4]): (row[4], row[5], set(json.loads(row[6]))) for row in db.execute(ask, args)}
+        facts = {index: (decision, pending, set(json.loads(refused))) for index, decision, pending, refused in db.execute(ask, args)}
     held: set[tuple[str, str]] = set()
     for key, hand in due.items():
-        if assignments[key] not in facts:
+        index = assignments[key]
+        if index not in facts:
             continue
-        decision, pending, refusals = facts[assignments[key]]
+        decision, pending, refusals = facts[index]
         repair = repairs[key]
         first = repair.earlier.order if repair.earlier else repair.before
         if repair.covered:
@@ -877,6 +889,8 @@ def recheck(its: Known, mine: Address, before: Sequence[Reading], repair: Repair
             return Repair(why=UNKNOWN)
     latest = next((one for one in reversed(before) if one.state in (GO, FIX)), None)
     old = repair.before
+    if repair.withdrawn and (list(before[-2:]) != [old, repair.withdrawn] or any(one.state == OPEN for one in before)):
+        return Repair(why=UNKNOWN)
     if repair.earlier and (old != latest or repair.earlier.order not in before):
         return Repair(why=UNKNOWN)
     if repair.earlier and repair.earlier.refused:
@@ -935,7 +949,7 @@ def chosen(
     repair = recheck(its, mine, verdicts, repair)
     if repair.why:
         return Step(repair.why)
-    if repair.earlier and not repair.earlier.refused and not replace_closed:
+    if not replace_closed and (repair.withdrawn or repair.earlier and not repair.earlier.refused):
         return Step(ORIGINAL)
     old = repair.before
     if repair.successor:

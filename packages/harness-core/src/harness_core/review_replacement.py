@@ -21,6 +21,7 @@ from harness_core import (
     review_evidence,
     review_repairs,
     review_successor,
+    review_withdrawn,
     t3_runs,
     threads,
 )
@@ -183,7 +184,12 @@ def prepare(state: Path, its: Known, hand: Hand, repair: Repair, closure: str, t
         return ""
     if any(x.state == FIX and x.tip in changes and x.reader != old.reader and x.unit != hand.unit for x in its.readings):
         return ""
-    if earlier and earlier.refused:
+    if repair.withdrawn:
+        try:
+            previous = review_withdrawn.history(state, its, hand, repair, there)
+        except readings.broken():
+            return ""
+    elif earlier and earlier.refused:
         previous = _continued(state, its, hand, repair, earlier, old, there)
     else:
         previous = review_evidence.history(state, old, hand, its.world.at, there, paired=bool(earlier))
@@ -208,9 +214,10 @@ def prepare(state: Path, its: Known, hand: Hand, repair: Repair, closure: str, t
     )
 
 
-def freeze(hand: Hand, old: Reading, pending: Row, closure: str, history: str, here: str) -> Row:
+def freeze(hand: Hand, old: Reading, pending: Row, closure: str, history: str, here: str, withdrawn: Reading | None = None) -> Row:
     place, new = pending["place"], pending["new"]
     return {
+        **({"withdrawn": review_withdrawn.seal(old, withdrawn)} if withdrawn else {}),
         "automatic": True,
         "source": old.tip,
         "from": old.base,
@@ -312,6 +319,8 @@ def received(state: Path, names: Collection[str]) -> dict[str, str]:
 
 
 def admit(db: sqlite3.Connection, grant: Row) -> bool:
+    if "withdrawn" in grant and grant["id"] not in review_withdrawn.intact(db, [grant]):
+        return False
     source = _receipt(grant)
     db.execute("INSERT OR IGNORE INTO reading_starts(source,tip,reading) VALUES(?,?,?)", (source, grant["tip"], grant["id"]))
     return bool(db.execute("SELECT 1 FROM reading_starts WHERE source=? AND tip=? AND reading=?", (source, grant["tip"], grant["id"])).fetchone())
@@ -397,6 +406,7 @@ def _replacements(db: sqlite3.Connection, rows: Collection[Row], reviewed: readi
                 WHERE json_valid(substr(s.source, ?)) AND json_valid(h.about) AND NOT p.halted
                   AND json_type(h.about, '$.order.' || r.id)='array'"""
     start = len(_PREFIX) + 1
+    pairs = dict[str, Row]()
     for row in db.execute(query, (json.dumps([*selected]), start, start)):
         key, raw, writer, tip, unit, lead, at, about, old_unit, old_lead, found, began, model, *prior = row
         one = selected[key]
@@ -433,6 +443,10 @@ def _replacements(db: sqlite3.Connection, rows: Collection[Row], reviewed: readi
             and one["model"] == f"{target['providerInstanceId']}/{target['model']}"
             and 0 < grant["ended"] <= hand.about["said"] <= one["at"]
         ):
+            if "withdrawn" in grant:
+                if grant["state"] == GO and not hand.about.get("integration"):
+                    pairs[key] = grant
+                continue
             one["replacement"] = grant["fix"]
             one["receipt"] = digest(grant)
             if hand.about.get("integration"):
@@ -447,6 +461,9 @@ def _replacements(db: sqlite3.Connection, rows: Collection[Row], reviewed: readi
                     hand.about.get("project", "") if one["state"] == GO else "",
                     frozenset(hand.about["piece"]["older"]) if one["state"] == GO else frozenset(),
                 )
+    for key in review_withdrawn.intact(db, pairs.values()):
+        selected[key]["replacement"] = pairs[key]["fix"]
+        selected[key]["receipt"] = digest(pairs[key])
     return integrations
 
 
@@ -478,8 +495,9 @@ def retained(state: Path, ids: Collection[str]) -> dict[str, str]:
 
 def expire(db: sqlite3.Connection, before: float) -> None:
     query = """DELETE FROM readings WHERE at < ?1 AND id NOT IN (
-        SELECT json_extract(substr(s.source, ?2), '$.fix')
+        SELECT k.value
           FROM reading_starts s JOIN readings r ON r.id=s.reading AND r.tip=s.tip
-         WHERE r.at >= ?1 AND r.own GLOB 'replacement:*' AND s.source GLOB 'replacement:*'
+          CROSS JOIN json_each(json_extract(substr(s.source, ?2), '$.fix', '$.withdrawn[0]')) k
+         WHERE k.type='text' AND r.at >= ?1 AND r.own GLOB 'replacement:*' AND s.source GLOB 'replacement:*'
            AND json_valid(substr(s.source, ?2)) AND json_type(substr(s.source, ?2), '$.fix')='text')"""
     db.execute(query, (before, len(_PREFIX) + 1))

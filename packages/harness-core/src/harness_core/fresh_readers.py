@@ -38,6 +38,7 @@ from harness_core import (
     review_repairs,
     review_replacement,
     review_successor,
+    review_withdrawn,
     t3_runs,
     threads,
     who_hears,
@@ -417,9 +418,11 @@ def _authorized(state: Path, grant: Row) -> bool:
     if not repair.before or repair.evidence != pending.get("evidence", "") or (active := its.of(hand.tip)) and active.state != readings.VOID:
         return False
     prior = review_replacement.prepare(state, its, hand, repair, grant["closure"], current.there)
-    if not prior or review_replacement.freeze(hand, repair.before, pending, grant["closure"], prior, here) != grant:
+    if not prior or review_replacement.freeze(hand, repair.before, pending, grant["closure"], prior, here, repair.withdrawn) != grant:
         return False
     if not pending["new"]["text"].endswith(prior):
+        return False
+    if repair.withdrawn and current.verified.get((hand.thread, hand.tip)) != repair:
         return False
     with readings.writing(state) as db:
         actual = [_hand(row) for row in db.execute(f"SELECT {_COLUMNS} FROM reading_hands WHERE tip = ? AND over = 0", (hand.tip,))]
@@ -655,6 +658,8 @@ class _Go:
             links.update(review_evidence.recover(self.state, world, hands, self.marks, links, self.there, issuer_projects=issuer_projects))
         tips = {one.tip for one in hands} | {source.tip for rows in links.values() for source in rows}
         for hand in hands:
+            if prior := review_withdrawn.named(hand.about["piece"]):
+                tips.add(prior)
             integration = hand.about.get("integration", {})
             if parent := integration.get("parent"):
                 tips.add(parent)
@@ -681,7 +686,7 @@ class _Go:
             repair = review_successor.resolve(self.its, hand, self.marks.get(key), links, separate)
             if proof and repair == readings.Repair():
                 repair = readings.Repair(points=proof.points, evidence=proof.stamp)
-            resolved[key] = repair
+            resolved[key] = review_withdrawn.candidate(self.its, hand, repair)
         held = readings.conflicts(self.state, self.its, hands, resolved)
         held.update(key for key, proof in self.pending.items() if not proof)
         self.repairs = {
@@ -1146,9 +1151,7 @@ class _Go:
             piece = piece._replace(folder=Path("."), file="")
         text = reading_order.task(id_, hand.unit, piece, step._replace(last=None) if grant or history else step, called, form=form)
         if points := self.repairs[hand.thread, hand.tip].points:
-            first = readings.mark(id_)
-            reminder = "THIS IS A REPAIR. Check each earlier finding again and what the repair affects."
-            text = "\n".join([f"{first} {reminder}", *points, "", text.removeprefix(first).lstrip()])
+            text = readings.remind(text, id_, points)
         if history:
             text += "\n\n## Previous review\n" + history
         writer = self.its.world.titles.get((self.here, hand.thread), ("", 0))[0]
@@ -1169,7 +1172,7 @@ class _Go:
         if checked and not history:
             about["checked"] = neighbours_list.digest(checked)
         if history and repair.before:
-            grant = review_replacement.freeze(hand, repair.before, about, closure, history, self.here)
+            grant = review_replacement.freeze(hand, repair.before, about, closure, history, self.here, repair.withdrawn)
         if grant:
             about["successor"] = grant
         with readings.writing(self.state) as db:
@@ -1285,6 +1288,8 @@ class _Go:
                 return hand, False
             if changed:
                 return self.postpones(hand, readings.UNKNOWN)
+            if repair.withdrawn and not automatic:
+                return self.postpones(hand, review_replacement.WAIT)
             if grant and automatic:
                 if not repair.before or repair.before.id != grant["fix"] or self.closures.get(repair.before.reader) != grant["closure"] or repair.successor:
                     return self.postpones(hand, review_replacement.WAIT)
