@@ -230,7 +230,6 @@ def fails(state: Path, exc: Exception, now: float) -> None:
 def hears(state: Path, now: float) -> None:
     for ask in (partial(look, state, threads.machine(), now, at_once=True), partial(readings.look_all, state, now)):
         try:
-            # harness: allow-loop-io the words first, because taking them in says that all could be read
             ask()
         except (*neighbours.broken(), TypeError, LookupError) as exc:
             fails(state, exc, now)
@@ -372,18 +371,20 @@ def _here(state: Path, repo: Path, ids: Collection[str], now: float | None) -> s
     return {x for x, oid in found.items() if x == oid}
 
 
-def _patches(state: Path, repo: Path, ids: Collection[str], now: float | None) -> dict[str, str]:
+def _patches(state: Path, repo: Path, ids: Collection[str], now: float | None, *, cache: bool = True) -> dict[str, str]:
     if not ids:
         return {}
     known = dict[str, str]()
-    with migration_view.opened(store(state)) as db:
-        if db and db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'read_ids'").fetchone():
-            known = dict(db.execute("SELECT id, said FROM read_ids WHERE about = ?", (_PATCH,)))
+    if cache:
+        with migration_view.opened(store(state)) as db:
+            if db and db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'read_ids'").fetchone():
+                known = dict(db.execute("SELECT id, said FROM read_ids WHERE about = ?", (_PATCH,)))
     if new := [x for x in ids if x not in known]:
         raw = parity._patch_ids(repo, new)  # pyright: ignore[reportPrivateUsage]
         said = (row.split() for row in raw.decode().splitlines())
         found = dict.fromkeys(new, "") | {x: patch for patch, x in said}
-        _keep(state, _PATCH, found, now)
+        if cache:
+            _keep(state, _PATCH, found, now)
         known |= found
     return {x: known[x] for x in ids if known[x]}
 
@@ -421,6 +422,7 @@ def answers(
     lets_in: bool = False,
     answered: Collection[tuple[str, str]] = (),
     until: Mapping[str, float] | None = None,
+    cache_patches: bool = True,
 ) -> dict[str, Answer]:
     until = until or {}
     if short := {x for w in words for one in w.ids for x in one.split("..") if len(x) < 40}:
@@ -475,7 +477,8 @@ def answers(
         titles[one.title].append(x)
     came = {c: _came(c, about) for c in commits}
     twins = {c: [x for x in {*came[c], *titles[about[c].title]} - {c} if bit[x] & every] for c in commits}
-    patch = _patches(state, repo, {x for c, its in twins.items() for x in (c, *its) if its and (x in have or x in above)}, now)
+    compare = {x for c, its in twins.items() for x in (c, *its) if its and (x in have or x in above)}
+    patch = _patches(state, repo, compare, now, cache=cache_patches)
     same = {c: [c, *(x for x in its if patch.get(x) and patch.get(x) == patch.get(c))] for c, its in twins.items()}
     inside = 0
     for c, its in same.items():
