@@ -70,7 +70,7 @@ class _Known:
 
 
 def _now(world: World, address: Address) -> Address:
-    return threads.follow(world.moves, address)
+    return threads.follow(world.moves, address) if address in world.moves else address
 
 
 def _known(world: World) -> _Known:
@@ -124,7 +124,7 @@ def _known(world: World) -> _Known:
         there(lead, when)
     for writer, (_, lead, _) in found.words.items():
         found.leads[writer] = lead
-    found.desks.update(whose(world, lead) for lead in found.leads.values())
+    found.desks.update(whose(world, lead) for lead in set(found.leads.values()))
 
     def assigned(writer: Address, lead: Address) -> None:
         if found.leads.get(writer) != lead:
@@ -176,8 +176,8 @@ def _known(world: World) -> _Known:
         name, _, by = what.partition(".")
         if by:
             found.read[name] = max(found.read.get(name, 0), mark.seen)
-    found.desks.update(_now(world, lead) for lead in found.leads.values())
-    found.desks.update(_now(world, lead) for lead in world.led.values())
+    found.desks.update(_now(world, lead) for lead in set(found.leads.values()))
+    found.desks.update(_now(world, lead) for lead in set(world.led.values()))
     for one in (*world.lines, *world.asks):
         original = one.original or one.lead
         found.desks.add(_now(world, original))
@@ -639,6 +639,8 @@ def whose(world: World, x: Address, at: float | None = None) -> Address:
 
 
 def _heir(heirs: Mapping[Address, tuple[float, Address]], now: Address, at: float | None) -> Address:
+    if now not in heirs:
+        return now
     first, seen = now, {now}
     while (then := heirs.get(now)) and (at is None or now[0] == desk.PART or at <= then[0]):
         if then[1] in seen:
@@ -961,9 +963,21 @@ def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
     return anybody and same(world, news.original or news.lead, whom)
 
 
-def fresh(world: World, *, also: Collection[str] = (), since: float | None = None) -> bool:
+def fresh(world: World, *, also: Collection[str] = (), since: float | None = None, prompt: str = "") -> bool:
     here, now = world.here, time.time()
-    look = threads.look(now)
+    if prompt:
+        roles = {who for who, (title, _) in world.titles.items() if title.casefold().startswith("captain · ")}
+        roles.update(world.moves)
+        roles.update(world.moves.values())
+        roles.update(lead for _, _, lead in world.heirs)
+        roles.update(word.lead for word in world.words)
+        roles.update(world.led.values())
+        roles.update(one.original or one.lead for one in (*world.lines, *world.asks))
+        roles.update(to for _, _, to in world.past)
+        also = {prompt, *also, *(name for machine, name in roles if machine == here and name)}
+        look = threads.look(now, prompt=prompt, also=also)
+    else:
+        look = threads.look(now)
     if look is None or look.trouble or look.machine != here:
         world.machines[here] = look.trouble if look and look.trouble else "it has no T3"
         world.fresh = False
@@ -975,8 +989,11 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
         world.fresh = False
         return False
     last = world.listed.get(here, 0)
-    lately = [who for table in (_known(world).came, world.alive) for who, at in table.items() if at > last]
-    known = {who[1] for who in (*world.states, *world.rested, *lately) if who[0] == here}
+    recent = (world.alive,) if prompt else (_known(world).came, world.alive)
+    lately = [who for table in recent for who, at in table.items() if at > last]
+    known = {who[1] for who in lately if who[0] == here}
+    if not prompt:
+        known.update(who[1] for who in (*world.states, *world.rested) if who[0] == here)
     open_ = {one.id for one in look.threads}
     gone = {(here, old): to for old, (to, _) in look.moved.items()}
     moves = world.moves | gone
