@@ -526,7 +526,7 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
     piece = piece._replace(
         unread={tip: new and [oid for oid in new if oid in open_] for tip, new in unread.items()}, mends=mends if needed is not None else None
     )
-    fresh_readers.keeps(state, mine, lead, unit, piece, models, now, mine_[-1].ticket, merged, integration=integration)
+    fresh_readers.keeps(state, mine, lead, unit, piece, models, now, mine_[-1].ticket, merged, integration=integration, shared=step.reading if theirs else None)
 
     def reply(info: Row, lines: list[str]) -> Said:
         if missing:
