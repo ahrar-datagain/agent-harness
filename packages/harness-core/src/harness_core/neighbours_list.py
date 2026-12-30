@@ -1155,11 +1155,16 @@ def _local_projects(kept: Row, world: World) -> None:
         world.offers[here] = {**offer, "projects": projects}
 
 
-def world(db: Any, here: str) -> tuple[World, Found]:
+def _local(db: Any, read: neighbours_identity.Read | None = None) -> Row:
+    return neighbours_identity.kept(db, "here", "offer", "ids", "repos", "refused", "odd", read=read)
+
+
+def world(db: Any, here: str, *, kept: Row | None = None) -> tuple[World, Found]:
     asked = "SELECT id, name, first, heard FROM machines"
     machines = {id_: (name, a, b) for id_, name, a, b in db.execute(asked).fetchall()}
     rows, bad = _read(db)
-    kept = neighbours_identity.kept(db, "here", "offer", "ids", "refused", "odd")
+    if kept is None:
+        kept = _local(db)
     local = {f"{REPOSITORY}{digest(git)}": root for git, root in kept.get("ids", {}).items()}
     rows = [r for r in rows if r.machine != here or not r.name.startswith(REPOSITORY) or local.get(r.name) == r.said.get("id")]
     for machine, of in kept.get("refused", {}).items():
@@ -1624,17 +1629,16 @@ def listing(state: Path, ws: Path | None, now: float) -> Row:
         with neighbours.opened(state) as db:
             if not db:
                 return {"machines": [], "threads": [], "trouble": ""}
-            kept = migration_view.kept(db, "here", "ids", "repos")
+            read = neighbours_identity.Read()
+            kept = _local(db, read)
             here = kept.get("here", {}).get("id", "")
-            all_, _ = world(db, here)
+            all_, _ = world(db, here, kept=kept)
     except neighbours.broken() as exc:
         return {"machines": [], "threads": [], "trouble": neighbours.why(exc)}
     ids = {
         repo["id"]
         for checkout, git in inside
-        if (repo := kept.get("repos", {}).get(str(git)))
-        and kept.get("ids", {}).get(str(git)) == repo.get("id")
-        and neighbours_identity.published_in(checkout, git, repo)
+        if (repo := kept.get("repos", {}).get(str(git))) and kept.get("ids", {}).get(str(git)) == repo.get("id") and read.published_in(checkout, git, repo)
     }
     changes: dict[Address, dict[str, Row]] = defaultdict(dict)
     for (id_, path), by in all_.changes.items():

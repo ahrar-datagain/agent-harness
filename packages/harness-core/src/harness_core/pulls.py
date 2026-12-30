@@ -210,8 +210,9 @@ def _of_project(state: Path, ws: Path) -> Row:
     offer: Row = kept.get("offer", {})
     root = Path(os.path.realpath(radar.canonical_workspace(ws)))
     roots = [root, *map(Path, own_changes.linked(root))]
-    unread: list[str] = offer.get("unread", [])
-    gits: dict[str, str] = {**offer.get("ids", {}), **dict.fromkeys(unread, "")}
+    unread = set[str](offer.get("unread", []))
+    unverified = set[str](offer.get("unverified", []))
+    gits: dict[str, str] = {**offer.get("ids", {}), **dict.fromkeys(unread | unverified, "")}
     same: dict[str, list[str]] = {}
     for git, id_ in sorted(gits.items(), key=lambda one: Path(one[0]).parent):
         if any(Path(git).is_relative_to(at) for at in roots):
@@ -219,6 +220,8 @@ def _of_project(state: Path, ws: Path) -> Row:
     now, last = time.time(), kept.get("pulls", {})
 
     def why(git: str) -> str:
+        if git in unverified:
+            return "the repository could not be matched to the saved project"
         if git in unread:
             return "Git cannot read it"
         if not gits[git]:

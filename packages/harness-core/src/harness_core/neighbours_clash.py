@@ -371,8 +371,9 @@ def settle(state: Path, asked: Asked, now: float | None = None) -> Asked:
         return Asked()
     neighbours.goes_on(state)
     names = {f"folder:{folder}" for ask in asks for folder in ask.folders}
+    read = neighbours_identity.Read()
     with neighbours.opened(state) as db:
-        kept = neighbours_identity.kept(db, "ids", *names) if db else {}
+        kept = neighbours_identity.kept(db, "ids", *names, read=read) if db else {}
         folders: dict[str, Row] = {name[7:]: kept[name] for name in names & kept.keys()}
         gits = {f"repo:{git}" for of in folders.values() for _, git in of["checkouts"]}
         saved = migration_view.kept(db, *gits) if db else {}
@@ -380,9 +381,7 @@ def settle(state: Path, asked: Asked, now: float | None = None) -> Asked:
         folder["checkouts"] = [
             (one, git)
             for one, git in folder["checkouts"]
-            if (repo := saved.get(f"repo:{git}"))
-            and kept.get("ids", {}).get(git) == repo["id"]
-            and neighbours_identity.published_in(Path(one), Path(git), repo)
+            if (repo := saved.get(f"repo:{git}")) and kept.get("ids", {}).get(git) == repo["id"] and read.published_in(Path(one), Path(git), repo)
         ]
     repos = saved.values()
     own = {checkout: {oid: changed for _, oid, changed in made.values()} for repo in repos for checkout, made in repo["own"].items()}
