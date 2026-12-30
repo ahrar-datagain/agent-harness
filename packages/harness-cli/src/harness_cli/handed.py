@@ -227,9 +227,11 @@ def _list(
     raw: bool = False,
 ) -> tuple[dict[str, Any], list[str], list[str]]:
     still, back, world = handed.listed(config.state, mine, now)
-    out = [f"{one.name}{f' on {one.place}' if one.place else ''}: {how} [{one.id[:6]}]" for one, how in still]
+    out = [f"{one.name}{f' on {one.place}' if one.place else ''}: {report.stands} [{one.id[:6]}]" for one, report in still]
     if out:
         out = [f"Still out ({len(out)}):", *out]
+    if not world.complete:
+        out.insert(0, "Incomplete job list. Some reports are missing or unreadable.")
     unread, earlier = list[handed.Job](), list[handed.Job]()
     for job in back:
         if not world.told(job.id) or (world.now(job.giver) == mine and not world.has_read(job.id, mine)):
@@ -238,18 +240,19 @@ def _list(
             earlier.append(job)
     if unread:
         out.append(f"Came back ({len(unread)}):")
-        out += [f"{since(now - job.when)} ago: {handed.ended(job, world)}" for job in unread]
+        out += [f"{handed.elapsed(now - job.when)} ago: {handed.ended(job, world)}" for job in unread]
     if earlier:
         if recent:
             out.append(f"Already reported in the last day ({len(earlier)}):")
-            out += [f"{since(now - job.when)} ago: {handed.ended(job, world)}" for job in earlier]
+            out += [f"{handed.elapsed(now - job.when)} ago: {handed.ended(job, world)}" for job in earlier]
         else:
             out.append(_recap(earlier, unread, world, config.state))
     elif back and not unread:
         out.append("Older results are in `harness handed --json`.")
     found = {
         "ok": True,
-        "out": [{**one._asdict(), "stands": how} for one, how in still],
+        "complete": world.complete,
+        "out": [{**one._asdict(), **report._asdict()} for one, report in still],
         "back": [job._asdict() for job in back],
     }
     shown = back if raw else chain(unread, earlier) if recent else unread
