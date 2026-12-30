@@ -1,9 +1,8 @@
 import base64
 import json
-import re
 import subprocess
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -27,22 +26,30 @@ with receipts.open_db(config, root) as db:
     if db is None or not db.execute("SELECT 1 FROM sqlite_schema WHERE name='visual_receipts'").fetchone():
         sys.exit()
     rows = db.execute('''
-        SELECT tree_sha, visual_id, captures_json FROM visual_receipts
-        WHERE tree_sha IN (SELECT value FROM json_each(?))
-        ORDER BY created_at DESC, rowid DESC''', (json.dumps(trees),)).fetchall()
-seen = set()
-for tree, vid, captures in rows:
-    if tree in seen: continue
-    seen.add(tree)
-    folder = receipts.visual_proof_dir(config, root) / vid
+        SELECT tree_sha, visual_id, thread_id, captures_json FROM visual_receipts
+        WHERE rowid IN (
+            SELECT id FROM (
+                SELECT rowid AS id, row_number() OVER (
+                    PARTITION BY tree_sha, thread_id ORDER BY created_at DESC, rowid DESC
+                ) AS position FROM visual_receipts
+                WHERE (tree_sha, thread_id) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))
+            ) WHERE position = 1
+        )''', (json.dumps(trees),)).fetchall()
+store = receipts.visual_proof_dir(config, root)
+for tree, vid, writer, captures in rows:
+    folder = store / vid
+    pairs = []
     for capture in json.loads(captures):
         images = {x["kind"]:Path(x["path"]) for x in capture["screenshots"]}
         if not {"fold","before"} <= images.keys(): continue
-        for key in ("before","fold"):
-            image = images[key]
-            if image.resolve().parent != folder or image.suffix != ".png":
+        try:
+            pair = images["before"], images["fold"]
+            if folder.parent != store or any(image.resolve().parent != folder or image.suffix != ".png" for image in pair):
                 raise ValueError("unexpected picture path")
-            print(json.dumps([tree,vid,capture["route"],key,base64.b64encode(image.read_bytes()).decode()]))
+            pairs.append([capture["route"], *[base64.b64encode(image.read_bytes()).decode() for image in pair]])
+        except (OSError, ValueError):
+            pairs.append(None)
+    print(json.dumps([tree,vid,writer,pairs]))
 """
 
 
@@ -104,8 +111,34 @@ def _automatic(root: Path, pages: dict[str, Row], assets: dict[str, bytes]) -> N
         if receipt == earlier.get("replaced") or (receipt == earlier.get("receipt") and earlier.get("words") != row.get("words")):
             continue
         before, fold = (f"{c[:12]}-{width}-{k}.png" for k in ("before", "fold"))
-        row.update(receipt=receipt, shots=dict(route=pair["step"], before=[(width, before)], fold=[(width, fold)]))
+        row.update(receipt=receipt, shots=[dict(route=pair["step"], before=[(width, before)], fold=[(width, fold)])])
         assets[before], assets[fold] = old, new
+
+
+def _attached(tip: str, row: Row, pairs: list[list[str] | None], assets: dict[str, bytes]) -> None:
+    screens: dict[tuple[str, int], Row] = {}
+    counts = Counter[tuple[str, int]]()
+    for index, pair in enumerate(pairs):
+        if not pair:
+            row["unreadable"] = True
+            continue
+        route, before, fold = pair
+        old, new = (base64.b64decode(encoded, validate=True) for encoded in (before, fold))
+        width, _ = receipts.png_size(new) or (0, 0)
+        if not width or not receipts.png_size(old):
+            row["unreadable"] = True
+            continue
+        key = route, counts[route, width]
+        counts[route, width] += 1
+        shots = screens.setdefault(key, dict(route=route, before=[], fold=[]))
+        for kind, picture in (("before", old), ("fold", new)):
+            file = f"{tip[:12]}-{index}-{width}-{kind}.png"
+            assets[file] = picture
+            shots[kind].append((width, file))
+    for shots in screens.values():
+        shots["before"].sort()
+        shots["fold"].sort()
+    row["shots"] = list(screens.values())
 
 
 def pictures(root: Path, pages: dict[str, Row]) -> dict[str, bytes]:
@@ -122,13 +155,15 @@ def pictures(root: Path, pages: dict[str, Row]) -> dict[str, bytes]:
     )
     assets: dict[str, bytes] = {}
     _automatic(root, pages, assets)
-    batches = defaultdict[str, dict[str, str]](dict)
+    batches = defaultdict[str, dict[tuple[str, str], str]](dict)
     for c, tree in zip(pages, raw.decode().splitlines(), strict=True):
         if tree.endswith(" missing"):
             pages[c]["missing"] = True
             continue
-        if not pages[c].get("shots"):
-            batches[pages[c]["machine"]][tree] = c
+        if not pages[c].get("shots") and (writer := pages[c].get("writer")):
+            batch = batches[pages[c]["machine"]]
+            key = tree, writer[1]
+            batch[key] = "" if key in batch else c
     for name, trees in batches.items():
         if name and name not in hosts:
             print(
@@ -160,18 +195,9 @@ def pictures(root: Path, pages: dict[str, Row]) -> dict[str, bytes]:
             )
             continue
         for part in got.stdout.splitlines():
-            tree, receipt, route, kind, data = json.loads(part)
-            c = trees[tree]
-            pages[c]["receipt"] = receipt
-            both = pages[c].setdefault("shots", dict(route=route, fold=[], before=[]))
-            if route != both["route"]:
+            tree, receipt, writer, pairs = json.loads(part)
+            if not (c := trees[tree, writer]):
                 continue
-            png = base64.b64decode(data, validate=True)
-            width, _ = receipts.png_size(png) or (0, 0)
-            if not width or not re.fullmatch("fold|before", kind):
-                raise ValueError("Invalid picture")
-            file = f"{c[:12]}-{width}-{kind}.png"
-            assets[file] = png
-            both[kind].append((width, file))
-            both[kind].sort()
+            pages[c]["receipt"] = receipt
+            _attached(c, pages[c], pairs, assets)
     return assets
