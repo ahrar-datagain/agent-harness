@@ -1134,8 +1134,8 @@ SHORT_FORM: Final = "short"
 REPRODUCE_FORM: Final = "short-reproduce-v1"
 REPRODUCTION: Final = (
     "INPUT: <data or state> · ACTION: <steps> · EXPECTED: <result> · "
-    "OBSERVED: <one status word, a number with optional unit (2 jobs), HTTP <code>, exit <number>, "
-    'or OUTPUT "<exact text from this run>">'
+    "OBSERVED: <one status word, a number with optional unit and commas between groups of three digits (2 jobs or 1,024 bytes), "
+    'HTTP <code>, exit <number>, or OUTPUT "<exact text from this run>" as one JSON string. Put this field last.>'
 )
 ORDINARY_FORM: Final = "ordinary"
 UNKNOWN_FORM: Final = "the recorded review format is unknown"

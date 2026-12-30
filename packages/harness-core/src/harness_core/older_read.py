@@ -164,15 +164,18 @@ def _piece(what: str, known: set[str], rows: int) -> tuple[str, str]:
     return "", what
 
 
-def entries(part: str, due: bool, known: set[str], wrong: list[str], *, out: bool) -> Iterable[Finding]:
+def entries(part: str, due: bool, known: set[str], wrong: list[str], *, out: bool, reproduce: bool = False) -> Iterable[Finding]:
     good, rest_, _ = pieces.findings(part)
     none = bool(_NONE.match(part.strip()))
     for row in (rows := [*good, *rest_]):
-        if not (one := _finding(row, none)) or one.weight == _GONE:
+        prefix, marker, observed = row.partition(" · OBSERVED:") if reproduce else (row, "", "")
+        if not (one := _finding(prefix, none)) or one.weight == _GONE:
             continue
         if not safe(row):
             wrong.append(f"An entry looks as if a key or a password stands in it, so it was left out: {one.path or 'without a place'}")
             continue
+        if marker:
+            one = one._replace(day=one.day + marker + observed)
         if due:
             piece, what = _piece(one.what, known, len(rows))
             one = one._replace(piece=piece, what=what)
@@ -181,32 +184,45 @@ def entries(part: str, due: bool, known: set[str], wrong: list[str], *, out: boo
         yield one._replace(what=f"Nobody needs this, so it goes out again: {one.what}", out=True) if out else one
 
 
+_MEASUREMENT: Final = re.compile(r"[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?(?:%| \w+)?")
+
+
 def _reproduced(one: Finding, base: str) -> bool:
     if not base or not one.path or not one.line or not base.startswith(one.base):
         return False
-    parts = one.day.split(" · ")
     labels = ("INPUT", "ACTION", "EXPECTED", "OBSERVED")
+    parts = one.day.split(" · ", len(labels) - 1)
     if len(parts) != len(labels):
         return False
     values: list[str] = []
     for part, label in zip(parts, labels, strict=True):
         name, _, value = part.partition(":")
         value = value.strip()
-        if label == "OBSERVED" and not re.fullmatch(r'OUTPUT "[^"]+"', value):
-            if not re.fullmatch(r"\w+|[+-]?\d+(?:\.\d+)?(?:%| \w+)?|HTTP \d{3}|exit \d+", value):
+        literal = label in ("EXPECTED", "OBSERVED") and value.startswith('OUTPUT "')
+        if literal:
+            try:
+                value = json.loads(value.removeprefix("OUTPUT "))
+            except json.JSONDecodeError:
+                return False
+        elif label == "OBSERVED" and not _MEASUREMENT.fullmatch(value):
+            if not re.fullmatch(r"\w+|HTTP \d{3}|exit \d+", value):
                 return False
             if value.upper() in (*labels, "OUTPUT") or value.lower() in {"maybe", "might", "would", "possibly", "untested"}:
                 return False
-        payload = value.removeprefix("OUTPUT ").strip(" `'\"‘’“”")
-        if name != label or not re.search(r"\w", payload) or payload.startswith("<"):
+        payload = value.strip(" `'\"‘’“”").strip()
+        if literal and not payload:
+            payload = value.strip()
+        if name != label or not payload or payload.startswith("<"):
             return False
-        values.append(payload)
+        if label in ("INPUT", "ACTION") and not re.search(r"\w", payload):
+            return False
+        values.append(payload.replace(",", "") if _MEASUREMENT.fullmatch(payload) else payload)
     return values[2] != values[3]
 
 
 def reproduced(part: str, base: str, wrong: list[str]) -> list[Finding]:
     accepted: dict[str, Finding] = {}
-    for one in entries(part, False, set(), wrong, out=False):
+    for one in entries(part, False, set(), wrong, out=False, reproduce=True):
         if not _reproduced(one, base):
             wrong.append(f"“{one.what[:120]}” needs a file and line and one reproduction on the earlier version. Use `{readings.REPRODUCTION}`.")
             continue
