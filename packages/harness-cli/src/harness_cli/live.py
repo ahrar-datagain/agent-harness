@@ -204,9 +204,16 @@ def run(argv: Sequence[str]) -> int:
             live.begin(root)
         print(json.dumps(asdict(one)) if args.json else f"{one.key} {one.new[:9]}: {'it goes out now' if args.action == 'yes' else 'it stays where it is'}.")
         return 0
-    found, lines = live.shown(config, root, time.time())
-    print(json.dumps(found, ensure_ascii=False, indent=1) if args.json else "\n".join(lines))
+    _status(config, root, args.json)
     return 0
+
+
+def _status(config: paths.HarnessPaths, root: Path, as_json: bool, *, deferred: str = "") -> None:
+    found, lines = live.shown(config, root, time.time())
+    if deferred:
+        found.update(deferred=True, why=deferred)
+        lines.insert(0, deferred)
+    print(json.dumps(found, ensure_ascii=False, indent=1) if as_json else "\n".join(lines))
 
 
 def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, ahead: bool, lands: bool, unseen: bool, as_json: bool) -> int:
@@ -223,13 +230,25 @@ def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, ahead: bool,
             print("\n".join(live.shown(config, root, time.time())[1]))
             return 0
         if ahead:
-            one = live.Go(root, by).ahead()
-            print("\n".join(live.shown(config, root, time.time())[1]))
+            go = live.Go(root, by)
+            one = go.ahead()
+            if not go.started:
+                _status(config, root, as_json, deferred="The lock for checking the next version is busy. This check did not start.")
+                return 0 if by_itself else 1
+            _status(config, root, as_json)
             return 1 if one and one.state == live.NOT_OUT else 0
-        done = live.Go(root, by, by_hand=not by_itself, unseen=unseen).all()
+        go = live.Go(root, by, by_hand=not by_itself, unseen=unseen)
+        done = go.all()
     except live.Unseen as exc:
         print(f"Nobody can see what is live, so nothing goes out: {exc.said}", file=sys.stderr)
         return 1
+    if not go.started:
+        why = "The release lock is busy. This request did not start."
+        if as_json:
+            print(json.dumps({"deferred": True, "why": why}))
+        else:
+            _status(config, root, as_json, deferred=why)
+        return 0 if by_itself else 1
     if as_json:
         print(json.dumps([asdict(one) for one in done], ensure_ascii=False, indent=1))
     for one in () if as_json else done:
@@ -237,5 +256,5 @@ def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, ahead: bool,
         for note in (*one.steps, *one.notes, *(f"The way `{name}`: {said}" for name, said in one.asks.items()), *one.alone):
             print(f"  {note}")
     if not done and not as_json:
-        print("\n".join(live.shown(config, root, time.time())[1]))
+        _status(config, root, as_json)
     return 0 if all(one.state == live.LIVE for one in done) else 1
