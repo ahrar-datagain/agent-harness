@@ -606,8 +606,14 @@ class _Go:
         independent = (
             review_repairs.separate(self.state, self.its) if any(ids for group in self.marks.values() for ids in group.values()) else set[review_repairs.Key]()
         )
+        resolved: dict[review_repairs.Key, readings.Repair] = {}
+        for hand in hands:
+            key = hand.thread, hand.tip
+            resolved[key] = review_successor.resolve(self.its, hand, self.marks.get(key), links, independent)
+        held = readings.conflicts(self.state, self.its, hands, resolved)
         self.repairs = {
-            (hand.thread, hand.tip): review_successor.resolve(self.its, hand, self.marks.get((hand.thread, hand.tip)), links, independent) for hand in hands
+            **resolved,
+            **dict.fromkeys(held, readings.Repair(why=readings.UNKNOWN)),
         }
 
     def there(self, machine: str, ask: Row) -> Row:

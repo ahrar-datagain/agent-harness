@@ -475,14 +475,18 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
             return found
         db.row_factory = sqlite3.Row
         ask = """
+            WITH recent AS (
+              SELECT id FROM readings WHERE id IN (
+                SELECT id FROM readings WHERE at > ?1
+                UNION SELECT id FROM (SELECT id, max(at) FROM readings GROUP BY thread, unit))
+              ORDER BY at DESC LIMIT ?3
+            )
             SELECT * FROM readings WHERE id IN (
-              SELECT id FROM readings WHERE at > ?1
-              UNION SELECT id FROM (SELECT id, max(at) FROM readings GROUP BY thread, unit)
+              SELECT id FROM recent
               UNION SELECT r.id FROM json_each(?2) k CROSS JOIN readings r INDEXED BY readings_once
                      ON r.tip = k.value AND r.state <> 'void')
-             ORDER BY at DESC LIMIT ?3"""
-        most = MOST + len(tips)
-        for row in db.execute(ask, (now - SOON_S, json.dumps([*tips]), most)):
+             ORDER BY at DESC"""
+        for row in db.execute(ask, (now - SOON_S, json.dumps([*set(tips)]), MOST)):
             one = dict(row)
             one |= {name: json.loads(one[name]) for name in ("found", "target")}
             found["readings"].append(one)
@@ -798,6 +802,59 @@ def thread_provider(thread: str, now: float) -> str:
     if current := t3_runs.model_at(thread, now):
         return current.instance
     return os.environ.get("T3CODE_PROVIDER_INSTANCE_ID") or consult.normalize_provider(actor.current_actor().provider)
+
+
+def conflicts(state: Path, its: Known, hands: Collection[Hand], repairs: Mapping[tuple[str, str], Repair]) -> set[tuple[str, str]]:
+    due = {
+        (h.thread, h.tip): h
+        for h in hands
+        if not h.over and not h.began and not repairs[h.thread, h.tip].why and (h.about["piece"]["older"] or repairs[h.thread, h.tip].before)
+    }
+    if not due:
+        return set()
+    assignments = {key: (h.thread, h.unit, h.about["piece"]["repo"], "\t".join(h.lead)) for key, h in due.items()}
+    older = {oid for h in due.values() for oid in h.about["piece"]["older"]}
+    shown = [one.id for one in its.readings if one.writer[0] == its.world.here]
+    expected: set[str] = set()
+    for key in due:
+        repair = repairs[key]
+        if (last := repair.before) and last.writer[0] == its.world.here:
+            expected.add(last.id)
+            if earlier := repair.earlier:
+                expected.add(earlier.order.id)
+                if earlier.refused:
+                    expected.add(earlier.refused.id)
+                expected.update(step.order.id for step in earlier.following)
+    ask = """
+        SELECT r.thread, r.unit, r.repo, r.lead,
+               max(max(r.at, r.began, r.ended)) FILTER (WHERE r.state IN ('go', 'fix') AND r.id NOT IN (SELECT value FROM json_each(?2))),
+               max(r.at) FILTER (WHERE r.state = 'open'),
+               json_group_array(r.tip) FILTER (WHERE r.state = 'fix' AND r.tip IN (SELECT value FROM json_each(?3))
+                                                AND r.id NOT IN (SELECT value FROM json_each(?4)))
+          FROM json_each(?1) a CROSS JOIN readings r INDEXED BY readings_unit
+            ON r.thread = a.value ->> 0 AND r.unit = a.value ->> 1
+           AND r.repo = a.value ->> 2 AND r.lead = a.value ->> 3
+         WHERE r.state <> 'void'
+         GROUP BY r.thread, r.unit, r.repo, r.lead"""
+    args = json.dumps(list(set(assignments.values()))), json.dumps(list(expected)), json.dumps(list(older)), json.dumps(shown)
+    with migration_view.opened(store(state)) as db:
+        if not db:
+            return set(due)
+        facts = {tuple(row[:4]): (row[4], row[5], set(json.loads(row[6]))) for row in db.execute(ask, args)}
+    held: set[tuple[str, str]] = set()
+    for key, hand in due.items():
+        if assignments[key] not in facts:
+            continue
+        decision, pending, refusals = facts[assignments[key]]
+        repair = repairs[key]
+        first = repair.earlier.order if repair.earlier else repair.before
+        if first and first.writer[0] == its.world.here and decision is not None and decision >= first.at:
+            held.add(key)
+        if not refusals.isdisjoint(hand.about["piece"]["older"]):
+            held.add(key)
+        if pending is not None and pending >= its.renewed(its.world.now(hand.lead), hand.unit, plans=False):
+            held.add(key)
+    return held
 
 
 def recheck(its: Known, mine: Address, before: Sequence[Reading], repair: Repair) -> Repair:
