@@ -251,22 +251,48 @@ def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> P
         return {n: some for n, some in parts.items() if some and _lines(size, some) >= floor / 4}
 
     parts = remaining({n: some & near.keys() for n, some in before.items()})
-    old = {file for some in parts.values() for file in some}
-    fresh = {file: {other: much for other, much in row.items() if other not in old} for file, row in near.items() if file not in old}
-    for some in groups(fresh, 1.0) if fresh else []:
-        if len(parts) < MOST and sum(size[file] for file in some) >= floor and _pull(near, some, some) > _pull(near, some, old):
-            parts[next_] = some
-            next_ += 1
+    old = {file: n for n, some in parts.items() for file in some}
+    now = group(near, size)
+    additions: list[set[str]] = []
+    for some in now:
+        fresh = {file for file in some if file not in old}
+        known = {old[file] for file in some if file in old}
+        if fresh:
+            if known and _pull(near, fresh, fresh) <= _pull(near, fresh, old):
+                continue
+            if len(known) == 1 and (part := parts[min(known)]) <= some:
+                part.update(fresh)
+            elif _lines(size, fresh) >= floor:
+                additions.append(fresh)
+            continue
+        if len(known) < 2 or not all(before[n] <= some for n in known):
+            continue
+        if not all(near[file].keys() <= some for file in some):
+            continue
+        fragments = {n: parts[n] for n in known}
+        if quality(near, fragments.values()) >= STILL_RIGHT * quality(near, [some]):
+            continue
+        isolated = groups({file: near[file] for file in sorted(some)}, 1.0)
+        if {frozenset(piece) for piece in isolated} != {frozenset(piece) for piece in fragments.values()}:
+            continue
+        for n in known:
+            del parts[n]
+        parts.update(match(fragments, [some], next_))
+    for some in additions:
+        if len(parts) >= MOST:
+            break
+        parts[next_] = some
+        next_ += 1
     settle(near, parts)
     _belong(near, parts)
     left = remaining(parts)
     if len(left) < len(parts):
         parts = left
         settle(near, parts)
-    now = group(near, size)
     no_room = len(parts) >= MOST and swallows(size, parts.values()) and not swallows(size, now)
     if not parts or no_room or quality(near, parts.values()) < STILL_RIGHT * quality(near, now):
-        parts = match(parts, now, next_)
+        kept = parts or {n: some for n, some in before.items() if some in now}
+        parts = match(kept, now, next_)
         settle(near, parts)
     return divide(near, size, parts, max([next_, *(n + 1 for n in parts)]))
 
