@@ -686,7 +686,7 @@ def _look(
                     if one.run in shown and (who := one.there or one.sender):
                         read[one.message] = now, desk.key(one.run, who), who, one.at
                 with suppress(*neighbours.broken()):
-                    marks = desk.glimpse(state, threads.machine()).marks
+                    marks = desk.withdrawals(state, threads.machine(), {v[1] for v in read.values()})
                     if ids := [m for m, v in read.items() if v[1] in marks]:
                         left = room - sum(len(t) + 2 for t in said + out)
                         for m, text in db.execute(_TEXTS, (json.dumps(ids[:MOST]),)):

@@ -920,6 +920,25 @@ def decoded(previous: Reports, current: Reports, machine: str, packed: bytes) ->
     return data
 
 
+def withdrawals(state: Path, here: str, keys: set[str]) -> set[str]:
+    found: set[str] = set()
+    if not keys:
+        return found
+    with migration_view.opened(store(state), HOOK_S) as db:
+        if db:
+            query = """SELECT m.what FROM json_each(?) k CROSS JOIN desk_marks m
+                       ON m.what = k.value WHERE (m.over, m.seen) > (0, 0)"""
+            found.update(row[0] for row in db.execute(query, (json.dumps(list(keys)),)))
+    with suppress(*neighbours.broken()), neighbours.opened(state, HOOK_S) as peers:
+        if peers:
+            rows = peers.execute("SELECT machine, said FROM parts WHERE name = 'threads' AND machine <> ?", (here,)).fetchall()
+            for machine, packed in rows:
+                with suppress(*_broken()):
+                    marks = decoded(_parts, _parts, machine, packed).get("desk", {}).get("marks", {})
+                    found.update(k for k in keys & marks.keys() if (marks[k][1], marks[k][0]) > (0, 0))
+    return found
+
+
 def _while_refused(said: Row) -> Row:
     from harness_core import readings
 
