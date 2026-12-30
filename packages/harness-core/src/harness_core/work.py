@@ -136,10 +136,13 @@ def status_work(
     *,
     project_key: str = "",
     include_remote: bool = True,
-    limit: int = 25,
+    limit: int | None = 25,
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
 ) -> dict[str, Any]:
+    if limit is not None and not 1 <= limit <= 2**63 - 1:
+        raise HarnessError("invalid_issue_limit")
+    local_limit = 25 if limit is None else limit
     ws = workspace.resolve()
     local_items: list[dict[str, Any]] = []
     closed_unverified: list[dict[str, Any]] = []
@@ -150,7 +153,7 @@ def status_work(
             saved_proj = meta.get("project_key", "")
             rows = conn.execute(
                 "SELECT * FROM work_items WHERE status NOT IN ('done', 'landed', 'closed_unverified') ORDER BY updated_at DESC, id DESC LIMIT ?",
-                (limit,),
+                (local_limit,),
             ).fetchall()
             local_items = [_row_to_item(r) for r in rows]
             closed_unverified = [
@@ -170,11 +173,11 @@ def status_work(
                          LEFT JOIN last_event x ON x.work_id=r.id
                          LEFT JOIN work_events e ON e.id=x.event_id
                          ORDER BY r.updated_at DESC, r.id DESC""",
-                    (limit,),
+                    (local_limit,),
                 )
             ]
 
-    folder, kept = items_around(config, ws, limit)
+    folder, kept = items_around(config, ws, local_limit)
     local_items += [{**_row_to_item(row), "kept_for": str(folder)} for row in kept]
 
     status = colophon_tickets.whoami(binary=colophon_bin)
@@ -184,34 +187,64 @@ def status_work(
     if online:
         try:
             projects = colophon_tickets.list_projects(binary=colophon_bin)
-        except colophon_tickets.TicketCallError as exc:
+        except HarnessError as exc:
             ticket_warnings.append(_ticket_failure("project_list", exc, ruleset))
     resolved_proj, proj_source = colophon_tickets.discover_project(ws, explicit=project_key, saved=saved_proj, projects=projects)
 
     remote_issues: list[dict[str, Any]] = []
-    if include_remote and online and resolved_proj:
-        raw_issues: list[dict[str, Any]] = []
+    if not include_remote:
+        read = "skipped"
+    elif not online:
+        read = "unavailable"
+    elif not resolved_proj:
+        read = "failed" if ticket_warnings else "unconfigured"
+    else:
+        one_page = limit is not None and limit <= 200
+        pagination: dict[str, bool] = {}
         try:
-            raw_issues = colophon_tickets.list_issues(resolved_proj, limit=limit, binary=colophon_bin)
-        except colophon_tickets.TicketCallError as exc:
-            ticket_warnings.append(_ticket_failure("issue_list", exc, ruleset, project=resolved_proj))
-        for iss in raw_issues:
-            cat = str(iss.get("status_category", "")).lower()
-            if cat == "done":
-                continue
-            remote_issues.append(
-                {
-                    "key": str(iss.get("key", "")),
-                    "summary": str(iss.get("summary", "")),
-                    "status": str(iss.get("status", "")),
-                    "status_category": cat,
-                    "priority": str(iss.get("priority", "")),
-                    "updated_at": str(iss.get("updated_at", "")),
-                }
+            if not colophon_tickets.PROJECT_KEY_RE.fullmatch(resolved_proj):
+                raise HarnessError("invalid_project_key")
+            raw_issues = colophon_tickets.list_issues(
+                resolved_proj,
+                tql=f"project = {resolved_proj} AND statusCategory != done",
+                limit=limit if one_page else None,
+                binary=colophon_bin,
+                timeout=15 if one_page else 90,
+                pagination=pagination,
             )
+        except HarnessError as exc:
+            read = "incomplete" if exc.code == "colophon_issue_list_incomplete" else "failed"
+            ticket_warnings.append(_ticket_failure("issue_list", exc, ruleset, project=resolved_proj))
+        else:
+            read = "complete"
+            for iss in raw_issues:
+                key = iss.get("key")
+                cat = iss.get("status_category")
+                if not isinstance(key, str) or not key.strip() or not isinstance(cat, str) or not cat.strip():
+                    read = "incomplete"
+                    continue
+                if cat.lower() == "done":
+                    continue
+                if len(remote_issues) == limit:
+                    pagination["more"] = True
+                    break
+                remote_issues.append(
+                    {
+                        "key": key,
+                        "summary": str(iss.get("summary", "")),
+                        "status": str(iss.get("status", "")),
+                        "status_category": cat.lower(),
+                        "priority": str(iss.get("priority", "")),
+                        "updated_at": str(iss.get("updated_at", "")),
+                    }
+                )
+            if read == "complete" and pagination["more"]:
+                read = "limited" if len(remote_issues) == limit else "incomplete"
+            if read == "incomplete":
+                ticket_warnings.append(_ticket_failure("issue_list", HarnessError("colophon_issue_list_incomplete"), ruleset, project=resolved_proj))
 
     return {
-        "ok": True,
+        "ok": read not in ("failed", "incomplete") and (limit is not None or read == "complete"),
         "workspace": str(ws),
         "canonical_workspace": str(radar.canonical_workspace(ws)),
         "actor": actor.thread_id,
@@ -222,6 +255,7 @@ def status_work(
         "local_items": local_items,
         "closed_unverified": closed_unverified,
         "remote_open_issues": remote_issues,
+        "remote_open_issues_status": read,
         "ticket_warnings": ticket_warnings,
     }
 
