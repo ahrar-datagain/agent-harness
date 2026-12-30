@@ -5,9 +5,9 @@ import re
 import sqlite3
 from collections import Counter
 from collections.abc import Collection, Mapping
-from typing import Final
+from typing import Final, NamedTuple
 
-from harness_core import readings, t3_runs, ticket_of, who_hears
+from harness_core import readings, t3_runs, threads, ticket_of, who_hears
 from harness_core.errors import HarnessError
 
 _KIND: Final = r"(?:piece|task|unit(?! tests?\b)|job|order)"
@@ -164,6 +164,84 @@ def settled(names: Collection[str]) -> dict[str, int | None]:
         return {}
     with t3_runs.table_reader(_SIZE_COLUMNS, {}, functions=_SIZE_FUNCTIONS) as db:
         return {name: _tokens(raw) for name, raw in db.execute(_SETTLED, (json.dumps([*names]),))}
+
+
+class Room(NamedTuple):
+    source: str = "unknown"
+    used: int | None = None
+    limit: int | None = None
+    driver: str = ""
+    queued: int | None = None
+    pending: int | None = None
+    children: int | None = None
+    background: int | None = None
+
+
+_ROOM_COLUMNS: Final[Mapping[str, Mapping[str, str]]] = {
+    _T3 + "threads": dict.fromkeys(("thread_id", "active_provider_thread_id"), "TEXT"),
+    _T3 + "runs": {**dict.fromkeys(("thread_id", "provider_thread_id", "status", "payload_json"), "TEXT"), "ordinal": "INTEGER"},
+    _T3 + "provider_threads": {
+        **dict.fromkeys(("thread_id", "provider_thread_id", "driver", "updated_at", "payload_json"), "TEXT"),
+        "last_run_ordinal": "INTEGER",
+    },
+    _T3 + "provider_turns": {
+        **dict.fromkeys(("thread_id", "provider_thread_id", "run_attempt_id", "started_at", "status", "payload_json"), "TEXT"),
+        "ordinal": "INTEGER",
+    },
+    _T3 + "runtime_requests": dict.fromkeys(("thread_id", "status"), "TEXT"),
+    _T3 + "subagents": dict.fromkeys(("thread_id", "status", "completion_delivery_state"), "TEXT"),
+}
+
+
+def _usage(row: str, key: str) -> str:
+    return ", ".join(
+        f"CASE WHEN json_valid({row}.payload_json) THEN nullif({row}.payload_json -> '$.{key}.{name}', 'null') END" for name in ("usedTokens", "maxTokens")
+    )
+
+
+_ROOM: Final = f"""
+    SELECT p.driver, r.status IN ('running', 'waiting') AND r.provider_thread_id = p.provider_thread_id AND r.ordinal = p.last_run_ordinal,
+           CASE WHEN u.ordinal IS NULL THEN 1 WHEN json_valid(r.payload_json) THEN
+                u.run_attempt_id = nullif(json_extract(r.payload_json, '$.activeAttemptId'), '') AND u.status IN ('running', 'waiting') END,
+           {_usage("u", "tokenUsage")}, {_usage("p", "contextUsage")},
+           CASE WHEN json_valid(r.payload_json) THEN julianday(p.updated_at) >= julianday(json_extract(r.payload_json, '$.startedAt'))
+                AND (u.ordinal IS NULL OR julianday(p.updated_at) >= julianday(u.started_at)) END,
+           (SELECT count(thread_id) FROM {_T3}runs WHERE thread_id = ?1 AND status = 'queued'),
+           (SELECT count(thread_id) FROM {_T3}runtime_requests WHERE thread_id = ?1 AND status = 'pending'),
+           (SELECT count(thread_id) FROM {_T3}subagents WHERE thread_id = ?1
+               AND (status IN {_WORKS} OR coalesce(completion_delivery_state, '') NOT IN ('acknowledged', 'delivered'))),
+           (SELECT CASE WHEN min(json_valid(payload_json)) THEN sum(coalesce(json_array_length(payload_json, '$.pendingBackgroundTasks'), 0)) END
+              FROM {_T3}provider_threads WHERE thread_id = ?1)
+      FROM {_T3}threads o
+      LEFT JOIN {threads.CURRENT_TURN}
+      LEFT JOIN {_T3}provider_threads p ON p.provider_thread_id = o.active_provider_thread_id AND p.thread_id = o.thread_id
+      LEFT JOIN {_T3}provider_turns u ON u.provider_thread_id = p.provider_thread_id AND u.thread_id = o.thread_id
+            AND u.ordinal = (SELECT ordinal FROM {_T3}provider_turns WHERE provider_thread_id = p.provider_thread_id ORDER BY ordinal DESC LIMIT 1)
+     WHERE o.thread_id = ?1
+"""
+
+
+def room(thread: str) -> Room:
+    try:
+        with t3_runs.table_reader(_ROOM_COLUMNS, {}, functions=(*_SIZE_FUNCTIONS, "count", "max", "min", "julianday", "sum", "json_array_length")) as db:
+            row = db.execute(_ROOM, (thread,)).fetchone()
+    except OSError, sqlite3.Error, HarnessError:
+        return Room()
+    if not row:
+        return Room()
+    driver, same, current, used, limit, prior, maximum, recent, queued, pending, children, background = row
+    found = Room(driver=driver or "", queued=queued, pending=pending, children=children, background=background)
+    if not same or not current:
+        return found._replace(source="stale" if used or prior else "unknown", driver="")
+    source = "turn"
+    if used is None and limit is None and prior is not None:
+        if not recent:
+            return found._replace(source="stale")
+        used, limit, source = prior, maximum, "thread snapshot, age unknown"
+    used, limit = _tokens(used), _tokens(limit)
+    if used is None or not limit or used > limit:
+        return found
+    return found._replace(source=source, used=used, limit=limit)
 
 
 def along(thread: str, handed: float = 0, record: str = "") -> str:
