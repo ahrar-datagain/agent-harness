@@ -31,6 +31,7 @@ from harness_core.readings import FIX, GO, OURS, Hand, Known, Reading, Repair
 WAIT: Final = "waiting for the original orders, confirmed closure and exact repair before an independent reader can begin"
 AUTOMATIC: Final = "reader-replacement"
 _PREFIX: Final = "replacement:"
+_INTEGRATION: Final = "integration:"
 
 
 def _hand(hand: Hand) -> str:
@@ -316,11 +317,44 @@ def admit(db: sqlite3.Connection, grant: Row) -> bool:
     return bool(db.execute("SELECT 1 FROM reading_starts WHERE source=? AND tip=? AND reading=?", (source, grant["tip"], grant["id"])).fetchone())
 
 
-def marker(grant: Row | None) -> str:
+def marker(grant: Row | None, hand: Hand | None = None) -> str:
+    if hand and hand.about.get("integration"):
+        return _INTEGRATION + _hand(hand)
     return _PREFIX + digest(grant) if grant and grant.get("automatic") else ""
 
 
 def verify(db: sqlite3.Connection, rows: Collection[Row], reviewed: readings.Reviewed | None = None) -> None:
+    _replacements(db, rows, reviewed)
+    integrations = {row["id"]: row for row in rows if row.get("own", "").startswith(_INTEGRATION) and row.get("state") == GO}
+    if not integrations:
+        return
+    for row in integrations.values():
+        row["replacement"] = "invalid"
+    query = """SELECT r.id, h.thread, h.tip, h.unit, h.lead, h.at, h.about FROM json_each(?) k
+               CROSS JOIN readings r ON r.id=k.value
+               JOIN reading_hands h ON h.thread=r.thread AND h.tip=r.tip AND h.unit=r.unit AND h.lead=r.lead
+               WHERE NOT r.halted AND json_valid(h.about) AND json_type(h.about, '$.order.' || r.id)='array'"""
+    expected: dict[str, Row] = {}
+    for key, writer, tip, unit, lead, at, raw in db.execute(query, (json.dumps(list(integrations)),)):
+        hand = Hand(writer, tip, unit, neighbours.address(lead), at, json.loads(raw), 0, 0, 0, {}, [], [], [], "")
+        if marker(None, hand) == integrations[key]["own"]:
+            expected[key] = hand.about["integration"]["receipts"]
+    ids = {key for group in expected.values() for key in group}
+    query = """SELECT r.* FROM json_each(?) k CROSS JOIN readings r ON r.id=k.value
+               WHERE r.own GLOB 'replacement:*' AND r.state IN ('go','fix')"""
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    prior: list[Row] = [dict(row) for row in cursor.execute(query, (json.dumps(list(ids)),))]
+    for row in prior:
+        row["target"] = json.loads(row["target"])
+    _replacements(db, prior, None)
+    actual = {row["id"]: [row["receipt"], row["state"], row["ended"]] for row in prior if row.get("receipt")}
+    for id_, required in expected.items():
+        if required and all(key in actual and actual[key] == value for key, value in required.items()):
+            integrations[id_]["replacement"] = ""
+
+
+def _replacements(db: sqlite3.Connection, rows: Collection[Row], reviewed: readings.Reviewed | None) -> None:
     selected = {row["id"]: row for row in rows if row.get("own", "").startswith(_PREFIX)}
     if not selected:
         return
@@ -375,10 +409,15 @@ def verify(db: sqlite3.Connection, rows: Collection[Row], reviewed: readings.Rev
         ):
             one["replacement"] = grant["fix"]
             one["receipt"] = digest(grant)
-            if reviewed is not None and one["state"] == FIX and grant["state"] == FIX:
+            if reviewed is not None and one["state"] in (GO, FIX) and grant["state"] == FIX:
                 marks: dict[str, list[str]] = hand.about["piece"].get("mends") or {}
                 reviewed[writer, tip] = readings.ReviewedHand(
-                    grant.get("project", ""), {oid: numbers for oid, numbers in marks.items() if numbers}, grant["prompt"], grant["history"]
+                    grant.get("project", ""),
+                    {oid: numbers for oid, numbers in marks.items() if numbers},
+                    grant["prompt"],
+                    grant["history"],
+                    hand.about.get("project", "") if one["state"] == GO else "",
+                    frozenset(hand.about["piece"]["older"]) if one["state"] == GO else frozenset(),
                 )
 
 
@@ -396,7 +435,8 @@ def retained(state: Path, ids: Collection[str]) -> dict[str, str]:
             result = {key: "invalid" for (key,) in db.execute(sql, (keys,))}
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='readings'").fetchone():
             return result
-        query = """SELECT r.* FROM json_each(?) k CROSS JOIN readings r ON r.id=k.value WHERE r.own GLOB 'replacement:*'"""
+        query = """SELECT r.* FROM json_each(?) k CROSS JOIN readings r ON r.id=k.value
+                   WHERE r.own GLOB 'replacement:*' OR (r.state='go' AND r.own GLOB 'integration:*')"""
         cursor = db.cursor()
         cursor.row_factory = sqlite3.Row
         rows: list[Row] = [dict(row) for row in cursor.execute(query, (keys,))]

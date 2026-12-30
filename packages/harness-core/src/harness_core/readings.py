@@ -239,6 +239,8 @@ class ReviewedHand(NamedTuple):
     mends: dict[str, list[str]]
     prompt: str
     history: str
+    approved_project: str = ""
+    older: frozenset[str] = frozenset()
 
 
 type Reviewed = dict[tuple[str, str], ReviewedHand]
@@ -703,6 +705,7 @@ class Repair(NamedTuple):
     successor: Row | None = None
     evidence: str = ""
     earlier: Earlier | None = None
+    covered: tuple[Reading, ...] = ()
 
 
 class Step(NamedTuple):
@@ -804,6 +807,10 @@ def thread_provider(thread: str, now: float) -> str:
     return os.environ.get("T3CODE_PROVIDER_INSTANCE_ID") or consult.normalize_provider(actor.current_actor().provider)
 
 
+def receipts(orders: Collection[Reading]) -> Row:
+    return {one.id: [one.receipt, one.state, one.ended] for one in orders if one.receipt}
+
+
 def conflicts(state: Path, its: Known, hands: Collection[Hand], repairs: Mapping[tuple[str, str], Repair]) -> set[tuple[str, str]]:
     due = {
         (h.thread, h.tip): h
@@ -818,6 +825,7 @@ def conflicts(state: Path, its: Known, hands: Collection[Hand], repairs: Mapping
     expected: set[str] = set()
     for key in due:
         repair = repairs[key]
+        expected.update(one.id for one in repair.covered)
         if (last := repair.before) and last.writer[0] == its.world.here:
             expected.add(last.id)
             if earlier := repair.earlier:
@@ -848,6 +856,8 @@ def conflicts(state: Path, its: Known, hands: Collection[Hand], repairs: Mapping
         decision, pending, refusals = facts[assignments[key]]
         repair = repairs[key]
         first = repair.earlier.order if repair.earlier else repair.before
+        if repair.covered:
+            first = repair.covered[0]
         if first and first.writer[0] == its.world.here and decision is not None and decision >= first.at:
             held.add(key)
         if not refusals.isdisjoint(hand.about["piece"]["older"]):
@@ -858,6 +868,10 @@ def conflicts(state: Path, its: Known, hands: Collection[Hand], repairs: Mapping
 
 
 def recheck(its: Known, mine: Address, before: Sequence[Reading], repair: Repair) -> Repair:
+    if repair.covered:
+        decided = tuple(one for one in before if one.state in (GO, FIX))
+        if decided[-len(repair.covered) :] != repair.covered:
+            return Repair(why=UNKNOWN)
     latest = next((one for one in reversed(before) if one.state in (GO, FIX)), None)
     old = repair.before
     if repair.earlier and (old != latest or repair.earlier.order not in before):

@@ -297,8 +297,17 @@ def said(state: Path, now: float, tips: Collection[str] = ()) -> Said:
     return Said(world, reads, who_read.with_verdicts(words, reads), silent, _linked(state, reads, words, silent), missing)
 
 
+def _prior_refusals(reads: readings.Known, parent: readings.Reading, older: Collection[str]) -> list[readings.Reading]:
+    prior = [
+        old
+        for oid in older
+        if (old := reads.of(oid, parent.writer)) and old.state == readings.FIX and (old.repo, old.unit, old.lead) == (parent.repo, parent.unit, parent.lead)
+    ]
+    return prior if any(old.replacement for old in prior) or len({old.reader for old in prior}) > 1 else []
+
+
 def to_read(
-    state: Path, reads: readings.Known, piece: readings.Piece, *, mends: dict[str, list[str]] | None = None
+    state: Path, reads: readings.Known, piece: readings.Piece, *, mends: dict[str, list[str]] | None = None, integration: Row | None = None
 ) -> tuple[dict[str, tuple[str, ...]], set[str]]:
     root, now = piece.folder, reads.world.at
     new = {x: part for x, part in live.between(root, piece.base, piece.tip).items() if x == piece.tip or x in piece.older}
@@ -314,6 +323,32 @@ def to_read(
     }
     if mends is not None:
         mends.update({oid: older_git.mended(new[oid].text) for oid in needed if new[oid].files or len(new[oid].parents) != 1})
+    if (
+        integration is not None
+        and (merge := new.get(piece.tip))
+        and len(merge.parents) == 2
+        and merge.parents[1] == piece.base
+        and (parent := reads.of(merge.parents[0]))
+        and parent.tip in new
+        and parent.replacement
+        and parent.state != readings.FIX
+        and parent.writer[0] == reads.world.here
+        and (prior := _prior_refusals(reads, parent, piece.older))
+    ):
+        approved = reads.reviewed.get((parent.writer[1], parent.tip))
+        integration.update(parent=parent.tip, base=piece.base, tip=piece.tip, order=parent.id)
+        if (
+            parent.state == readings.GO
+            and approved
+            and approved.approved_project
+            and approved.older | {parent.tip} == piece.older
+            and set(needed) == {piece.tip}
+            and needed[piece.tip]
+            and answers[parent.tip].state == who_read.YES
+            and all(oid in new and older_git.mended(new[oid].text) == names for oid, names in approved.mends.items())
+        ):
+            integration["mends"] = approved.mends
+            integration["receipts"] = readings.receipts([*prior, parent])
     if not needed:
         if live.plan(root).line.startswith(live.REMOTE) and (not (read := reads.of(piece.tip)) or read.state != readings.GO):
             return {piece.tip: ()}, set()

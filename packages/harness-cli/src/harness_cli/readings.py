@@ -502,7 +502,8 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
     if step.reading and not theirs:
         return {"id": step.reading.id, "state": step.reading.state}, [step.why]
     mends: dict[str, list[str]] = {}
-    needed, merged = landing.to_read(state, its, piece, mends=mends) if not step.reading else (None, set[str]())
+    integration: Row = {}
+    needed, merged = landing.to_read(state, its, piece, mends=mends, integration=integration) if not step.reading else (None, set[str]())
     if needed == {}:
         return {"why": "covered"}, ["Everything that needs a reader already has its yes."]
     barred = bool(step.why and not step.unnamed and not theirs)
@@ -515,13 +516,17 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
             return {"why": step.why}, [step.why]
         raise
     if needed and len(needed) == 1 and (files := needed.get(piece.tip)):
-        piece = piece._replace(around=((f"Read only the merge resolution with `git show --remerge-diff {piece.tip}`", files),))
+        if integration:
+            scope = f"Review the whole integration and check the resolution with `git show --remerge-diff {piece.tip}`"
+            piece = piece._replace(around=((scope, files), *piece.around))
+        else:
+            piece = piece._replace(around=((f"Read only the merge resolution with `git show --remerge-diff {piece.tip}`", files),))
     piece, missing = _pictures(piece, mine[1], changed)
     unread = own_changes.unread(repo, base, piece.tip, [(one.base, one.tip) for one in read])
     piece = piece._replace(
         unread={tip: new and [oid for oid in new if oid in open_] for tip, new in unread.items()}, mends=mends if needed is not None else None
     )
-    fresh_readers.keeps(state, mine, lead, unit, piece, models, now, mine_[-1].ticket, merged)
+    fresh_readers.keeps(state, mine, lead, unit, piece, models, now, mine_[-1].ticket, merged, integration=integration)
 
     def reply(info: Row, lines: list[str]) -> Said:
         if missing:
