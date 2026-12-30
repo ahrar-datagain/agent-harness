@@ -76,6 +76,7 @@ _LOOKED, _NEXT_LOCK = "looked.json", "next.lock"
 _RELEASE_PUT: Final = "harness release put $COMMIT $PLACE"
 _RETRY_PUT: Final = "harness release put --if-still $LIVE $COMMIT $PLACE"
 _CATCH_UP: Final = "harness release put --if-still $LIVE --after $AFTER $COMMIT $PLACE"
+_INTERRUPTED_LIVE: Final = "It broke off in the middle, and it runs."
 
 _TIME: Final = re.compile(r"(\d+)\s*([smh])")
 _HEX: Final = re.compile(r"\b[0-9a-f]{7,40}\b")
@@ -596,6 +597,44 @@ def _late(config: paths.HarnessPaths, one: Run) -> set[str]:
         return set()
 
 
+def _interrupted_wait(config: paths.HarnessPaths, how: Plan, one: Run, outstanding: Collection[str], *, notice: bool = False) -> str:
+    if how.put != _RELEASE_PUT or one.why != _INTERRUPTED_LIVE or not outstanding:
+        return ""
+    late = _late(config, one)
+    unconfirmed = [name for name in outstanding if name not in late]
+    if not one.seen_at:
+        blocked = outstanding
+        missing = "a completed observation"
+        if len(unconfirmed) == len(outstanding):
+            missing += " and a matching late receipt"
+    elif unconfirmed:
+        blocked = unconfirmed
+        missing = "a matching late receipt"
+    else:
+        return ""
+    mixed = 0 < len(unconfirmed) < len(outstanding)
+    names = ", ".join(blocked)
+    if notice:
+        count = f"{len(blocked)} place{'s' if len(blocked) != 1 else ''}"
+        pointer = " (see `harness live`)"
+        if mixed:
+            names = min(names, count, key=len) + pointer
+            if not one.seen_at:
+                missing += " and some late receipts"
+        elif len(names) > len(count + pointer):
+            names = count + pointer
+    message = (
+        f"Interrupted release {one.new[:9]}. No automatic retry for {names}. Missing {missing}. "
+        "The authorized lead should check the approved release, holds, transfers, health and installed versions."
+    )
+    if mixed and not notice:
+        if one.seen_at:
+            message += f" Still waiting for {', '.join(name for name in outstanding if name in late)}."
+        else:
+            message += f" No matching late receipt for {', '.join(unconfirmed)}."
+    return message
+
+
 def _policy(root: Path, how: Plan) -> str:
     return hashlib.sha256(json.dumps([own_changes.identity(root), how]).encode()).hexdigest()
 
@@ -1005,10 +1044,14 @@ class Go:
                 there = now and one.new in now.places.values()
                 if now and there:
                     _sees(one, now)
-                one.why = "It broke off in the middle" + (", and it runs." if there else ", and it doesn't run.")
+                one.why = _INTERRUPTED_LIVE if there else "It broke off in the middle, and it doesn't run."
                 self._end(one, LIVE if there else NOT_OUT)
                 self._drops()
-                self._says(one, f"{one.why} Look whether all is well there. `harness live go` tries again.")
+                message = _interrupted_wait(self.config, self.how, one, one.outstanding, notice=True)
+                if not message:
+                    observed = "The version was seen." if there else "The installation could not be confirmed."
+                    message = f"Release interrupted. {observed} Check `harness live` and the health of each installation."
+                self._says(one, message)
 
     def _keeps(self, one: Run, state: str = "") -> bool:
         new = not one.since
@@ -1888,7 +1931,7 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
             _observe(config, root, how, current, its, going=going, covered=covered)
         outstanding = {name: current.new for name in current.outstanding if name not in covered}
         if outstanding:
-            waits.append(f"Still waiting for {current.new[:9]} on {', '.join(outstanding)}.")
+            waits.append(_interrupted_wait(config, how, current, outstanding) or f"Still waiting for {current.new[:9]} on {', '.join(outstanding)}.")
     found = found._replace(waits=(*waits, *landing.Lands(config, root).kept.get("waits", ()), *found.waits))
     follows = next((one for one in reversed(all_) if one.state in NEXT and one.old == (going.new if going else old)), None)
     way = [one for one in (going, follows) if one]
