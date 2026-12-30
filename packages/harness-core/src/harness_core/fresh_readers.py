@@ -23,13 +23,16 @@ from harness_core import (
     migration_view,
     move_t3,
     neighbours,
+    neighbours_list,
     packet,
     paths,
     places,
     places_linked,
     reading_order,
     readings,
+    review_evidence,
     review_repairs,
+    review_replacement,
     review_successor,
     t3_runs,
     threads,
@@ -50,7 +53,7 @@ SHORT_S: Final = 5
 LOOK_S: Final = 10
 STUCK_S: Final = 3600
 AT_ONCE: Final = 4
-KEPT_S: Final = 90 * 86_400
+KEPT_S: Final = readings.KEPT_S
 SHORT: Final = 12
 WAITING: Final = "waiting for the required provider"
 TAKES_OVER: Final = "From the harness: another reader has taken this reading over."
@@ -139,7 +142,11 @@ def keeps(
                  about = json_set(excluded.about, '$.order', reading_hands.about -> '$.order'), over = 0, due = 0""",
             (mine[1], piece.tip, unit, "\t".join(lead), now, json.dumps(about)),
         )
-        db.execute("DELETE FROM reading_hands WHERE at < ?", (now - KEPT_S,))
+        db.execute(
+            """DELETE FROM reading_hands WHERE at < ?1 AND (thread,tip) NOT IN (
+                SELECT thread,tip FROM readings WHERE at >= ?1 AND own GLOB 'replacement:*')""",
+            (now - KEPT_S,),
+        )
 
 
 def _piece(hand: Hand) -> Piece:
@@ -149,7 +156,7 @@ def _piece(hand: Hand) -> Piece:
     return Piece(**its)
 
 
-def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float) -> Callable[[Row, set[str], Reading | None], Place]:
+def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float, *, full_desk: bool = False) -> Callable[[Row, set[str], Reading | None], Place]:
     about = hand.about
     models = about.get("models")
     if models is None:
@@ -167,6 +174,11 @@ def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float) -> Call
         if not machine or not until or until > now:
             key = machine, who
             avoid[key] = max(avoid.get(key, 0), now if until else at)
+
+    if full_desk:
+        with neighbours.opened(config.state) as db:
+            if db:
+                avoid.update({(machine, ""): now for machine in neighbours_list.placement(db).routes})
 
     def place(prefer: Row, barred: set[str], old: Reading | None) -> Place:
         if old and (old.reader[0] != prefer.get("environmentId") or old.repo != about["piece"]["repo"]):
@@ -264,6 +276,9 @@ def assigned(state: Path, prior: Row, project: str, target: Row) -> bool:
 
 
 def begins(state: Path, said: Row) -> Row:
+    automatic = said.get("successor", {}).get("automatic", False)
+    if automatic != (said.get("do") == review_replacement.AUTOMATIC):
+        return {"ok": True, "how": "later", "wait": True, "why": review_replacement.WAIT}
     new, lead, goes_on_ = (
         move_t3.New(**said["new"]),
         said["lead"],
@@ -295,24 +310,16 @@ def begins(state: Path, said: Row) -> Row:
             return {"ok": True, "how": "later", "wait": True, "why": threads.one_line(why, 200)}
         return {"ok": True, "how": "refused", "why": threads.one_line(why, 200)}
     if grant := said.get("successor"):
-        why = review_successor.claim(state, said, grant) if new.model == _model(said["target"]) else review_successor.WAIT
+        claim = review_replacement.claim if automatic else review_successor.claim
+        why = claim(state, said, grant) if new.model == _model(said["target"]) else review_successor.WAIT
         if why:
             return {"ok": True, "how": "later", "wait": True, "why": why}
-    context, rested = "", False
-    if goes_on_:
-        try:
-            rested = not goes_on.open_thread(new.thread)
-            size = packet.settled([new.thread]).get(new.thread) if rested else 0
-        except readings.broken():
-            return {"ok": True, "how": "later", "wait": True, "why": ORIGINAL}
-        context = packet.along(new.thread)
-        if size is None or size > packet.LONG and not context:
-            return {"ok": True, "how": "later", "wait": True, "why": ORIGINAL}
+    context = packet.along(new.thread) if goes_on_ else ""
     with desk.writing(state) as db:
         db.execute("INSERT OR IGNORE INTO desk_led(thread, lead, at) VALUES(?, ?, ?)", (new.thread, "\t".join(lead), now))
     try:
         if goes_on_:
-            move_t3.says(new.thread, new.order, new.text, new.model, context, required=required, auto_settled=rested, review_return=continuing)
+            move_t3.says(new.thread, new.order, new.text, new.model, context, required=required, auto_settled=False, review_return=continuing)
             return {"ok": True, "how": "begun", "why": ""}
         first = move_t3.launch(new, required=required) if required else move_t3.launch(new)
     except move_t3.Deferred as wait:
@@ -346,8 +353,46 @@ def _returning(names: Collection[str], required: str) -> dict[str, tuple[str, st
     }
 
 
+def _authorized(state: Path, grant: Row) -> bool:
+    here, now = threads.machine(), time.time()
+    if not here or here != neighbours.address(grant["writer"])[0]:
+        return False
+    hands = _hands(state, "tip = ? AND over = 0", grant["tip"])
+    if len(hands) != 1:
+        return False
+    hand = hands[0]
+    pending = hand.next
+    if not pending or pending.get("successor") != grant or pending.get("goes_on") or pending.get("begun"):
+        return False
+    current = _Go(paths.resolve(), here, now)
+    current.names = kept_messages.places(state)
+    current.marks = review_repairs.requests(state, hands)
+    current.reads(hands)
+    its = current.its
+    if current.unwanted(hand) is not None or not current.still(hand) or current.required and current.required != grant["target"]["providerInstanceId"]:
+        return False
+    before = readings.read_before(its, (here, hand.thread), hand.lead, hand.unit, _piece(hand))
+    repair = readings.recheck(its, (here, hand.thread), before, current.repairs[hand.thread, hand.tip])
+    if not repair.before or repair.evidence != pending.get("evidence", "") or (active := its.of(hand.tip)) and active.state != readings.VOID:
+        return False
+    prior = review_replacement.prepare(state, its, hand, repair, grant["closure"], current.there)
+    if not prior or review_replacement.freeze(hand, repair.before, pending, grant["closure"], prior, here) != grant:
+        return False
+    if not pending["new"]["text"].endswith(prior):
+        return False
+    with readings.writing(state) as db:
+        actual = [_hand(row) for row in db.execute(f"SELECT {_COLUMNS} FROM reading_hands WHERE tip = ? AND over = 0", (hand.tip,))]
+        return actual == hands and (grant["machine"] == here or review_replacement.admit(db, grant))
+
+
 def stands(state: Path, said: Row) -> Row:
     found: Row = {}
+    if authorize := said.get("authorize"):
+        return {"ok": True, "readers": {}, "authorized": _authorized(state, authorize)}
+    if names := said.get("closures"):
+        return {"ok": True, "readers": {}, "closures": review_successor.closures(names)}
+    if evidence := said.get("evidence"):
+        return {"ok": True, "readers": {}, "evidence": review_evidence.answered(evidence)}
     if grant := said.get("successor"):
         return {"ok": True, "readers": {}, "confirmed": review_successor.confirmed(state, grant)}
     if names := said.get("closed"):
@@ -366,9 +411,15 @@ def stands(state: Path, said: Row) -> Row:
         if thread.startswith(readings.OURS) and status in t3_runs.FINISHED:
             its |= _end(thread, status, its["ended"], run, readings.marked(mark))
         found[thread] = its
+    if found:
+        for name, receipt in review_replacement.received(state, found).items():
+            found[name]["receipt"] = receipt
     if said.get("returning"):
         allowed = _returning(said["returning"], said.get("required", ""))
-        return {"ok": True, "readers": found, "returning": {name: model for name, (_, model) in allowed.items()}, "selections": allowed}
+        closures: dict[str, str] = {}
+        with suppress(*readings.broken()):
+            closures = review_successor.closures(set(said["returning"]) - allowed.keys())
+        return {"ok": True, "readers": found, "returning": {name: model for name, (_, model) in allowed.items()}, "selections": allowed, "closures": closures}
     return {"ok": True, "readers": found}
 
 
@@ -460,6 +511,7 @@ class _Go:
     mute: set[str] = field(default_factory=set[str])
     returning: dict[Address, tuple[str, str]] = field(default_factory=dict[Address, tuple[str, str]])
     repairs: dict[review_repairs.Key, readings.Repair] = field(default_factory=dict[review_repairs.Key, readings.Repair])
+    closures: dict[Address, str] = field(default_factory=dict[Address, str])
     keep: set[str] = field(default_factory=set[str])
     writers: set[str] = field(default_factory=set[str])
 
@@ -507,6 +559,8 @@ class _Go:
     def reads(self, hands: Collection[Hand]) -> None:
         world = desk.world(self.state, self.here)
         links, self.keep = review_repairs.sources(self.state, hands, self.marks)
+        with suppress(*readings.broken()):
+            links.update(review_evidence.recover(self.state, world, hands, self.marks, links, self.there))
         tips = {one.tip for one in hands} | {source.tip for rows in links.values() for source in rows}
         self.its = readings.known(self.state, world, self.now, tips)
         independent = (
@@ -520,7 +574,7 @@ class _Go:
         place = "" if machine == self.here else self.names.get(machine)
         if place is None:
             return places_linked.read(self.config, machine, ask)
-        if place and ask["do"] == "reader-begins":
+        if place and ask["do"] in ("reader-begins", review_replacement.AUTOMATIC):
             try:
                 places_linked.check(machine)
             except Stays as no:
@@ -553,6 +607,9 @@ class _Go:
                     ask.update(required=required, returning=sorted(returning[machine]))
                 said = self.there(machine, ask)
                 self.asked |= {(machine, thread): row for thread, row in said["readers"].items()}
+                if "closures" not in said:
+                    continue
+                self.closures.update({(machine, thread): receipt for thread, receipt in said["closures"].items() if receipt})
                 for thread, (provider, model) in said.get("selections", {}).items():
                     if provider and (not required or provider == required) and model:
                         self.returning[machine, thread] = provider, model
@@ -568,6 +625,8 @@ class _Go:
             if not one or not _still(one) or not one.reader[1].startswith(readings.OURS):
                 continue
             stand = self.asked.get(one.reader)
+            if one.replacement and (one.replacement == "invalid" or not stand or stand.get("receipt") != one.receipt):
+                continue
             if stand and (said := _judged(stand, one)) and said.why != (one.why if one.state == VOID else None):
                 if one.why == readings.GIVEN_UP and said.state == VOID:
                     continue
@@ -866,6 +925,8 @@ class _Go:
         return ""
 
     def takes(self, hand: Hand, code: str) -> Hand:
+        if (last := self.own(hand)) and last.replacement:
+            return _notes(self.state, hand, why=review_successor.USED, due=self.now + AGAIN_S)
         if _hands(self.state, "tip = ? AND thread <> ? AND next <> ''", hand.tip, hand.thread):
             return _notes(self.state, hand, due=self.now + 30)
         causes = [
@@ -873,8 +934,16 @@ class _Go:
             *([code] if code in CAUSES and code not in hand.causes else []),
         ]
         piece = _piece(hand)
-        repair = self.repairs[hand.thread, hand.tip]
+        mine = self.here, hand.thread
+        prior = readings.read_before(self.its, mine, hand.lead, hand.unit, piece)
+        repair = readings.recheck(self.its, mine, prior, self.repairs[hand.thread, hand.tip])
         grant = repair.successor
+        closure = self.closures.get(repair.before.reader, "") if repair.before and not grant else ""
+        history = ""
+        if closure:
+            history = review_replacement.prepare(self.state, self.its, hand, repair, closure, self.there)
+            if not history:
+                return _notes(self.state, hand, why=review_replacement.WAIT, due=self.now + AGAIN_S)
         old = self.its.of(hand.tip)
         required = self.required
         step = readings.chosen(
@@ -883,9 +952,10 @@ class _Go:
             hand.lead,
             hand.unit,
             piece,
-            asks(self.config, self.its, hand, self.now),
+            asks(self.config, self.its, hand, self.now, full_desk=bool(history)),
             repair=repair,
             returning=self.returning,
+            replace_closed=bool(history),
         )
         place = step.place
         if place and place.machine and (step.why or required and place.target.get("providerInstanceId") != required):
@@ -910,9 +980,9 @@ class _Go:
                 desk.spread(self.state, self.now)
             return _notes(self.state, hand, why=step.why, due=self.now + AGAIN_S, causes=causes)
         limited = place.machine != self.here and place.machine not in self.names
-        if grant and limited:
+        if (grant or history) and limited:
             places.release(self.config, place.reservation)
-            return _notes(self.state, hand, why=review_successor.WAIT, due=self.now + AGAIN_S)
+            return _notes(self.state, hand, why=review_replacement.WAIT if history else review_successor.WAIT, due=self.now + AGAIN_S)
         called = neighbours.name_here(self.state) if place.machine != self.here and not limited else ""
         if place.machine != self.here and not called and not limited:
             places.release(self.config, place.reservation)
@@ -931,11 +1001,13 @@ class _Go:
             piece = piece._replace(around=(("Read these merged commits in full", also), *piece.around))
         if limited:
             piece = piece._replace(folder=Path("."), file="")
-        text = order_.task(id_, hand.unit, piece, step._replace(last=None) if grant else step, called)
+        text = order_.task(id_, hand.unit, piece, step._replace(last=None) if grant or history else step, called)
         if points := self.repairs[hand.thread, hand.tip].points:
             first = readings.mark(id_)
             reminder = "THIS IS A REPAIR. Check each earlier finding again and what the repair affects."
             text = "\n".join([f"{first} {reminder}", *points, "", text.removeprefix(first).lstrip()])
+        if history:
+            text += "\n\n## Previous review\n" + history
         writer = self.its.world.titles.get((self.here, hand.thread), ("", 0))[0]
         title = readings.title(id_, hand.unit, step, writer)
         new = move_t3.New(order, number, place.project, title, text, _model(place.target), "", False, "")
@@ -944,6 +1016,10 @@ class _Go:
             **{"id": id_, "at": self.now, "begun": 0, "code": code, "old": old.id if old else ""},
             **{"round": step.round, "attempt": step.attempt, "place": asdict(place), "new": new._asdict(), "goes_on": bool(step.before)},
         }
+        if repair.evidence:
+            about["evidence"] = repair.evidence
+        if history and repair.before:
+            grant = review_replacement.freeze(hand, repair.before, about, closure, history, self.here)
         if grant:
             about["successor"] = grant
         with readings.writing(self.state) as db:
@@ -1018,6 +1094,16 @@ class _Go:
         ask.update(successor=grant, new={**new, "text": f"{first} {brief}\n\n{new['text'].removeprefix(first).lstrip()}"})
         return True
 
+    @cached_property
+    def verified(self) -> dict[review_repairs.Key, readings.Repair]:
+        tips = [tip for (_, tip), repair in self.repairs.items() if repair.evidence]
+        hands = _hands(self.state, "over = 0 AND tip IN (SELECT value FROM json_each(?))", json.dumps(tips))
+        current = _Go(self.config, self.here, time.time())
+        current.names = kept_messages.places(self.state)
+        current.marks = review_repairs.requests(self.state, hands)
+        current.reads(hands)
+        return {(hand.thread, hand.tip): current.repairs[hand.thread, hand.tip] for hand in hands if current.still(hand) and current.unwanted(hand) is None}
+
     def begins(self, hand: Hand) -> tuple[Hand, bool]:
         its: Row = hand.next
         assigned: Reading | None = None
@@ -1025,6 +1111,7 @@ class _Go:
         stand = self.asked.get((machine, thread))
         required = self.required
         grant = its.get("successor")
+        automatic = grant and grant.get("automatic")
         if not its["begun"] and not stand:
             target, model = its["place"]["target"], its["new"]["model"]
             mine = self.here, hand.thread
@@ -1032,11 +1119,19 @@ class _Go:
             repair = readings.recheck(self.its, mine, prior, self.repairs[hand.thread, hand.tip])
             if repair.why:
                 return self.postpones(hand, repair.why)
-            if grant or repair.successor:
+            if repair.evidence != its.get("evidence", "") or repair.evidence and not automatic and self.verified.get((hand.thread, hand.tip)) != repair:
+                return self.postpones(hand, readings.UNKNOWN)
+            if grant and automatic:
+                if not repair.before or repair.before.id != grant["fix"] or self.closures.get(repair.before.reader) != grant["closure"] or repair.successor:
+                    return self.postpones(hand, review_replacement.WAIT)
+            elif grant or repair.successor:
                 if not grant or repair.successor != grant or its.get("goes_on") or not readings.matches(grant["target"], Place(**its["place"])):
                     return self.postpones(hand, review_successor.WAIT)
             elif its.get("goes_on"):
                 current = self.returning.get((machine, thread))
+                if not current and (machine, thread) in self.closures and repair.before and repair.before.reader == (machine, thread):
+                    self.lets_go(hand)
+                    return _notes(self.state, hand, next={}, due=self.now), True
                 if not current or not repair.before or repair.before.reader != (machine, thread) or repair.before.repo != hand.about["piece"]["repo"]:
                     return self.postpones(hand, ORIGINAL)
                 assigned = repair.before
@@ -1072,7 +1167,9 @@ class _Go:
             if assigned:
                 ask["prior"] = {"thread": thread, "id": assigned.id, "writer": list(assigned.writer)}
             try:
-                if grant and not self.successor(hand, ask, grant):
+                if automatic:
+                    ask.update(do=review_replacement.AUTOMATIC, successor=grant)
+                elif grant and not self.successor(hand, ask, grant):
                     return self.postpones(hand, review_successor.WAIT)
                 said = self.there(machine, ask)
             except handed.Unknown:
@@ -1097,6 +1194,12 @@ class _Go:
                 if its.get("goes_on") and said["how"] == "there" and not stands_["readers"]:
                     return self.postpones(hand, ORIGINAL)
         stand = self.asked.get((machine, thread))
+        if (
+            automatic
+            and stand
+            and (stand.get("receipt") != neighbours_list.digest(grant) or stand["status"] in ("failed", "cancelled", "interrupted", "rolled_back"))
+        ):
+            return self.postpones(hand, review_successor.USED)
         if stand and stand["status"] in ("failed", "cancelled", "interrupted", "rolled_back"):
             if stand.get("stopped") or stand["status"] == "cancelled":
                 self.over(hand, None)
@@ -1155,7 +1258,12 @@ class _Go:
                 return False
             if grant := its.get("successor"):
                 stored = db.execute(f"SELECT {_COLUMNS} FROM reading_hands WHERE thread = ? AND tip = ?", (hand.thread, hand.tip)).fetchone()
-                if _hand(stored) != hand or review_successor.original(self.its, hand, grant) is None:
+                if _hand(stored) != hand:
+                    return False
+                if grant.get("automatic"):
+                    if not review_replacement.admit(db, grant):
+                        return False
+                elif review_successor.original(self.its, hand, grant) is None:
                     return False
             ask = """SELECT id, reader FROM readings WHERE (tip = ? OR (unit = ? AND why = ? AND ended > ?)) AND thread = ? AND state = 'void'
                       AND instr(reader, ?) > 0 AND reader <> ?"""
@@ -1173,11 +1281,11 @@ class _Go:
                 (
                     *(its["id"], hand.thread, hand.unit, "\t".join(hand.lead)),
                     *(about["piece"]["repo"], about["piece"]["base"], hand.tip, its["round"], its["attempt"]),
-                    *(json.dumps(target), "", its["at"], began or self.now),
+                    *(json.dumps(target), review_replacement.marker(its.get("successor")), its["at"], began or self.now),
                     *(f"{machine}\t{its['new']['thread']}", model, because),
                 ),
             )
-            db.execute("DELETE FROM readings WHERE at < ?", (self.now - KEPT_S,))
+            review_replacement.expire(db, self.now - KEPT_S)
             db.execute("DELETE FROM reading_findings WHERE at < ?", (self.now - KEPT_S,))
             db.execute(
                 """UPDATE reading_hands SET next = '', ends = ?, began = ?, why = '', due = ?,

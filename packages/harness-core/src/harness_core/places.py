@@ -1294,7 +1294,7 @@ def reader(
                 elif not _effort_offered(row, requested):
                     continue
                 elif row["effort"] not in requested:
-                    options = catalog.reader_options(options, level, row["effort"], row["tiers"], same)
+                    options = catalog.reader_options(options, level, row, same)
                     if options is None:
                         continue
                 target = {

@@ -163,6 +163,23 @@ def _piece(what: str, known: set[str], rows: int) -> tuple[str, str]:
     return "", what
 
 
+def entries(part: str, due: bool, known: set[str], wrong: list[str], *, out: bool) -> Iterable[Finding]:
+    good, rest_, _ = pieces.findings(part)
+    none = bool(_NONE.match(part.strip()))
+    for row in (rows := [*good, *rest_]):
+        if not (one := _finding(row, none)) or one.weight == _GONE:
+            continue
+        if not safe(row):
+            wrong.append(f"An entry looks as if a key or a password stands in it, so it was left out: {one.path or 'without a place'}")
+            continue
+        if due:
+            piece, what = _piece(one.what, known, len(rows))
+            one = one._replace(piece=piece, what=what)
+        if not one.what or one.what.startswith("<"):
+            continue
+        yield one._replace(what=f"Nobody needs this, so it goes out again: {one.what}", out=True) if out else one
+
+
 def parse(text: str, file: bool = False, own: bool = True) -> Report:
     said = read_words.said(text, own)
     ready = {one.line for one in said} | {*read_words.odd(text)}
@@ -184,21 +201,9 @@ def parse(text: str, file: bool = False, own: bool = True) -> Report:
     found: list[Finding] = []
     wrong: list[str] = []
     for part, due, out in zip(parts, (False, True, True), (False, False, True), strict=True):
-        good, rest_, _ = pieces.findings(part)
-        none = bool(_NONE.match(part.strip()))
-        for row in (rows := [*good, *rest_]):
-            if not (one := _finding(row, none)) or one.weight == _GONE:
-                continue
-            if not safe(row):
-                wrong.append(f"An entry looks as if a key or a password stands in it, so it was left out: {one.path or 'without a place'}")
-                continue
-            if due:
-                piece, what = _piece(one.what, known, len(rows))
-                one = one._replace(piece=piece, what=what)
-            if not one.what or one.what.startswith("<"):
-                continue
+        for one in entries(part, due, known, wrong, out=out):
             if out or readings.real(text, f"{one.what} {one.day}", True):
-                found.append(one._replace(what=f"Nobody needs this, so it goes out again: {one.what}", out=True) if out else one)
+                found.append(one)
             else:
                 wrong.append(
                     f"“{one.what[:120]}” doesn't say when it has hurt somebody, both times: `TWICE: <when, and where that stands>`. If the records don't show that, leave it out."

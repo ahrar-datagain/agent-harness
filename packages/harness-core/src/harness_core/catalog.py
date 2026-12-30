@@ -297,13 +297,15 @@ def _level(offered: Collection[str], requested: str, higher: bool = False) -> st
     return shared[highest] if _TIERS.index(tier) > _TIERS.index(highest) else None
 
 
-def reader_options(options: Report, level: str | None, key: str, tiers: Collection[str], same: bool) -> Report | None:
+def reader_options(options: Report, level: str | None, offer: Report, same: bool) -> Report | None:
+    key = offer["effort"]
     requested = level or options.get(key)
     if not requested:
         return options
     if not isinstance(requested, str):
         return None
-    applied = _level(tiers, requested, same)
+    higher = same and model_line(offer["model"]).rpartition("/")[2] != "gpt-astra"
+    applied = _level(offer["tiers"], requested, higher)
     return {**options, key: applied} if applied else None
 
 

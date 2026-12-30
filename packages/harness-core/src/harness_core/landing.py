@@ -71,7 +71,7 @@ class Said(NamedTuple):
     def verdicts(self, direct: Collection[str] = ()) -> list[who_read.Word]:
         return [
             w if w.yes or w.ids[0].rpartition("..")[2] in direct else w._replace(ids=(w.ids[0].rpartition("..")[2],))
-            for w in self.words
+            for w in who_read.validated(self.words, self.reads)
             if w.yes or w.place.startswith("reading ")
         ]
 
@@ -80,7 +80,7 @@ class Said(NamedTuple):
         return (
             {x.id for x in world.asks if x.kind == desk.DONT and world.open(x)},
             {(x.key, x.sender, x.tip, bool(world.dealt(x))) for x in world.latest() if x.ready},
-            {(x.id, x.state) for x in reads.readings},
+            {(x.id, x.state, x.replacement) for x in reads.readings},
             {(x.who, x.unit, x.stops) for x in reads.stops},
             {(x.lead, x.unit, bool(x.target), x.joined) for x in reads.plans},
             {(x.place, x.line, x.nth, x.yes, x.ids) for x in self.words},
@@ -399,6 +399,19 @@ class Lands:
             if ask.kind == desk.DONT and world.open(ask) and (ask.unit in units or writers & {world.now(ask.sender), world.now(ask.lead)}):
                 return f'{ask.unit} says don\'t: "{threads.one_line(ask.text, 80)}"'
         if one.tip in its.missing_returns:
+            return readings.UNKNOWN
+        if (
+            read
+            and read.replacement
+            and (
+                read.replacement == "invalid"
+                or read.repo != self._repo
+                or not one.lines
+                or read.reader[1] != readings.OURS + read.id
+                or world.now(read.reader) != read.reader
+                or any((x.sender, x.lead, x.unit, x.tip) != (read.writer, read.lead, read.unit, read.tip) for x in one.lines)
+            )
+        ):
             return readings.UNKNOWN
         who = {*writers, *(world.now(x.lead) for x in one.lines)}
         if read and not (
