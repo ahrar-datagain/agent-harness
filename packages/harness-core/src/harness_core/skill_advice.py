@@ -30,6 +30,7 @@ _SCREEN: Final = (
     ".scss",
     ".sass",
     ".less",
+    ".htm",
     ".html",
 )
 _SKIP: Final = frozenset("node_modules vendor .git .venv .next .nuxt .output .svelte-kit .turbo dist build coverage out target".split())
