@@ -145,6 +145,8 @@ class Unit:
     reader: _Reader | None = None
     public_says: str = ""
     public_name: str = ""
+    original: str = ""
+    questions: list[str] = field(default_factory=list[str])
 
 
 class Link(NamedTuple):
@@ -432,7 +434,7 @@ class Look:
         self.hands: dict[tuple[Address, str], _Hand] = {}
         self.lines: dict[tuple[Address, str], desk.Line] = {}
         self.fixes: defaultdict[tuple[Address, str], set[str]] = defaultdict(set)
-        self.asks: defaultdict[Address, list[desk.Ask]] = defaultdict(list)
+        self.asks: defaultdict[Address, dict[str, list[desk.Ask]]] = defaultdict(dict)
         some = {threads.follow(world.moves, one.writer) for one in self.reads.readings}
         some.update(threads.follow(world.moves, line.sender) for line in world.lines)
         self.closed = desk.closed(world, self.its | some)
@@ -490,12 +492,39 @@ class Look:
     def how(self, address: Address) -> str:
         return self.closed[address] if address in self.closed else desk.state_of(self.world, address)
 
+    def _queued(self, address: Address) -> float:
+        world, view = self.world, self.files
+        if (
+            not view
+            or address not in view.waits
+            or address in world.queue_held
+            or address in world.done
+            or address in world.moves
+            or address[0] in world.unseen
+        ):
+            return 0
+        count, requested, idle, left = view.waits[address]
+        turn = view.people.get(address)
+        if not count or not idle or left or not turn or turn["state"] != "completed" or turn["finished"] or not turn.get("ended"):
+            return 0
+        when = world.told.get(address[0], ("", 0.0))[1]
+        if not 0 <= self.now - when <= neighbours.SILENT_S or not who_hears._recent(world, address):  # pyright: ignore[reportPrivateUsage]
+            return 0
+        shift, _ = world.readings.get(address[0], (0.0, {}))
+        began = world.began.get(address, 0)
+        if not began or turn["began"] + shift != began or turn["last"] != world.last.get(address):
+            return 0
+        offset, rest = self.rests.get(address, (0.0, None))
+        if rest and (rest["at"] or rest["until"] and rest["until"] + offset > self.now):
+            return 0
+        return requested if began <= turn["ended"] + shift <= requested <= when else 0
+
     def who(self, address: Address) -> Who:
         world = self.world
         title, seen = world.titles.get(address, ("", 0.0))
         state, last = self.how(address), max(world.last.get(address, 0.0), seen)
         since = world.asked.get(address) or world.began.get(address) or last
-        requested = since if state in threads.REQUESTED else 0
+        requested = since if state in threads.REQUESTED else self._queued(address) if state == "completed" else 0
         shift, rest = self.rests.get(address, (0.0, None))
         interrupted = state in threads.BY_HAND or bool(state in desk.ENDED and rest and rest["at"])
         stopped = 0.0
@@ -552,7 +581,7 @@ class Look:
                     self.says[key] = row["at"] + shift, row["text"]
         for ask in world.asks:
             if world.open(ask) and ask.kind != desk.WENT:
-                self.asks[threads.follow(world.moves, ask.sender)].append(ask)
+                self.asks[threads.follow(world.moves, ask.sender)].setdefault(ask.unit, []).append(ask)
 
     def _hand(self, key: tuple[Address, str], tip: str, when: float, *, first: bool = False) -> None:
         last = self.hands.get(key)
@@ -913,34 +942,60 @@ class Look:
         self.old += [unit for unit, hand in left.items() if unit not in waiting and self.now - hand.when < desk.KEPT_S]
         found: list[Unit] = []
         taken = set[str]()
+        shown = set[str]()
         for unit, hand in sorted(waiting.items(), key=lambda one: -one[1].when):
             if hand.tip not in taken:
                 taken.add(hand.tip)
                 taken.update(self._below(hand.tip) - self.goes)
+                shown.add(unit)
                 found.append(self._handed(who, unit, hand, open_))
-        if not open_ or any(one.state in (REPAIR, STUCK) for one in found):
+        if not open_:
             return found
         lines = (line for line in self.reports[address] if line.unit not in waiting)
         line = max(lines, key=lambda one: one.when, default=None)
         handed = max((hand.when for hand in mine.values()), default=0.0)
-        began = max(self.world.began.get(address, 0.0), who.last - QUIET_S)
+        began = max(self.world.began.get(address, 0.0), who.requested, who.last - QUIET_S)
         state = self.how(address)
-        works = state in desk.WORKS or state == "queued"
-        if mine and not (line and line.when > handed) and not (works and began > handed):
+        works = state in desk.WORKS or state == "queued" or bool(who.requested)
+        titled = desk.unit_of(who.title)
+        report = line if line and line.when > handed and line.when >= who.requested else None
+        current = report.unit if report else titled or name
+        if report and report.unit not in (name, titled) and address not in self.leading:
+            name = report.unit if not threads.TICKET.fullmatch(report.unit) else name
+        active = not any(one.state in (REPAIR, STUCK) for one in found) and (not mine or report is not None or works and began > handed)
+        asks: list[desk.Ask] = []
+        for unit, some in self.asks.get(address, {}).items():
+            if unit in shown:
+                continue
+            if active and (unit == current or not unit and not mine):
+                asks.extend(some)
+                continue
+            if previous := [ask for ask in some if ask.kind == desk.WORD]:
+                other = Unit(
+                    id=desk.key(address[1], "\nquestion " + unit),
+                    name=task_names.plain(unit) or name,
+                    original=unit,
+                    who=who._replace(requested=0),
+                    now=False,
+                    state=WAITS,
+                    lead=who_hears.leads(self.world, address),
+                )
+                found.append(self._asked(other, previous))
+            asks.extend(ask for ask in some if ask.kind != desk.WORD)
+        if not active or not works and not self._speaks(line, address, bool(mine), asks):
             return found
-        if not works and not self._speaks(line, address, bool(mine)):
-            return found
-        titled = desk.unit_of(self.world.titles.get(address, ("", 0.0))[0])
-        if line and line.when > handed and line.unit not in (name, titled) and address not in self.leading:
-            name = line.unit if not threads.TICKET.fullmatch(line.unit) else name
-        if all(one.name != self.named(address, name)[0] for one in found):
-            found.insert(0, self._works(who, name, line))
+        if current not in waiting:
+            work = self._works(who, name, report, asks)
+            work.original = current
+            if any(one.id == work.id for one in found):
+                work.id = desk.key(address[1], current)
+            found.insert(0, work)
         return found
 
-    def _speaks(self, line: desk.Line | None, address: Address, handed: bool) -> bool:
+    def _speaks(self, line: desk.Line | None, address: Address, handed: bool, asks: Sequence[desk.Ask]) -> bool:
         its = self.tickets.get(address)
         steps = its["steps"] if its and not its["helps"] else ()
-        if self.asks.get(address) or line and not self.world.dealt(line) and not self.world.read(line):
+        if asks or line and not self.world.dealt(line) and not self.world.read(line):
             return True
         if any(not done for _, done in steps) or address in self.holds and not handed:
             return True
@@ -981,6 +1036,7 @@ class Look:
         return Unit(
             id=desk.key(who.address[1], "" if name == self.names.get(who.address) else name),
             name=called,
+            original=name,
             who=who,
             says=said or task_names.does(who.title),
             public_says=self._activity(who.address, line) if line and name == line.unit else "",
@@ -1086,6 +1142,8 @@ class Look:
         line = self.lines.get((who.address, unit))
         read = self.reporting.direct(who.address, unit, hand.tip, line)
         one = self._unit(who, unit, line)
+        if not unit:
+            one.id = desk.key(who.address[1], "\nhand")
         one.people = self.sentence((who.address, unit))
         one.tip, one.since, one.now, one.closed = hand.tip, hand.began, False, not open_
         one.ticket = next((x.ticket for x in (line, read) if x and x.tip == hand.tip and x.ticket), one.ticket)
@@ -1110,7 +1168,7 @@ class Look:
             one.since = self.came.get(hand.tip, Came(told or hand.began)).line
             one.state, one.next, one.by = GOING, "goes live by itself", "the harness"
             self._hold(one, RUNNING, one.since, whom, "looks why it doesn't run yet", "it goes live by itself")
-            return one
+            return self._asked(one, self.asks[who.address].get(unit, ()))
         if read and read.state == readings.OPEN:
             one.state = READING
             one.since = self.reporting.began(read)
@@ -1169,7 +1227,7 @@ class Look:
                         whom,
                         "names another reader, if this takes too long",
                     )
-        one = self._asked(one, self.asks.get(who.address, ()), only=unit)
+        one = self._asked(one, self.asks[who.address].get(unit, ()))
         if possible := self.unconfirmed.get((who.address, hand.tip)):
             role, contact = ("The writer", who.address) if open_ else ("The lead", whom)
             doubt = f"the hand-in repository is unconfirmed, so {possible}"
@@ -1200,11 +1258,11 @@ class Look:
     def _lands(self, hand: _Hand) -> str:
         return "sees in `harness live` what it waits for" if hand.when >= self.lands else "puts it on the main line"
 
-    def _works(self, who: Who, name: str, line: desk.Line | None) -> Unit:
+    def _works(self, who: Who, name: str, line: desk.Line | None, asks: Sequence[desk.Ask]) -> Unit:
         one = self._unit(who, name, line)
         its = self.tickets.get(who.address)
         begun = [at for at in (its["since"] if its else 0.0, self.world.noted.get(who.address, 0.0)) if at]
-        one.since = min(begun, default=0.0) or self.world.began.get(who.address, 0.0) or who.last
+        one.since = min(begun, default=0.0) or who.requested or self.world.began.get(who.address, 0.0) or who.last
         steps: Sequence[tuple[str, bool]] = [(text, bool(done)) for text, done in its["steps"]] if its else ()
         ahead = next((text for text, done in steps if not done), "")
         state = self.how(who.address)
@@ -1216,7 +1274,7 @@ class Look:
             one.next = "hands it in or reports"
         shift, rest = self.rests.get(who.address, (0.0, None))
         whom = self._hears(one)
-        works = state in desk.WORKS and state != threads.WAITS or state == "queued"
+        works = state in desk.WORKS and state != threads.WAITS or state == "queued" or bool(who.requested)
         if state == threads.WAITS:
             one.state, one.since = WAITS, who.last
             one.why = "a question or a click in its conversation"
@@ -1248,9 +1306,9 @@ class Look:
             said = f"it said last: {threads.one_line(line.text, _LETTERS)}" if line else ""
             unread = bool(line and self.world.mark(line.key).seen < line.at)
             self._hold(one, SILENCE, who.last, whom, "says how it goes on, or closes it", said + ", and nobody has read that yet" * unread)
-        return self._asked(one, self.asks.get(who.address, ()))
+        return self._asked(one, asks)
 
-    def _asked(self, one: Unit, asks: Iterable[desk.Ask], only: str = "") -> Unit:
+    def _asked(self, one: Unit, asks: Iterable[desk.Ask]) -> Unit:
         if one.who.requested and one.state in (BUILDING, REPAIR) and not one.closed:
             if self.now - one.who.requested >= _START_S:
                 one.why = one.who.now
@@ -1262,12 +1320,16 @@ class Look:
                     "checks why its turn hasn't begun",
                 )
         for ask in sorted(asks, key=lambda x: x.when, reverse=True):
+            if ask.kind == desk.WORD:
+                one.questions.append(threads.one_line(ask.text, _LETTERS))
+            if one.state == GOING:
+                continue
             if ask.kind in (desk.LIMIT, desk.STOPPED) and self.how(one.who.address) in desk.WORKS | threads.REQUESTED:
                 continue
             if ask.kind == desk.RESTS and ask.text and one.rests and one.held:
                 one.why = f"it rests, and said last: {threads.one_line(ask.text, _LETTERS)}"
                 one.held = one.held._replace(says=f"it said last: {threads.one_line(ask.text, _LETTERS)}")
-            if ask.kind == desk.RESTS or only and ask.unit != only:
+            if ask.kind == desk.RESTS:
                 continue
             whom = self._hears(one, ask.lead)
             to, text = self.called(whom), threads.one_line(ask.text, _LETTERS)
@@ -1791,17 +1853,16 @@ def _row(unit: Unit, more: Sequence[str], now: float, short: bool) -> list[str]:
     return [f"{head}, {since(now - who.last)} ago", f"    {then}"]
 
 
+def exact(unit: Unit, want: str) -> bool:
+    return want in (unit.name.casefold(), unit.original.casefold(), unit.ticket.casefold(), unit.id, unit.who.address[1].casefold(), unit.who.link.casefold())
+
+
 def find(graph: Graph, name: str) -> list[Unit]:
     want = name.casefold().strip()
     if len(want) < _WORD:
         return []
-    exact = [
-        unit
-        for unit in graph.units
-        if want in (unit.name.casefold(), unit.ticket.casefold(), unit.id, unit.who.address[1].casefold(), unit.who.link.casefold())
-    ]
-    if exact:
-        return exact
+    if matches := [unit for unit in graph.units if exact(unit, want)]:
+        return matches
     if len(want) >= 7 and (its := [unit for unit in graph.units if unit.tip.startswith(want)]):
         return its
     words_ = want.split()
@@ -1851,6 +1912,9 @@ def piece(graph: Graph, unit: Unit, tickets: Mapping[str, str], me: Address) -> 
     if reader := unit.reader:
         out.append(f"Reader: {reader.model or 'a reader'} · {reader.reads}, round {unit.round} · {reader.who.link}")
     out.append(f"Next: {unit.next}" + (f" ({unit.by})" if unit.by != unit.name else ""))
+    for question in unit.questions:
+        if not unit.held or unit.held.says != question:
+            out.append(f"Question: {question}")
     if held := unit.held:
         who = "you" if held.link == _link(me) else held.acts
         says, cause = _more(unit), CAUSES[held.cause]

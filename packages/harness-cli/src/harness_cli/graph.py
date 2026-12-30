@@ -7,6 +7,7 @@ from harness_core import (
     desk,
     paths,
     project_views,
+    task_names,
     threads,
     wish_to_live,
     work_graph,
@@ -73,32 +74,58 @@ def _ticket(opts: argparse.Namespace, state: Path, world: desk.World, me: Addres
     return {**found, "wish_to_live": went}, [*rows, *wish_to_live.lines(went)]
 
 
+def _projects(world: desk.World, want: str) -> list[tuple[bool, str]]:
+    words = want.split()
+    ranks: dict[str, tuple[bool, bool, bool]] = {}
+
+    def consider(who: Address, text: str, handed: bool, closed: bool = False) -> None:
+        project = world.projects.get(who)
+        lower = text.casefold()
+        if not project or not all(word in lower for word in words):
+            return
+        short = task_names.plain(text) if handed else desk.unit_of(text)
+        rank = (closed, want not in (lower, short.casefold()), handed)
+        ranks[project] = min(rank, ranks.get(project, rank))
+
+    for who, (title, _) in world.titles.items():
+        if who not in world.moves and who not in world.done:
+            consider(who, title, False)
+    for line in world.lines:
+        if not line.note:
+            consider(threads.follow(world.moves, line.sender), line.unit, True, bool(world.dealt(line)))
+    for ask in world.asks:
+        if ask.kind == desk.WORD and world.open(ask):
+            consider(threads.follow(world.moves, ask.sender), ask.unit, True)
+    return [(closed or partial, project) for (closed, partial, _), project in sorted((rank, p) for p, rank in ranks.items())[:_OTHERS]]
+
+
 def _piece(opts: argparse.Namespace, state: Path, world: desk.World, me: Address, project: str, repos: Collection[str], name: str) -> Said:
-    words = name.casefold().split()
-    titles = {who: title for who, (title, _) in world.titles.items() if who in world.projects}
-    current = {world.projects[who] for who, title in titles.items() if all(word in title.casefold() for word in words)}
-    exact = {world.projects[who] for who, title in titles.items() if desk.unit_of(title).casefold() == name.casefold()}
-    handed = {
-        world.projects[who]
-        for line in world.lines
-        if (who := threads.follow(world.moves, line.sender)) in world.projects and all(word in line.unit.casefold() for word in words)
-    }
-    others = sorted(
-        (current | handed) - {"", project},
-        key=lambda p: (p not in exact, p not in current, p),
-    )
+    want = name.casefold()
+    places = [(False, project, repos)] if project or repos else []
+    if not project:
+        places.extend((partial, other, ()) for partial, other in _projects(world, want))
     over: list[str] = []
-    for where, those in [(project, repos)] * bool(project or repos) + [(other, ()) for other in others[:_OTHERS] if not project]:
+    best = None
+    for partial, where, those in places:
+        if partial and best:
+            break
         graph, names = work_graph.whole(state, where, those, None, world, names=not opts.json)
         its = work_graph.find(graph, name)
+        if not its:
+            over = over or work_graph.was(graph, name)
+            continue
+        if those or work_graph.exact(its[0], want):
+            best = graph, names, its
+            break
+        best = best or (graph, names, its)
+    if best:
+        graph, names, its = best
         if len(its) == 1:
             found = {"ok": True, **work_graph.one(graph, its[0])} if opts.json else {"ok": True}
             return found, work_graph.piece(graph, its[0], names, me)
-        if its:
-            rows = [f"  {unit.name} · {', '.join(filter(None, (unit.ticket, unit.state)))} · {unit.who.machine}, {unit.who.state}" for unit in its[:_SHOWN]]
-            more = [f"  … and {len(its) - _SHOWN} more"] * (len(its) > _SHOWN)
-            return {"ok": True, "units": [unit.id for unit in its]}, [f"{len(its)} open pieces of {graph.project} fit. Name one of them:", *rows, *more]
-        over = over or work_graph.was(graph, name)
+        rows = [f"  {unit.name} · {', '.join(filter(None, (unit.ticket, unit.state)))} · {unit.who.machine}, {unit.who.state}" for unit in its[:_SHOWN]]
+        more = [f"  … and {len(its) - _SHOWN} more"] * (len(its) > _SHOWN)
+        return {"ok": True, "units": [unit.id for unit in its]}, [f"{len(its)} open pieces of {graph.project} fit. Name one of them:", *rows, *more]
     if over:
         return {"ok": True}, [f'No open piece is called "{name}".', *over[:_SHOWN]]
     raise desk.No(
