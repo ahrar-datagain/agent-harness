@@ -1,3 +1,4 @@
+import hashlib
 import itertools
 import json
 import os
@@ -74,6 +75,7 @@ KEPT: Final = 400
 _LOOKED, _NEXT_LOCK = "looked.json", "next.lock"
 _RELEASE_PUT: Final = "harness release put $COMMIT $PLACE"
 _RETRY_PUT: Final = "harness release put --if-still $LIVE $COMMIT $PLACE"
+_CATCH_UP: Final = "harness release put --if-still $LIVE --after $AFTER $COMMIT $PLACE"
 
 _TIME: Final = re.compile(r"(\d+)\s*([smh])")
 _HEX: Final = re.compile(r"\b[0-9a-f]{7,40}\b")
@@ -149,6 +151,11 @@ class Run:
     outstanding: list[str] = field(default_factory=list[str])
     diverged: list[str] = field(default_factory=list[str])
     retry_at: float = 0
+    batch: str = ""
+    policy: str = ""
+    previous: str = ""
+    installations: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
+    attempts: dict[str, str] = field(default_factory=dict[str, str])
     decision: str = ""
     told: list[str] = field(default_factory=list[str])
 
@@ -374,7 +381,8 @@ def _outstanding(one: Run, places: Mapping[str, str]) -> None:
             left.discard(name)
         elif name:
             left.add(name)
-            if at not in (one.old, one.was.get(name)):
+            expected = _installed(one, name)
+            if (expected and expected != one.new and at != expected) or at not in (one.old, one.was.get(name), expected):
                 changed.add(name)
     one.outstanding, one.diverged = sorted(left), sorted(changed)
     if one.state in (WATCHED, LIVE) and (not one.why or one.why.startswith("It isn't on ")):
@@ -588,13 +596,131 @@ def _late(config: paths.HarnessPaths, one: Run) -> set[str]:
         return set()
 
 
-def may_retry(config: paths.HarnessPaths, root: Path, old: str, new: str, place: str) -> bool:
+def _policy(root: Path, how: Plan) -> str:
+    return hashlib.sha256(json.dumps([own_changes.identity(root), how]).encode()).hexdigest()
+
+
+def _installed(one: Run, place: str) -> str:
+    with suppress(AttributeError, TypeError, ValueError):
+        if (
+            (record := one.installations.get(place))
+            and len(record) == 3
+            and all(re.fullmatch(rf"[a-f0-9]{{{n}}}", s) for s, n in zip(record, (40, 64, 32), strict=True))
+        ):
+            return record[0]
+    return ""
+
+
+def _completed(one: Run) -> bool:
+    return (
+        one.state == LIVE
+        and bool(one.batch and one.policy and one.had and (not one.retry_at or one.attempts))
+        and 0 < one.at <= one.seen_at <= one.ended <= one.since
+        and not one.unsure
+        and not one.yes
+        and not one.decision
+        and not any(x.startswith(_WENT) for x in one.notes)
+    )
+
+
+def _record_delivery(config: paths.HarnessPaths, root: Path, one: Run) -> None:
+    try:
+        receipt = cast(Row, files.read_state(config.state / "releases" / "last.json"))
+        if receipt.get("batch") != one.batch or (receipt["was"], receipt["commit"]) != (one.old, one.new) or receipt.get("trouble"):
+            return
+        prior = _current(runs(config, root))
+        if prior and _completed(prior) and prior.new == one.old and prior.policy == one.policy and prior.batch == receipt.get("previous"):
+            one.previous = prior.batch
+        records: dict[str, list[str]] = {}
+        excluded = set(receipt.get("excluded", ()))
+        had, diverged = (set(prior.had), set(prior.diverged)) if prior else (set[str](), set[str]())
+        for name, result in receipt["said"].items():
+            target = result["target"]
+            if result["word"] == "took it" and result["has"] == one.new and result["bad"] == [] and result.get("stamp"):
+                records[name] = [one.new, target, result["stamp"]]
+            elif (
+                prior
+                and one.previous
+                and result.get("unsent") is True
+                and result["word"] == "away"
+                and result["has"] == ""
+                and result["bad"]
+                and result["steps"] == []
+                and (base := _installed(prior, name))
+                and name not in prior.attempts
+                and name not in excluded
+                and name not in diverged
+                and (name in had) == (base == prior.new)
+                and prior.installations[name][1] == target
+                and one.was.get(name, base) == base
+            ):
+                records[name] = prior.installations[name]
+        one.installations = records
+    except OSError, HarnessError, AttributeError, KeyError, TypeError, ValueError:
+        return
+
+
+class CatchUp(NamedTuple):
+    batch: str
+    target: str
+    stamp: str
+    skipped: tuple[str, ...]
+
+
+def catch_up(root: Path, how: Plan, all_: Sequence[Run], place: str, expected: str, after: str = "") -> CatchUp | None:
+    if not all_:
+        return None
+    latest = all_[-1]
+    if not expected or expected in (latest.old, latest.new) or _installed(latest, place) != expected:
+        return None
+    if latest.attempts.get(place, "") != after:
+        return None
+    record = latest.installations[place]
+    batch, revision = latest.batch, latest.new
+    seen = set[str]()
+    before = time.time()
+    skipped = list[str]()
+    for one in reversed(all_):
+        if (
+            not _completed(one)
+            or one.batch != batch
+            or one.new != revision
+            or one.policy != latest.policy
+            or one.ended > before
+            or _installed(one, place) != expected
+            or one.batch in seen
+            or one.new in seen
+            or one.installations.get(place) != record
+            or place in one.diverged
+            or (one is not latest and place in one.attempts)
+            or one.places.get(place, expected) != expected
+        ):
+            return None
+        if revision == expected:
+            if place not in one.had or place in one.outstanding or place in one.missed or len(skipped) < 2 or latest.policy != _policy(root, how):
+                return None
+            return CatchUp(latest.batch, record[1], record[2], tuple(skipped))
+        if place in one.had or one.was.get(place, expected) != expected or not one.previous:
+            return None
+        seen.update((batch, revision))
+        before = one.seen_at
+        skipped.append(revision)
+        batch, revision = one.previous, one.old
+    return None
+
+
+def may_retry(config: paths.HarnessPaths, root: Path, old: str, new: str, place: str, *, proof: CatchUp | None = None, after: str = "") -> bool:
     from harness_core import landing, live_setup
 
     how = plan(root)
     if (how.put, how.seen, how.look) != (_RELEASE_PUT, "harness release seen", "harness release look") or how.staging:
         return False
-    if not (all_ := runs(config, root)) or (one := all_[-1]).state != LIVE or (one.old, one.new) != (old, new):
+    if not (all_ := runs(config, root)) or (one := all_[-1]).state != LIVE or one.new != new:
+        return False
+    if proof:
+        if catch_up(root, how, all_, place, old, after) != proof or one.places.get(place) != old or place in one.away:
+            return False
+    elif one.old != old:
         return False
     if not one.seen_at or how.yes != NOBODY or not mine(config, how) or _line(root, how) != new or _commit(root, "refs/remotes/origin/main") != new:
         return False
@@ -606,6 +732,11 @@ def may_retry(config: paths.HarnessPaths, root: Path, old: str, new: str, place:
     found = ready(config, root, how, old, now)
     if found.commit != new:
         return False
+    if proof:
+        line = calm_git.look(root, "rev-list", "--first-parent", f"{old}..{new}", "--").decode().split()
+        missed = set(proof.skipped)
+        if tuple(x for x in line if x in missed) != proof.skipped or not line or _commit(root, f"{line[-1]}^") != old:
+            return False
     facts = landing.said(config.state, now, found.commits)
     world = facts.world
     commits = set(found.commits)
@@ -804,6 +935,18 @@ def _looks(root: Path, how: Plan, one: Run, log: Path) -> Look:
     return Look({re.sub(r"\d+", "#", x): x for x in bad}, steps)
 
 
+def _healthy(before: Look, one: Run, place: str) -> bool:
+    return not (before.unsure or before.bad.keys() - set(one.known) or any(x.startswith(f"{place}: ") or ": " not in x for x in before.steps))
+
+
+def still_healthy(config: paths.HarnessPaths, root: Path, how: Plan, one: Run, place: str) -> bool:
+    log = store(config, root).with_name(f"{one.id}.log")
+    if not _healthy(_looks(root, how, one, log), one, place):
+        return False
+    now = places(root, how, log)
+    return now == Seen(one.places, one.away) and one.new in now.places.values()
+
+
 def _where(places: Mapping[str, str]) -> str:
     by = {at: [name for name, its in places.items() if its == at and name] for at in places.values()}
     return " and ".join(f"{at[:9]} is live now" + f" on {', '.join(names)}" * bool(names) for at, names in by.items())
@@ -823,6 +966,7 @@ class Go:
         self.sleep: Callable[[float], None] = time.sleep
         self.clock: Callable[[], float] = time.monotonic
         self.now: Seen | None = None
+        self.returning: tuple[Run, str, Look] | None = None
         self.stop = Stop()
 
     def all(self) -> list[Run]:
@@ -843,6 +987,8 @@ class Go:
                     self.by_hand = self.unseen = False
                 if not done and self.now:
                     self._come_back(self.now)
+            if self.returning:
+                self._catch_up(*self.returning)
         except HarnessError as exc:
             if exc.code != "state_lock_busy":
                 raise
@@ -851,6 +997,7 @@ class Go:
     def _broken_off(self) -> None:
         for one in runs(self.config, self.root):
             if one.state in OPEN - {ASKS}:
+                one.batch, one.installations = "", {}
                 now = self._now_live(one)
                 there = now and one.new in now.places.values()
                 if now and there:
@@ -958,6 +1105,16 @@ class Go:
             _observe(self.config, self.root, self.how, current, old, locked=True)
         if self._later(now):
             self.now = None
+            return None
+        if (
+            current
+            and current.installations
+            and self.how.put == _RELEASE_PUT
+            and not self.by_hand
+            and not asked
+            and not any(x.state in NEXT for x in all_)
+            and _line(self.root, self.how) == current.new
+        ):
             return None
         follows = self._follows(old.commit)
         found = ready(self.config, self.root, self.how, old.commit, now, self.by_hand)
@@ -1110,8 +1267,13 @@ class Go:
     def _env(self, one: Run, place: str = "") -> dict[str, str]:
         return {"COMMIT": one.new, "LIVE": one.old, "PLACE": place}
 
+    def _restore(self, one: Run, place: str) -> str:
+        if one.attempts.get(place) not in (None, "single"):
+            return _installed(one, place) or one.old
+        return one.old
+
     def _by_hand(self, one: Run, now: Seen) -> dict[str, str]:
-        found = {name: at for name, at in now.places.items() if at not in (one.old, one.new, one.was.get(name))}
+        found = {name: at for name, at in now.places.items() if at not in (one.old, one.new, one.was.get(name), _installed(one, name))}
         if found.keys() <= one.was.keys():
             return found
         before = [*itertools.takewhile(lambda x: x.id != one.id, runs(self.config, self.root))]
@@ -1145,13 +1307,27 @@ class Go:
         if no := self._refused(one):
             self._stays(one, [_REFUSED + no])
             return
+        env = self._env(one)
+        if (
+            not self.by_hand
+            and not self.unseen
+            and not told
+            and not one.decision
+            and not one.yes
+            and not before.unsure
+            and (self.how.put, self.how.seen, self.how.look, self.how.yes) == (_RELEASE_PUT, "harness release seen", "harness release look", NOBODY)
+        ):
+            one.batch, one.policy = token_hex(16), _policy(self.root, self.how)
+            env["HARNESS_LIVE_BATCH"] = one.batch
         self._keeps(one, GOES)
         began = self.clock()
 
         def late() -> None:
             self._says(one, f"It has been going out for {LATE_S // 60} minutes and doesn't run yet. {self._last(one)}")
 
-        said = call(self.how.put, self.root, self._env(one), self.how.limit_s, self._log(one), late, leaves=True)
+        said = call(self.how.put, self.root, env, self.how.limit_s, self._log(one), late, leaves=True)
+        if one.batch and said.code == 0:
+            _record_delivery(self.config, self.root, one)
         wait = max(30.0, min(LATE_S, LATE_S - (self.clock() - began))) if said.code == 0 else 0
         until = self.clock() + wait
         while not (there := self._there(one)) and self.clock() < until:
@@ -1196,6 +1372,8 @@ class Go:
         for after in LOOKS if self.how.look else LOOKS[:1]:
             self.sleep(max(0.0, after - (self.clock() - began)))
             worse, unsure = self._bad_twice(one, before)
+            if unsure:
+                one.installations = {}
             if worse and not self._place_by_place(one, worse):
                 self._goes_back(one, [*worse.values()])
                 return
@@ -1232,20 +1410,26 @@ class Go:
         if not where:
             return True
         rest = {name for name, at in one.places.items() if at == one.new} - where
-        if "" in where or not rest or "PLACE" not in self.how.back or self._data(one):
+        if "" in where or not rest or "PLACE" not in self.how.back or self._data(one, where):
             return False
         for place in sorted(where):
             its = [x for x in worse.values() if _of_place(x, one.places) == place]
-            said = call(self.how.back, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)
+            old = self._restore(one, place)
+            said = call(self.how.back, self.root, self._env(one, place) | {"LIVE": old}, self.how.limit_s, self._log(one), leaves=True)
             now = self._now_live(one)
-            if back := now and now.places.get(place) == one.old:
-                one.places[place], one.had = one.old, [x for x in one.had if x != place]
+            if back := now and now.places.get(place) == old:
+                one.places[place], one.had = old, [x for x in one.had if x != place]
             one.notes.append(f"{_WENT[0] if back else _WENT[1]} on {place}, the others keep it: {its[0]}" + ("" if back else f" ({said.last})"))
             self._says(one, one.notes[-1])
         return True
 
-    def _data(self, one: Run) -> list[str]:
-        out = calm_git.look(self.root, "diff", "--name-only", "--no-renames", one.old, one.new, "--")
+    def _data(self, one: Run, where: Collection[str]) -> list[str]:
+        bases = {one.old, *(self._restore(one, place) for place in where)}
+        if len(bases) == 1:
+            out = calm_git.look(self.root, "diff", "--name-only", "--no-renames", one.old, one.new, "--")
+        else:
+            pairs = "".join(f"{one.new} {base}\n" for base in bases)
+            out = calm_git.look(self.root, "diff-tree", "--stdin", "-r", "--no-commit-id", "--name-only", "--no-renames", data=pairs.encode())
         return [x for x in out.decode(errors="replace").splitlines() if _DATA.search(x)]
 
     def _goes_back(self, one: Run, why: Sequence[str]) -> None:
@@ -1263,7 +1447,7 @@ class Go:
             return
         hand = self._by_hand(one, now) if now else {}
         bars = f"Nothing more goes out by itself until a commit says `Mends: {one.key}` or takes it back."
-        if data := self._data(one):
+        if data := self._data(one, its):
             self._end(one, NO_WAY)
             self._says(one, f"WORSE, and it changes stored data ({data[0]}), so it doesn't go back by itself. Decide now. {bars} Seen: {one.why}")
             return
@@ -1276,8 +1460,12 @@ class Go:
             self._says(one, f"WORSE, and `back` would also take what somebody has sent by hand: {_where(hand)}. Decide now. {bars} Seen: {one.why}")
             return
         began, said = self.clock(), Said(0, "", "")
+        restore = one.batch and any(self._restore(one, name) != one.old for name in its)
         for place in its if hand else [""]:
-            last = call(self.how.back, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)
+            env = self._env(one, place)
+            if restore:
+                env["HARNESS_BACK_BATCH"] = one.batch
+            last = call(self.how.back, self.root, env, self.how.limit_s, self._log(one), leaves=True)
             said = last if said.code == 0 else said
         while True:
             now = self._now_live(one)
@@ -1304,11 +1492,15 @@ class Go:
             if place not in now.places:
                 continue
             forward = one.state == LIVE
-            command, want = (self.how.put, one.new) if forward else (self.how.back, one.old)
+            command, want = (self.how.put, one.new) if forward else (self.how.back, self._restore(one, place))
             guarded = forward and command == _RELEASE_PUT
+            proof = None
             if guarded and now.places[place] != want:
-                if one is not latest or not due or place not in late or place in one.had or now.places[place] != one.old or place in now.away:
+                if one is not latest or not due or place not in late or place in one.had or place in now.away or place in one.diverged:
                     continue
+                if (expected := now.places[place]) != one.old:
+                    if self.returning or self.by_hand or not (proof := catch_up(self.root, self.how, all_, place, expected)):
+                        continue
                 command = _RETRY_PUT
             others = {name: at for name, at in now.places.items() if name not in one.missed}
             hand = self._by_hand(one, now) if forward else {}
@@ -1325,18 +1517,25 @@ class Go:
             elif forward and now.places[place] != want or not forward and now.places[place] == one.new:
                 before = _looks(self.root, self.how, one, self._log(one))
                 if guarded:
-                    if before.unsure or before.bad.keys() - set(one.known) or any(x.startswith(f"{place}: ") or ": " not in x for x in before.steps):
+                    if not _healthy(before, one, place):
                         continue
                     fresh = self._now_live(one)
                     if fresh and fresh != now:
                         _observe(self.config, self.root, self.how, one, fresh, locked=True)
                         return
-                    if not fresh or want not in fresh.places.values() or not may_retry(self.config, self.root, one.old, want, place):
+                    if not fresh or want not in fresh.places.values() or not may_retry(self.config, self.root, now.places[place], want, place, proof=proof):
                         continue
                     one.retry_at = time.time()
+                    one.attempts[place] = token_hex(16) if proof else "single"
                     if not self._keeps(one):
                         return
-                said = call(command, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)
+                    if proof:
+                        self.returning = one, place, before
+                        continue
+                env = self._env(one, place)
+                if not forward:
+                    env["LIVE"] = want
+                said = call(command, self.root, env, self.how.limit_s, self._log(one), leaves=True)
                 there = self._now_live(one)
                 if not there or place not in there.places or place in there.away:
                     continue
@@ -1352,6 +1551,33 @@ class Go:
             if forward and now.places.get(place) != want:
                 _sees(one, now)
             self._keeps(one)
+
+    def _catch_up(self, one: Run, place: str, before: Look) -> None:
+        self.returning = None
+        env = self._env(one, place) | {"LIVE": _installed(one, place), "AFTER": one.attempts[place]}
+        said = call(_CATCH_UP, self.root, env, self.how.limit_s, self._log(one))
+        with files.exclusive_lock(self.folder / "one.lock", timeout_s=0):
+            all_ = runs(self.config, self.root)
+            if (
+                not all_
+                or (current := all_[-1]).state != LIVE
+                or current.batch != one.batch
+                or current.attempts != one.attempts
+                or current.new != one.new
+                or plan(self.root) != self.how
+                or _line(self.root, self.how) != one.new
+            ):
+                return
+            there = self._now_live(current)
+            if not there or place not in there.places or place in there.away:
+                return
+            _observe(self.config, self.root, self.how, current, there, locked=True)
+            if there.places[place] != current.new:
+                self._says(current, f"{place} still has {there.places[place][:9]}: {said.last}")
+                return
+            worse, _ = self._bad_twice(current, before)
+            self._place_by_place(current, {x: reason for x, reason in worse.items() if _of_place(reason, current.places) == place})
+            self._keeps(current)
 
     def _part(self, one: Run) -> str:
         return f"live.{self.folder.name}.{one.id}"
