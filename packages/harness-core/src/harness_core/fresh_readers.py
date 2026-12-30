@@ -689,6 +689,7 @@ class _Go:
                 tips.add(parent)
                 if integration.get("returns"):
                     tips.update(hand.about["piece"]["mends"])
+                    tips.update(hand.about["piece"]["older"])
         self.its = readings.known(self.state, world, self.now, tips)
         self.its.issuer_projects = issuer_projects
         with suppress(*readings.broken()):
