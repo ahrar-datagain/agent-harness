@@ -16,6 +16,7 @@ from harness_core import (
     own_changes,
     parity,
     paths,
+    reading_order,
     readings,
     review_evidence,
     review_repairs,
@@ -36,12 +37,97 @@ def _hand(hand: Hand) -> str:
     return digest([hand.thread, hand.lead, hand.unit, hand.tip, hand.at, {k: v for k, v in hand.about.items() if k not in ("order", "checked")}])
 
 
+def _sequence(state: Path, its: Known, hand: Hand, repair: Repair, earlier: readings.Earlier, there: Callable[[str, Row], Row]) -> str:
+    refused = earlier.refused
+    if not refused:
+        return ""
+    first = review_evidence.history(state, earlier.order, hand, its.world.at, there, paired=True)
+    second = review_evidence.history(state, refused, hand, its.world.at, there, paired=True)
+    if not first or not second:
+        return ""
+    previous = [f"Check both corrections {earlier.first} and {earlier.second}.", first, second]
+    called = neighbours.name_here(state)
+    history = review_evidence.successive(state, its, hand, earlier, called, there)
+    if not history:
+        return ""
+    prior = its.piece(refused.writer, hand.lead, hand.unit, refused.repo, hand.about["piece"]["older"])
+    had = [x for x in prior if x.state in (GO, FIX) and x.when <= refused.when]
+    later = {step.point for step in earlier.following}
+    expected = {oid: list(hand.about["piece"]["mends"][oid]) for oid in (earlier.first, earlier.second)}
+    for step in earlier.following:
+        one = step.order
+        piece, prompt, answer = history[one.id]
+        confirmed = [review_repairs.point(source) for source in review_repairs.findings(one, earlier.project_name, answer)]
+        if confirmed != [step.point] or {oid: list(ns) for oid, ns in (piece.mends or {}).items() if ns} != expected:
+            return ""
+        header, _, body = prompt.partition("\n\n")
+        if header.splitlines()[1:] != [point for point in repair.points if point not in later]:
+            return ""
+        if one.receipt:
+            checked = its.reviewed[hand.thread, one.tip]
+            past = prompt.partition("\n\n## Previous review\n")[2]
+            if digest(prompt) != checked.prompt or digest(past) != checked.history or not past.endswith("\n\n".join(previous)):
+                return ""
+            previous.clear()
+        else:
+            if refused.tip not in piece.older or not one.form:
+                return ""
+            if one.also:
+                piece = piece._replace(around=(("Read these merged commits in full", one.also), *piece.around))
+            current = readings.Step("", before=refused, last=refused, had=readings.looked(had))
+            location = "" if one.reader[0] == its.world.here else called
+            options: Row = {} if one.form == readings.SHORT_FORM else {"form": one.form}
+            task = reading_order.task(one.id, one.unit, piece, current, location, **options)
+            if body.partition("\n\nYou begin anew with this:")[0] != task.removeprefix(readings.mark(one.id)).lstrip():
+                return ""
+        record = f"Reading {one.id} by {join(one.reader)} for {one.writer[1]}, {one.state.upper()} on {one.base}..{one.tip}"
+        previous.extend((record, readings.told_of(prompt), readings.told_of(answer)))
+        later.remove(step.point)
+        expected[step.commit] = list(hand.about["piece"]["mends"][step.commit])
+        had.append(one)
+        refused = one
+    return "\n\n".join(previous)
+
+
+def _continued(state: Path, its: Known, hand: Hand, repair: Repair, earlier: readings.Earlier, old: Reading, there: Callable[[str, Row], Row]) -> str:
+    refused = earlier.refused
+    if refused and old.replacement != refused.id:
+        try:
+            return _sequence(state, its, hand, repair, earlier, there)
+        except readings.broken():
+            return ""
+    reviewed = its.reviewed.get((hand.thread, old.tip))
+    if not refused or old.replacement != refused.id or not old.receipt or not reviewed or not reviewed.project_id or not earlier.project_name:
+        return ""
+    machine, name = old.reader
+    record = there(machine, {"do": "reader-stands", "readers": [[name, readings.mark(old.id)]]}).get("readers", {}).get(name, {})
+    if record.get("receipt") != old.receipt or record.get("status") != "completed" or record.get("began") != old.began:
+        return ""
+    answer = record.get("answer", "")
+    points = [review_repairs.point(s) for s in review_repairs.findings(old, earlier.project_name, answer)]
+    if len(points) != 1 or points[0] not in repair.points:
+        return ""
+    first = review_evidence.history(state, earlier.order, hand, its.world.at, there, paired=True)
+    second = review_evidence.history(state, refused, hand, its.world.at, there, paired=True)
+    replacement = digest([old.id, reviewed.project_id, earlier.project_name, answer])
+    previous = review_evidence.history(state, old, hand, its.world.at, there, replacement=replacement)
+    if not first or not second or not previous:
+        return ""
+    prior = "\n".join(p for p in repair.points if p != points[0])
+    history = f"Check both corrections {earlier.first} and {earlier.second}.\n\n{first}\n\n{second}\n\n{readings.told_of(answer)}"
+    if not previous.endswith(history) or f"\n{prior}\n\n" not in previous.partition("\n## Previous review")[0]:
+        return ""
+    return previous
+
+
 def prepare(state: Path, its: Known, hand: Hand, repair: Repair, closure: str, there: Callable[[str, Row], Row]) -> str:
     old = repair.before
     piece = hand.about["piece"]
+    following = repair.earlier and repair.earlier.refused
     if (
         not old
         or not closure
+        and not following
         or repair.why
         or repair.successor
         or old.writer[0] != its.world.here
@@ -58,7 +144,7 @@ def prepare(state: Path, its: Known, hand: Hand, repair: Repair, closure: str, t
         or old.ended > hand.about["said"]
         or old.state not in (GO, FIX)
         or old.state == FIX
-        and (not old.found or old.round >= readings.ROUNDS and old.when > its.renewed(its.world.now(old.lead), old.unit))
+        and (not old.found or old.round >= readings.ROUNDS and old.ended >= its.renewed(its.world.now(old.lead), old.unit))
         or old.state == GO
         and not repair.points
         or its.successors.get(hand.tip)
@@ -74,17 +160,17 @@ def prepare(state: Path, its: Known, hand: Hand, repair: Repair, closure: str, t
         return ""
     revisions_needed = {old.base, old.tip}
     if earlier := repair.earlier:
-        revisions_needed.update((earlier.order.base, earlier.order.tip))
+        middle = earlier.refused or old
         if old.state != FIX or earlier.order.state != GO or its.stopped(its.world.now(earlier.order.lead), earlier.order.unit):
             return ""
-        if any(x not in changes for x in (earlier.first, earlier.second, old.tip, earlier.order.tip)):
-            return ""
-        if changes[earlier.first].parents != [earlier.order.tip] or changes[earlier.second].parents != [old.tip]:
-            return ""
-        if not changes[old.tip].parents or changes[old.tip].parents[0] != earlier.first:
-            return ""
-        if hand.tip != earlier.second and (not changes[hand.tip].parents or changes[hand.tip].parents[0] != earlier.second):
-            return ""
+        steps = [(earlier.order, earlier.first), (middle, earlier.second), *((x.order, x.commit) for x in earlier.following)]
+        for index, (decision, commit) in enumerate(steps):
+            reviewed = steps[index + 1][0].tip if index + 1 < len(steps) else hand.tip
+            revisions_needed.update((decision.base, decision.tip))
+            if decision.tip not in changes or commit not in changes or changes[commit].parents != [decision.tip] or reviewed not in changes:
+                return ""
+            if reviewed != commit and changes[reviewed].parents[:1] != [commit]:
+                return ""
     if set(own_changes.here(folder, revisions_needed)) != revisions_needed:
         return ""
     if old.state == FIX and parity.read(folder, "merge-base", old.tip, hand.tip).decode().strip() != old.tip:
@@ -96,14 +182,19 @@ def prepare(state: Path, its: Known, hand: Hand, repair: Repair, closure: str, t
         return ""
     if any(x.state == FIX and x.tip in changes and x.reader != old.reader and x.unit != hand.unit for x in its.readings):
         return ""
-    previous = review_evidence.history(state, old, hand, its.world.at, there, paired=bool(earlier))
-    if earlier:
+    if earlier and earlier.refused:
+        previous = _continued(state, its, hand, repair, earlier, old, there)
+    else:
+        previous = review_evidence.history(state, old, hand, its.world.at, there, paired=bool(earlier))
+    if earlier and not earlier.refused:
         machine, name = earlier.order.reader
         first = review_evidence.history(state, earlier.order, hand, its.world.at, there, paired=True)
         receipt = there(machine, {"do": "reader-stands", "readers": [], "closures": [name]}).get("closures", {}).get(name)
         if not first or not receipt or not previous:
             return ""
         previous = f"Earlier closure {receipt}. Check both corrections {earlier.first} and {earlier.second}.\n\n{first}\n\n{previous}"
+    if not closure:
+        return previous
     machine, name = old.reader
     if not previous or there(machine, {"do": "reader-stands", "readers": [], "closures": [name]}).get("closures", {}).get(name) != closure:
         return ""
@@ -191,12 +282,12 @@ def received(state: Path, names: Collection[str]) -> dict[str, str]:
         if not db or not db.execute("SELECT 1 FROM sqlite_schema WHERE name='reading_starts'").fetchone():
             return {}
         grants = {
-            OURS + key: json.loads(raw.removeprefix(_PREFIX))
-            for key, raw in db.execute(
-                "SELECT reading,source FROM json_each(?) k CROSS JOIN reading_starts ON reading=k.value",
+            OURS + key: grant
+            for key, raw, tip in db.execute(
+                "SELECT reading,source,tip FROM json_each(?) k CROSS JOIN reading_starts ON reading=k.value",
                 (json.dumps([name.removeprefix(OURS) for name in names]),),
             )
-            if raw.startswith(_PREFIX)
+            if raw.startswith(_PREFIX) and (grant := json.loads(raw.removeprefix(_PREFIX))) and (grant["id"], grant["tip"]) == (key, tip)
         }
     if not grants:
         return {}
@@ -229,7 +320,7 @@ def marker(grant: Row | None) -> str:
     return _PREFIX + digest(grant) if grant and grant.get("automatic") else ""
 
 
-def verify(db: sqlite3.Connection, rows: Collection[Row]) -> None:
+def verify(db: sqlite3.Connection, rows: Collection[Row], reviewed: readings.Reviewed | None = None) -> None:
     selected = {row["id"]: row for row in rows if row.get("own", "").startswith(_PREFIX)}
     if not selected:
         return
@@ -284,6 +375,11 @@ def verify(db: sqlite3.Connection, rows: Collection[Row]) -> None:
         ):
             one["replacement"] = grant["fix"]
             one["receipt"] = digest(grant)
+            if reviewed is not None and one["state"] == FIX and grant["state"] == FIX:
+                marks: dict[str, list[str]] = hand.about["piece"].get("mends") or {}
+                reviewed[writer, tip] = readings.ReviewedHand(
+                    grant.get("project", ""), {oid: numbers for oid, numbers in marks.items() if numbers}, grant["prompt"], grant["history"]
+                )
 
 
 def retained(state: Path, ids: Collection[str]) -> dict[str, str]:

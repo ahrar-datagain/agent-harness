@@ -1,5 +1,5 @@
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
@@ -38,7 +38,6 @@ MARKS: Final = (
 )
 KEPT_S: Final = 30 * 86_400
 _ANSWERS: Final = re.compile(r"(?m)^(?:.{0,40}\bIS IT THAT\W+(?:yes|no|nobody|part)\b|\W*VERDICT \w+ (?:GO|FIX) [0-9a-f]{40,64}\b)")
-_VERDICT: Final = re.compile(r"(?m)^\W*VERDICT (\w+) (?:GO|FIX) [0-9a-f]{40,64}\b")
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
@@ -107,19 +106,26 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
     if not texts:
         return [], []
     repos = older.repositories(state)
-    readers = defaultdict[threads.Address, list[readings.Reading]](list)
     known = readings.known(state, world, now).readings
-    for one in sorted(known, key=lambda one: one.at):
-        readers[world.now(one.reader)].append(one)
-    asked = {one.id for one in known}
+    latest = {world.now(one.reader): one for one in sorted(known, key=lambda one: one.at)}
+    asked = {one.id: one for one in known}
+    copies = Counter((one.id, one.tip) for one in known)
+    orders = {(one.id, one.tip): one for one in known}
     roots: dict[str, dict[str, Path]] = {}
     rows: list[tuple[Word, Finding, list[str]]] = []
     wrong: list[tuple[Said, str]] = []
     for said in sorted(texts, key=lambda one: one.at):
         own = not said.file and said.thread == said.reader[1]
         reader, answers = world.now(said.reader), bool(_ANSWERS.search(said.text))
-        report = older_read.parse(said.text, bool(said.file) and not answers, own)
-        if said.file or answers or reader in readers:
+        votes = [(hit[1], hit[3]) for _, hit in readings.verdict_lines(said.text)[1]]
+        assigned = orders.get(votes[-1]) if votes else latest.get(reader)
+        reading = assigned if assigned and world.now(assigned.reader) == reader else latest.get(reader)
+        reference = assigned or (asked.get(votes[-1][0]) if votes else None)
+        if reference and reference.form == readings.REPRODUCE_FORM:
+            if len(votes) != 1 or copies[votes[0]] != 1 or reading is not assigned or not assigned:
+                assigned = reference._replace(form=readings.SHORT_FORM)
+        report = older_read.parse(said.text, bool(said.file) and not answers, own, reading=assigned, manual=bool(said.file and not said.thread))
+        if said.file or answers or reader in latest:
             wrong += [(said, why) for why in report.wrong]
         if own and answers and (lines := read_words.odd(said.text)):
             row = threads.one_line(said.text.split("\n")[lines[0] - 1], 90)
@@ -130,8 +136,6 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
                     f"Line {', '.join(map(str, lines[:5]))} looks like a READY line and has another form, so nobody counts it{shown}. It is `<piece> READY yes|no <every commit with 40 characters, or BASE..TIP>`.",
                 )
             )
-        its, ids = readers.get(reader, []), _VERDICT.findall(said.text)
-        reading = next((one for one in its if one.id in ids), its[-1] if its else None)
         faults = [one for one in report.faults if reading or not one.out]
         if not faults:
             continue
@@ -168,7 +172,7 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
                 group=head.name,
                 cause=head.cause,
                 ticket=head.ticket,
-                told=any(id_ in asked for id_ in ids),
+                told=any(id_ in asked for id_, _ in votes),
             )
             rows.append((word, one, [work.repo] if work and work.repo in repos else options))
     return _placed(rows, repos), wrong

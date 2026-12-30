@@ -52,27 +52,47 @@ _COMMAND: Final = f"""
 
 
 def _origin(mine: Address) -> str:
+    return command_origin(mine, "plan")
+
+
+def command_origin(mine: Address, action: str) -> str:
     native = os.getenv("CODEX_THREAD_ID")
     if not native or actor.is_native_child() or mine != desk.me() or t3_runs.thread_of("codex", native) != mine[1]:
         return ""
+    key, command = _command(mine)
+    return key if command == ["harness", *sys.argv[1:]] and command[1:3] == ["desk", action] else ""
+
+
+def completed(mine: Address, key: str) -> list[str]:
+    return _command(mine, key)[1] if key else []
+
+
+def _command(mine: Address, key: str = "") -> tuple[str, list[str]]:
     columns = {
         _R: {**dict.fromkeys(("run_id", "thread_id", "status"), "TEXT"), "ordinal": "INTEGER"},
         _I: {**dict.fromkeys(("turn_item_id", "run_id", "thread_id", "type", "status", "payload_json"), "TEXT"), "ordinal": "INTEGER"},
     }
     indexes = {_R + "_thread_ordinal_idx": ("thread_id", "ordinal"), _I + "_run_ordinal_idx": ("run_id", "ordinal")}
     with t3_runs.table_reader(columns, indexes, functions=("json_extract",)) as db:
-        rows = db.execute(_COMMAND, (mine[1],)).fetchall()
-    if len(rows) != 1 or not rows[0][1]:
-        return ""
+        if key:
+            query = f"""SELECT i.turn_item_id, json_extract(i.payload_json, '$.input')
+                         FROM {_I} i JOIN {_R} r ON r.run_id = i.run_id AND r.thread_id = i.thread_id
+                        WHERE i.turn_item_id = ? AND i.thread_id = ? AND i.type = 'command_execution'
+                          AND i.status = 'completed' AND r.status IN ('running', 'completed')"""
+            rows = db.execute(query, (key, mine[1])).fetchall()
+        else:
+            rows = db.execute(_COMMAND, (mine[1],)).fetchall()
+    if len(rows) != 1 or not isinstance(rows[0][1], str) or not rows[0][1]:
+        return "", []
     try:
         command = shlex.split(rows[0][1])
         if len(command) == 3 and Path(command[0]).name in ("bash", "zsh", "sh") and command[1] in ("-lc", "-c"):
             command = shlex.split(command[2])
     except ValueError:
-        return ""
+        return "", []
     if command[:1] == ["timeout"] and len(command) > 2 and re.fullmatch(r"[1-9][0-9]*s?", command[1]):
         command = command[2:]
-    return str(rows[0][0]) if command == ["harness", *sys.argv[1:]] and command[1:3] == ["desk", "plan"] else ""
+    return str(rows[0][0]), command
 
 
 def _current(its: Known, lead: Address, old: Reading, unit: str, tip: str) -> bool:
@@ -159,7 +179,7 @@ def appoint(state: Path, mine: Address, unit: str, target: Row, fix: str, source
         raise denied
     proof = handed.there(paths.resolve(), place, {"do": "reader-stands", "readers": [], "closed": {thread: fix}})
     answer = proof.get("closed", {}).get(thread, "")
-    if not answer or readings.verdict(answer, fix, source).state != FIX or _origin(mine) != command:
+    if not answer or readings.verdict(answer, fix, source, old.form, base=old.base).state != FIX or _origin(mine) != command:
         raise denied
     join = neighbours_list.join
     record: Row = {
@@ -261,7 +281,7 @@ def closed(names: Mapping[str, str]) -> dict[str, str]:
 def evidence(old: Reading, answer: str) -> str:
     if not answer:
         return ""
-    said = readings.verdict(answer, old.id, old.tip, complete=True)
+    said = readings.verdict(answer, old.id, old.tip, old.form, complete=True, base=old.base)
     return answer if said.state == FIX and review_evidence.recorded(said.found, neighbours_list.digest(old.found)) else ""
 
 

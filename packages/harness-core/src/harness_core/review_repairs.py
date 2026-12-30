@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from itertools import batched
@@ -35,7 +35,7 @@ def findings(one: Reading, project: str, answer: str) -> list[Source]:
     if re.findall(r"VERDICT ([a-f0-9]{8}) (?:GO|FIX) ([0-9a-f]{40,64})", answer.replace("*", "").replace("`", "")) != [(one.id, one.tip)]:
         return []
     results: dict[str, Source] = {}
-    for item in older_read.parse(answer).faults:
+    for item in older_read.parse(answer, reading=one).faults:
         if item.piece is None or item.base and not one.tip.startswith(item.base):
             continue
         number = older.number(project, older_take.piece_of(item, one), item.what[:3000])
@@ -119,8 +119,9 @@ def sources(state: Path, hands: Collection[Hand], marks: Mapping[Key, Marks]) ->
         if not db or not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_findings'").fetchone():
             return {}, set()
         if wanted:
-            query = """SELECT f.repo, f.number, f.reading, f.tip, f.writer, f.reader, f.weight, f.what
-                         FROM json_each(?) k CROSS JOIN reading_findings f ON f.repo = k.value ->> 0 AND f.number = k.value ->> 1"""
+            query = """SELECT f.repo, f.number, CASE WHEN f.at=r.ended THEN f.reading ELSE '' END, f.tip, f.writer, f.reader, f.weight, f.what
+                         FROM json_each(?) k CROSS JOIN reading_findings f ON f.repo = k.value ->> 0 AND f.number = k.value ->> 1
+                         LEFT JOIN readings r ON r.id=f.reading"""
             for repo, *row in db.execute(query, (json.dumps(sorted(wanted)),)):
                 source = Source(*row)
                 found[repo, source.number].append(source)
@@ -197,9 +198,79 @@ def _pair(its: Known, hand: Hand, marks: Marks, orders: list[tuple[Source, Readi
     return last, readings.Earlier(first, left, right)
 
 
+def _follow(its: Known, hand: Hand, marks: Marks, orders: list[tuple[Source, Reading]]) -> tuple[Reading, readings.Earlier] | None:
+    ordered = sorted(orders, key=lambda item: item[1].when)
+    pair = _pair(its, hand, marks, ordered[:2])
+    if not pair or not ordered[2:]:
+        return pair
+    refused, earlier = pair
+    project_name = its.issuer_projects.get(refused.id)
+    if not project_name:
+        return None
+    counts = Counter(x.id for x in its.readings)
+    tips = Counter(x.tip for x in its.readings if x.state in (GO, FIX))
+    for _, one in ordered:
+        if counts[one.id] != 1 or counts[one.reader[1].removeprefix(readings.OURS)] > 1 or tips[one.tip] != 1:
+            return None
+    corrections: dict[str, str] = {}
+    for oid, names in marks.items():
+        for number in names:
+            if number in corrections or len(names) != 1:
+                return None
+            corrections[number] = oid
+    older = set(hand.about["piece"]["older"])
+    covered = {oid: list(marks[oid]) for oid in (earlier.first, earlier.second)}
+    readers = {refused.reader, earlier.order.reader}
+    previous = refused
+    following: list[readings.Correction] = []
+    for source, one in ordered[2:]:
+        commit = corrections[source.number]
+        if (
+            one.state != FIX
+            or not one.found
+            or source.weight != "MEDIUM"
+            or one.when <= previous.ended
+            or one.tip not in older
+            or (commit != hand.tip and commit not in older)
+            or (one.writer, one.unit, one.lead, one.ticket) != (refused.writer, refused.unit, refused.lead, refused.ticket)
+            or one.reader in (one.writer, one.lead)
+        ):
+            return None
+        if one.reader != previous.reader:
+            received = its.reviewed.get((hand.thread, one.tip))
+            if (
+                one.reader in readers
+                or one.reader[1] != readings.OURS + one.id
+                or one.replacement != previous.id
+                or not one.receipt
+                or not received
+                or not received.project_id
+                or received.mends != covered
+            ):
+                return None
+            readers.add(one.reader)
+        elif not following or one.receipt or one.replacement:
+            return None
+        following.append(readings.Correction(one, commit, point(source)))
+        covered[commit] = [source.number]
+        previous = one
+    return previous, earlier._replace(refused=refused, following=tuple(following), project_name=project_name)
+
+
+def point(source: Source) -> str:
+    return f"{source.weight} {source.number} from {source.reading} on {source.tip}: {source.what}"
+
+
 def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, list[Source]], independent: set[Key]) -> Repair:
     if marks is None:
         return Repair(why=UNKNOWN)
+    older = set(hand.about["piece"]["older"])
+    for tip in older:
+        if not (reviewed := its.reviewed.get((hand.thread, tip))):
+            continue
+        covered = reviewed.mends
+        if covered.keys() <= older and any(marks.get(oid) != names for oid, names in covered.items()):
+            return Repair(why=UNKNOWN)
     needed = [names for oid, names in marks.items() if not (prior := its.of(oid)) or prior.state != GO]
     numbers = {number for names in needed for number in names}
     if not numbers:
@@ -218,13 +289,16 @@ def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, lis
         if len(matches) != 1 or key in independent:
             return Repair(why=UNKNOWN)
         source = matches[0]
-        one = its.of(source.tip, (its.world.here, source.writer))
+        writer = (its.world.here, source.writer)
+        if source.evidence and source.weight == "LOW" and "\t" in source.writer:
+            writer = neighbours.address(source.writer)
+        one = its.of(source.tip, writer)
         if (
             not one
             or one.state not in (GO, FIX)
             or one.repo != repo
             or one.id != source.reading
-            or source.writer != hand.thread
+            or writer != (its.world.here, hand.thread)
             and not source.evidence
             or one.reader != neighbours.address(source.reader)
             or not one.ended
@@ -241,17 +315,19 @@ def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, lis
             verified.append(source)
         if source.weight != "LOW" or one.state == FIX:
             orders.append((source, one))
-            check.append(f"{source.weight} {number} from {source.reading} on {source.tip}: {source.what}")
+            check.append(point(source))
     if verified and not submitted(its, hand):
         return Repair(why=UNKNOWN)
     earlier = None
     if len({one.reader for _, one in orders}) > 1:
-        pair = _pair(its, hand, marks, orders)
-        if not pair or len(numbers) != 2:
+        pair = _follow(its, hand, marks, orders)
+        if not pair or len(numbers) != len(orders):
             return Repair(why=UNKNOWN)
         owner, earlier = pair
     else:
         owner = max((one for _, one in orders), key=lambda one: one.ended, default=None)
+    if earlier and earlier.refused:
+        verified = [source for source, _ in orders]
     evidence = [source if earlier else source[:8] for source in verified]
     proof = digest([hand.thread, hand.tip, hand.unit, hand.lead, hand.about, evidence]) if verified else ""
     return Repair(owner, "" if owner or other else CAPTAIN, tuple(check), evidence=proof, earlier=earlier)

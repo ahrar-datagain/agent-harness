@@ -45,6 +45,7 @@ class Ask(NamedTuple):
     ready: Callable[[], None] = lambda: None
     cut: Callable[[str], object] = str
     routed: bool = False
+    map_if_slow: Callable[[str], None] | None = None
 
 
 def calls(ask: Ask, *, original: bool = False) -> Iterator[Row]:
@@ -190,7 +191,7 @@ def _has_captains(ask: Ask) -> bool:
 
 
 def _captains(ask: Ask) -> str:
-    from harness_core import captains, threads, where_order, words
+    from harness_core import captains, threads, where_order, where_start, words
 
     if not (me := _caller(ask)) or not (folder := where_order.folder(ask.payload)) or not (here := threads.machine()):
         return ""
@@ -201,6 +202,11 @@ def _captains(ask: Ask) -> str:
         owner = words.owner_prompt(me, None if compact else prompt)
         if owner:
             message, text = owner
+            if ask.map_if_slow:
+                ask.map_if_slow("")
+                with unsaid.noted("picture"):
+                    if _fits("picture", ask) and (picture := where_start.said(Path(folder))):
+                        ask.map_if_slow(picture)
             return captains.request(ask.state, (here, me), text, message, folder, provider=ask.provider)
     return captains.assigned(ask.state, (here, me), folder) if start else ""
 
@@ -809,6 +815,9 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
     def cut(at: str) -> None:
         says({"cut": at})
 
+    def map_if_slow(text: str) -> None:
+        says({"map_if_slow": text})
+
     def notes() -> None:
         from harness_core import desk, migration_view
 
@@ -829,6 +838,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
         head.get("goes_on", False),
         lambda: says({"ready": True}),
         cut,
+        map_if_slow=map_if_slow if event in ("UserPromptSubmit", "PreInvocation") else None,
     )
     parts = PARTS.get(provider, {}).get(event, ())
     if provider == "antigravity" and event == "PostToolUse":
