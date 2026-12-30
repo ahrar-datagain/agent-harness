@@ -1,6 +1,7 @@
 import contextlib
 import fcntl
 import hashlib
+import io
 import json
 import os
 import pwd
@@ -647,8 +648,17 @@ def skills(python: str) -> str:
     return "" if code in (0, 3) else f"the skills could not be placed: {said.strip()[-160:]}"
 
 
-def take(commit: str, python: str, package: BinaryIO) -> tuple[str, list[str], list[str]]:
-    base, new = data(), data() / ".new"
+def take(
+    commit: str,
+    python: str,
+    package: BinaryIO,
+    *,
+    prepared: Path | None = None,
+    confirm: Callable[[], bool] | None = None,
+    still: Callable[[], bool] | None = None,
+    batch: str = "",
+) -> tuple[str, list[str], list[str]]:
+    base, new = data(), prepared or data() / ".new"
     base.mkdir(parents=True, exist_ok=True)
     was = has(base / "runtime")
     if was == commit:
@@ -658,6 +668,8 @@ def take(commit: str, python: str, package: BinaryIO) -> tuple[str, list[str], l
     try:
         with tarfile.open(fileobj=package, mode="r|gz") as tar:
             tar.extractall(new, filter="data")
+        if confirm and json.loads((new / "package.json").read_bytes())["commit"] != commit:
+            raise ValueError("The package is for another version.")
         program = build(new, python)
         code, said, _ = run([str(program / "bin/python"), "-I", "-c", "import harness_core.neighbours, harness_core.move, harness_cli"], HOME)
         if code:
@@ -675,15 +687,23 @@ def take(commit: str, python: str, package: BinaryIO) -> tuple[str, list[str], l
         if bad:
             gone(new)
             return "not taken", bad, []
+    if confirm and not confirm():
+        return "not taken", ["The installation or permission to switch changed."], []
     for kind in ("skill-revisions", "skill-releases"):
         (base / kind).mkdir(exist_ok=True)
         for one in (new / kind).iterdir():
             if not (base / kind / one.name).exists():
                 one.rename(base / kind / one.name)
-    write({"commit": commit, "old": was, "at": time.time(), "doctor": before})
     aside = base / f"runtime-before-{was[:8]}"
     if was:
         gone(aside)
+    if still and not still():
+        return "not taken", ["The installation or permission to switch changed."], []
+    came: dict[str, Any] = {"commit": commit, "old": was, "at": time.time(), "doctor": before}
+    if batch:
+        came["catch_up"] = batch
+    write(came)
+    if was:
         (base / "runtime").rename(aside)
     (new / "runtime").rename(base / "runtime")
     gone(new)
@@ -710,9 +730,11 @@ def take(commit: str, python: str, package: BinaryIO) -> tuple[str, list[str], l
     return "took it", [], open_
 
 
-def back(commit: str) -> str:
+def back(commit: str, batch: str = "") -> str:
     base = data()
     now = has(base / "runtime")
+    if batch and (came := note()).get("catch_up") == batch and came.get("commit") == now:
+        commit = came["old"]
     if len(commit) < 8:
         raise OSError("say at least eight letters of the commit")
     if now.startswith(commit):
@@ -772,6 +794,75 @@ def retry() -> None:
         select(program)
 
 
+def _identity() -> list[int]:
+    runtime = data() / "runtime"
+    installed = (folder(runtime) / "release.json").stat()
+    return [runtime.stat().st_ctime_ns, installed.st_ino, installed.st_ctime_ns]
+
+
+def _invalidate() -> None:
+    came = note()
+    if "stamp" in came or "pending" in came:
+        came.pop("stamp", None)
+        came.pop("pending", None)
+        write(came)
+
+
+def _catch_up(more: list[str], stream: BinaryIO) -> tuple[str, list[str], list[str]]:
+    expected, stamp, batch, revisions, size, commit, _, *checkouts = more
+    skipped = revisions.split(",")
+    no = "not taken", ["The installation or permission to switch changed."], list[str]()
+    if not batch or not stamp or not expected or expected in skipped or len(skipped) < 2 or skipped[0] != commit:
+        return no
+    with (data() / ".taking").open("a") as lock:
+
+        def matches(field: str) -> bool:
+            came = note()
+            return (
+                has(data() / "runtime") == expected
+                and came.get("commit") == expected
+                and came.get(field) == stamp
+                and came.get("identity") == _identity()
+                and not held(expected, commit, skipped)
+            )
+
+        def confirm() -> bool:
+            print("HARNESS PREPARED", flush=True)
+            signal.alarm(60)
+            try:
+                if stream.readline(32) != b"switch\n":
+                    return False
+            finally:
+                signal.alarm(0)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return matches("pending")
+
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not matches("stamp"):
+            return no
+        came = note()
+        came["pending"] = came.pop("stamp")
+        write(came)
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        print("HARNESS MATCH", flush=True)
+        signal.alarm(120)
+        try:
+            content = stream.read(int(size))
+        finally:
+            signal.alarm(0)
+        if len(content) != int(size):
+            return no
+        with tempfile.TemporaryDirectory(dir=data()) as work:
+            word, bad, steps = take(
+                commit, sys.executable, io.BytesIO(content), prepared=Path(work) / "new", confirm=confirm, still=lambda: matches("pending"), batch=batch
+            )
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        if word == "took it":
+            for checkout in {HOME / one for one in checkouts}:
+                forward(checkout, commit)
+        return word, bad, steps
+
+
 def main(words: list[str], package: BinaryIO) -> int:
     for one in (signal.SIGHUP, signal.SIGPIPE):
         signal.signal(one, signal.SIG_IGN)
@@ -790,12 +881,18 @@ def main(words: list[str], package: BinaryIO) -> int:
         print(has(base / "runtime"))
         return 0
     base.mkdir(parents=True, exist_ok=True)
+    if what == "take-after":
+        word, bad, open_ = _catch_up(more, package)
+        print(json.dumps({"word": word, "has": has(base / "runtime"), "bad": bad, "steps": open_}), flush=True)
+        return 1 if bad else 0
     if what == "look" and not has(base / "runtime"):
         print(json.dumps({"word": "looked", "has": "", "bad": [], "steps": []}))
         return 0
-    word, bad, open_ = "looked", list[str](), list[str]()
+    word, bad, open_, stamp = "looked", list[str](), list[str](), ""
     with (base / ".taking").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if what in ("take", "take-if", "back"):
+            _invalidate()
         for one in (HOME / ".cache").glob("harness-look-*"):
             gone(one)
         if what in ("take", "take-if"):
@@ -810,6 +907,9 @@ def main(words: list[str], package: BinaryIO) -> int:
                 if bad:
                     refused(more[0], bad[0])
                 else:
+                    if word == "took it" and (came := note()).get("commit") == more[0]:
+                        stamp = os.urandom(16).hex()
+                        write(came | {"stamp": stamp, "identity": _identity()})
                     for checkout in {HOME / one for one in more[2:]}:
                         forward(checkout, more[0])
         elif what == "look":
@@ -822,33 +922,35 @@ def main(words: list[str], package: BinaryIO) -> int:
         else:
             raise SystemExit(f"{what}: take, look, back or has")
     with contextlib.suppress(OSError):
-        print(json.dumps({"word": word, "has": has(base / "runtime"), "bad": bad, "steps": open_}), flush=True)
+        print(json.dumps({"word": word, "has": has(base / "runtime"), "bad": bad, "steps": open_, "stamp": stamp}), flush=True)
     return 1 if bad else 0
 
 
-def held(old: str, commit: str) -> bool:
+def held(old: str, commit: str, skipped: list[str] | None = None) -> bool:
     folder_ = state() / "pair-updater"
     try:
-        if f"runtime-before-{commit[:8]}" in os.listdir(data()):
+        versions = set(skipped or [commit])
+        if {f"runtime-before-{x[:8]}" for x in versions}.intersection(os.listdir(data())):
             return True
         try:
             came: dict[str, Any] = json.loads(_note().read_bytes())
         except FileNotFoundError:
             came = {}
-        if type(came) is not dict or came.get("commit", old) != old or came.get("old") == commit:
+        if type(came) is not dict or came.get("commit", old) != old or came.get("old") in versions:
             return True
         try:
             notes = os.listdir(folder_)
         except FileNotFoundError:
             return False
+        sources = versions | {old} if skipped else {old}
         for name in notes:
             if name.endswith(".last.json"):
                 note: dict[str, Any] = json.loads((folder_ / name).read_bytes())
                 if type(note) is not dict or type(note.get("hold")) is not bool:
                     return True
-                if note["hold"] and (note.get("old", old) == old or note.get("rev", commit) == commit):
+                if note["hold"] and (note.get("old", old) in sources or note.get("rev", commit) in versions):
                     return True
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         return True
     return False
 

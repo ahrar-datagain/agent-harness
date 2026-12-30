@@ -9,12 +9,13 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any, Final, NamedTuple, cast
 
 from harness_cli import private_list, release_check, version_check
@@ -32,6 +33,7 @@ from harness_core import (
     version_there,
     waits,
 )
+from harness_core import live as releases
 from harness_core.errors import HarnessError
 from harness_core.live import AGAIN, may_retry
 
@@ -65,6 +67,13 @@ class Said(NamedTuple):
     has: str = ""
     bad: tuple[str, ...] = ()
     steps: tuple[str, ...] = ()
+    stamp: str = ""
+    unsent: bool = False
+    target: str = ""
+
+
+def _target(place: Place) -> str:
+    return hashlib.sha256(json.dumps(place).encode()).hexdigest()
 
 
 def everywhere(config: paths.HarnessPaths) -> list[Place]:
@@ -73,33 +82,75 @@ def everywhere(config: paths.HarnessPaths) -> list[Place]:
         for name, row in machines.load(config, table).items():
             there = machines.reach(row)
             found.setdefault(f"{row['ssh']} {there.shell}", Place(name, there.reach, there.shell, there.python))
-    names = [one.name for one in found.values()]
-    return [one._replace(name=f"{one.name}-{at}") if names.index(one.name) < at else one for at, one in enumerate(found.values())]
+    names: dict[str, int] = {}
+    return [one._replace(name=f"{one.name}-{at}") if names.setdefault(one.name, at) < at else one for at, one in enumerate(found.values())]
 
 
-def ask(place: Place, words: Sequence[str], limit_s: float, package: bytes = b"") -> Said:
+def _transfer(
+    argv: Sequence[str], first: bytes, loader: bytes, package: bytes, limit_s: float, confirm: Callable[[bool], bool] | None
+) -> tuple[subprocess.CompletedProcess[bytes], bool]:
+    with TemporaryFile() as errors, subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as proc:
+        assert proc.stdin and proc.stdout
+        timer = threading.Timer(limit_s, proc.kill)
+        timer.start()
+        sent = False
+        try:
+            proc.stdin.write(first)
+            proc.stdin.flush()
+            read = proc.stdout.readline
+            if b"HARNESS READY\n" in iter(lambda: read(1024), b""):
+                sent = True
+                proc.stdin.write(loader)
+                proc.stdin.flush()
+                if confirm:
+                    if read(128) != b"HARNESS MATCH\n" or not confirm(False):
+                        raise Stopped("The installation or permission to send changed.")
+                    proc.stdin.write(package)
+                    proc.stdin.flush()
+                    if read(128) != b"HARNESS PREPARED\n" or not confirm(True):
+                        raise Stopped("The installation or permission to switch changed.")
+                    package = b"switch\n"
+            output, _ = proc.communicate(package if sent else b"")
+            errors.seek(0)
+            return subprocess.CompletedProcess(argv, proc.returncode, output, errors.read()), not sent
+        finally:
+            if proc.poll() is None:
+                with suppress(OSError):
+                    proc.communicate()
+            timer.cancel()
+            timer.join()
+
+
+def ask(place: Place, words: Sequence[str], limit_s: float, package: bytes = b"", *, confirm: Callable[[bool], bool] | None = None) -> Said:
     code = _THERE
-    call = [place.python, "-I", "-c", _LOAD, *words]
+    handshake = confirm is not None or words[0] == "take" and bool(os.environ.get("HARNESS_LIVE_BATCH"))
+    load = "print('HARNESS READY',flush=True);" + _LOAD if handshake else _LOAD
+    call = [place.python, "-I", "-c", load, *words]
     if not place.reach:
         argv, first = call, b""
     elif place.shell:
         # Bash takes no more of the pipe than this line: https://pubs.opengroup.org/onlinepubs/9799919799/utilities/sh.html
-        argv, first = [*place.reach, place.shell], f"{shlex.join(call)}; exit 127\n".encode()
+        status = "$?" if handshake else "127"
+        argv, first = [*place.reach, place.shell], f"{shlex.join(call)}; exit {status}\n".encode()
     else:
         argv, first = [*place.reach, shlex.join(call)], b""
-    given = first + f"{len(code)}\n".encode() + code + package
+    loader = f"{len(code)}\n".encode() + code
+    unsent = False
     try:
-        done = subprocess.run(argv, input=given, capture_output=True, timeout=limit_s)
+        if handshake:
+            done, unsent = _transfer(argv, first, loader, package, limit_s, confirm)
+        else:
+            done = subprocess.run(argv, input=first + loader + package, capture_output=True, timeout=limit_s)
     except subprocess.TimeoutExpired:
         return Said("late", bad=("it gives no answer in time",))
     except OSError as exc:
         return Said("away", bad=(str(exc.strerror),))
     if done.returncode == 255:
-        return Said("away", bad=(_last(done.stderr) or "it can't be reached",))
+        return Said("away", bad=(_last(done.stderr) or "it can't be reached",), unsent=unsent)
     for line in reversed(done.stdout.decode(errors="replace").splitlines()):
         with suppress(ValueError, KeyError, TypeError):
             its = json.loads(line)
-            return Said(its["word"], its["has"], tuple(its["bad"]), tuple(its["steps"]))
+            return Said(its["word"], its["has"], tuple(its["bad"]), tuple(its["steps"]), its.get("stamp", "") if done.returncode == 0 else "")
         if words[0] == "has" and re.fullmatch(r"[0-9a-f]{40}|", line.strip()):
             return Said("has", line.strip())
     return Said("late", bad=(_last(done.stderr) or f"it ended with {done.returncode}",))
@@ -116,7 +167,7 @@ def all_(config: paths.HarnessPaths, words: Sequence[str], limit_s: float, packa
         raise Stopped(f"No machine is called {only}.")
 
     def asks(one: Place) -> Said:
-        return ask(one, words, limit_s, package)
+        return ask(one, words, limit_s, package)._replace(target=_target(one))
 
     with ThreadPoolExecutor(len(those)) as pool:
         said = pool.map(asks, those)
@@ -283,7 +334,73 @@ def _swept(root: Path, commit: str, pull: pulls_ask.VersionPull, state: str) -> 
                 _does([*_PUSH, f"--force-with-lease={ref}:{commit}", "origin", f":{ref}"], root, _calm(), 120)
 
 
-def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *, sends: bool = True, if_still: str | None = None) -> int:
+def _returning(config: paths.HarnessPaths, root: Path, commit: str, place: str, expected: str, after: str, package: bytes, there: list[str], last: Path) -> int:
+    runs = releases.runs(config, root)
+    how = releases.plan(root)
+    proof = releases.catch_up(root, how, runs, place, expected, after)
+    if not proof or not re.fullmatch("[0-9a-f]{32}", after):
+        raise Stopped("The missed releases could not be verified.")
+    latest = runs[-1]
+    receipt = _kept(last)
+    reply = receipt["said"][place]
+    if (
+        receipt.get("batch") != proof.batch
+        or receipt.get("previous") != latest.previous
+        or receipt.get("commit") != commit
+        or receipt.get("was") != latest.old
+        or receipt.get("trouble")
+        or receipt.get("package") != hashlib.sha256(package).hexdigest()
+        or reply.get("unsent") is not True
+        or reply.get("word") != "away"
+        or reply.get("target") != proof.target
+        or place in receipt.get("attempts", {})
+    ):
+        raise Stopped("The delivery receipt changed.")
+    with files.exclusive_lock(last.with_suffix(".lock")):
+        if _kept(last) != receipt:
+            raise Stopped("A different attempt has started.")
+        receipt.setdefault("attempts", {})[place] = after
+        files.atomic_write(last, json.dumps(receipt).encode())
+
+    def matches(prepared: bool) -> bool:
+        return (
+            (not prepared or releases.still_healthy(config, root, how, latest, place))
+            and may_retry(config, root, expected, commit, place, proof=proof, after=after)
+            and [_target(x) for x in everywhere(config) if x.name == place] == [proof.target]
+            and _kept(last) == receipt
+            and releases.runs(config, root)[-1:] == [latest]
+            and releases.plan(root) == how
+            and _commit(root, how.line or "refs/remotes/origin/main") == commit
+            and _commit(root, "refs/remotes/origin/main") == commit
+        )
+
+    targets = [x for x in everywhere(config) if x.name == place]
+    if len(targets) != 1 or _target(targets[0]) != proof.target or not matches(False):
+        raise Stopped("The destination or permission to retry changed.")
+    words = ["take-after", expected, proof.stamp, proof.batch, ",".join(proof.skipped), str(len(package)), commit, "", *there]
+    answer = ask(targets[0], words, TAKE_S, package, confirm=matches)
+    with files.exclusive_lock(last.with_suffix(".lock")):
+        if _kept(last) != receipt or _commit(root, "refs/remotes/origin/main") != commit:
+            raise Stopped("Another release has replaced this one.")
+        receipt["said"][place] = answer._replace(target=proof.target)._asdict()
+        files.atomic_write(last, json.dumps(receipt).encode())
+    print(f"{place}: {answer.word}" + "".join(f"\n  {x}" for x in (*answer.bad, *answer.steps)))
+    return 0 if answer.has == commit else 1
+
+
+def _started(last: Path, place: str) -> Row:
+    with files.exclusive_lock(last.with_suffix(".lock")):
+        current = _kept(last)
+        if current.get("batch"):
+            if place:
+                current.setdefault("attempts", {})[place] = "started"
+            else:
+                current["batch"] = ""
+            files.atomic_write(last, json.dumps(current).encode())
+        return current
+
+
+def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *, sends: bool = True, if_still: str | None = None, after: str = "") -> int:
     stays.load("harness_core", "harness_cli")
     store = _store(config)
     at = files.ensure_private_dir(store / commit[:12], base=config.state)
@@ -292,6 +409,8 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
     accept = _kept(store / "accepted.json").get(commit, "")
     try:
         live = _commit(root, "refs/remotes/origin/main")
+        if after and not if_still:
+            raise Stopped("The expected installation is missing.")
         if if_still is not None and (not place or not sends or live != commit):
             raise Stopped("A retry needs one destination and the current published version.")
         both = calm_git.look(root, "merge-base", live, commit, missing=True).decode().strip()
@@ -318,10 +437,18 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
     package = kept.read_bytes()
     action = ["take"]
     if if_still is not None:
+        if after:
+            try:
+                return _returning(config, root, commit, place, if_still, after, package, there, last)
+            except (Stopped, HarnessError, OSError, TypeError, KeyError, ValueError, AttributeError) as exc:
+                print(f"Retry stopped. {exc}")
+                return 1
         if not may_retry(config, root, if_still, commit, place) or _commit(root, "refs/remotes/origin/main") != commit:
             print("The release or the permission to retry it has changed.")
             return 1
         action = ["take-if", if_still]
+    batch = os.environ.get("HARNESS_LIVE_BATCH", "") if not place else ""
+    prior = _kept(last) if batch else _started(last, place)
     said = all_(config, [*action, commit, "", *there], TAKE_S, package, only=place)
     now = {k: v._asdict() for k, v in said.items()}
     before = _kept(last)
@@ -341,11 +468,21 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
                 trouble = trouble or f"GitHub hasn't confirmed the pull request for {pull.branch}."
             else:
                 trouble = ""
-    if place and same:
-        its = before | {"said": before["said"] | now}
-    else:
-        its = {"commit": commit, "was": was, "said": now, "trouble": trouble}
-    files.atomic_write(last, json.dumps(its).encode())
+    with files.exclusive_lock(last.with_suffix(".lock")):
+        current = _kept(last)
+        if place and same:
+            if current != before:
+                print("Another release has replaced this one.")
+                return 1
+            its = before | {"said": before["said"] | now}
+        else:
+            its = {"commit": commit, "was": was, "said": now, "trouble": trouble}
+            if batch:
+                its.update(batch=batch, package=hashlib.sha256(package).hexdigest())
+                if current == prior and prior.get("commit") == was and not prior.get("trouble"):
+                    its["previous"] = prior.get("batch", "")
+                    its["excluded"] = list(prior.get("attempts", {}))
+        files.atomic_write(last, json.dumps(its).encode())
     for name, one in said.items():
         print(f"{name}: {one.word}" + "".join(f"\n  {x}" for x in (*one.bad, *one.steps)))
     has = [name for name, one in said.items() if one.has == commit]
@@ -394,7 +531,11 @@ def back(config: paths.HarnessPaths, place: str, commit: str = "") -> int:
     commit = commit or _kept(_store(config) / "last.json").get("was", "")
     if not commit:
         raise Stopped("Say to which version: harness release back --to COMMIT")
-    said = all_(config, ["back", commit], TAKE_S, only=place)
+    _started(_store(config) / "last.json", place)
+    words = ["back", commit]
+    if batch := os.environ.get("HARNESS_BACK_BATCH"):
+        words.append(batch)
+    said = all_(config, words, TAKE_S, only=place)
     for name, one in said.items():
         print(f"{name}: {one.word}" + "".join(f"\n  {x}" for x in one.bad))
     return 0 if any(one.word.startswith("back on") for one in said.values()) else 1
@@ -412,6 +553,7 @@ def run(argv: Sequence[str]) -> int:
     puts.add_argument("commit")
     puts.add_argument("place", nargs="?", default="")
     puts.add_argument("--if-still", help=argparse.SUPPRESS)
+    puts.add_argument("--after", help=argparse.SUPPRESS)
     those.add_parser("seen", help="Each machine with the version it has.")
     those.add_parser("look", help="What is worse there than before.")
     goes = those.add_parser("back", help="The version of before, everywhere or in one place.")
@@ -446,4 +588,12 @@ def run(argv: Sequence[str]) -> int:
         files.atomic_write(file, json.dumps({**kept, commit: args.digest}).encode())
         print(f"{commit[:9]} may go out with that. `harness live go` tries again.")
         return 0
-    return put(config, root, commit, getattr(args, "place", ""), sends=args.action == "put", if_still=getattr(args, "if_still", None))
+    return put(
+        config,
+        root,
+        commit,
+        getattr(args, "place", ""),
+        sends=args.action == "put",
+        if_still=getattr(args, "if_still", None),
+        after=getattr(args, "after", None) or "",
+    )
