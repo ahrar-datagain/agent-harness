@@ -185,15 +185,17 @@ class Run:
     def hears(self, pages: Sequence[Row]) -> None:
         heard: Row = self.kept.setdefault(_HEARD, {})
         for page in pages:
-            for change in page.get("changes") or ():
+            changes = page.get("changes") or ()
+            withdrawn = self.starts.withdrawals(changes)
+            for change in changes:
                 try:
-                    self.hear(change, heard)
+                    self.hear(change, heard, withdrawn)
                 except neighbours_list.ODD as exc:
                     print(f"A change was left out. {reason(exc)}", file=sys.stderr, flush=True)
             self.kept[_FEED] = {"next": page["next"]}
             self.save(_HEARD, _FEED)
 
-    def hear(self, change: Row, heard: Row) -> None:
+    def hear(self, change: Row, heard: Row, withdrawn: Mapping[str, float] | None = None) -> None:
         issue: Row = change.get("issue") or {}
         name, key = f"{change['id']}", str(issue.get("key"))
         mine: Row = self.kept.get(key, {})
@@ -207,7 +209,7 @@ class Run:
                 self.save(key)
         if mine.get("open") and not _by_us(change):
             mine["again"] = True
-        self.starts.hears(change)
+        self.starts.hears(change, withdrawn)
         if change.get("via") == ticket_back.SCREEN and issue and name not in self.kept.get(_WORDS, {}):
             heard[name] = {**change, "late": colophon_tickets.ticket_time(change["at"]) + _READS_S}
 

@@ -345,10 +345,34 @@ class Starts:
             row["why"], row["next"] = why, self.now + seconds
             self.keep()
 
-    def hears(self, change: Row) -> None:
+    def withdrawals(self, changes: Sequence[Row]) -> dict[str, float]:
+        latest: dict[str, float] = {}
+        marks: dict[str, set[float]] = {}
+        for change in changes:
+            with suppress(*neighbours_list.ODD):
+                issue = _table(change.get("issue"))
+                key = str(issue.get("key") or "")
+                if key not in self.rows or change.get("via") != ticket_back.SCREEN:
+                    continue
+                status = _table(_table(change.get("changes")).get("status"))
+                if change["kind"] == "transitioned" and status.get("to") == STEP:
+                    marks.setdefault(key, set()).add(colophon_tickets.ticket_time(change["at"]))
+                elif change["kind"] == "deleted" or (change["kind"] == "transitioned" and issue.get("status_category") in ("todo", "done")):
+                    at = colophon_tickets.ticket_time(change["at"])
+                    latest[key] = max(latest.get(key, at), at)
+        if latest:
+            tracked = {key for key, at in latest.items() if self.rules(key) or self.rows[key].get("restart", {}).get("at", at) < at}
+            ticket_back.withdraw_restarts(self.state, self.world, self.rows, latest, marks, tracked, self.now)
+        return latest
+
+    def hears(self, change: Row, withdrawn: Mapping[str, float] | None = None) -> None:
         issue = _table(change.get("issue"))
         key = str(issue.get("key") or "")
-        if not (its := self.rules(key)) or change.get("via") != ticket_back.SCREEN:
+        if change.get("via") != ticket_back.SCREEN:
+            return
+        if withdrawn is None:
+            withdrawn = self.withdrawals([change])
+        if not (its := self.rules(key)):
             return
         row, at = self.rows.get(key), colophon_tickets.ticket_time(change["at"])
         if row and at <= max(row["marked"], row.get("stopped_at", 0), row.get("restart", {}).get("at", 0)):
@@ -362,6 +386,8 @@ class Starts:
             return
         status = _table(_table(change.get("changes")).get("status"))
         if status.get("to") == STEP:
+            if row and row.get("thread") and at < withdrawn.get(key, at):
+                return
             self.marks(key, its, name, at, user=user)
         elif row and issue.get("status_category") == "done":
             self.stops(key, f"{name} has closed the ticket", at)
@@ -387,12 +413,17 @@ class Starts:
             return f"Restart requested for {key}. Its current agent must stop first."
         if row and ended and (was := row.get("was") or row["stage"]) in _HAS_THREAD and self._goes_on(row):
             since = "\n".join([*row.get("later", ()), *([text] if text else [])])
+            message = ""
             if was != SAYS:
                 said = f"\n\nSaid in the ticket since:\n\n{_quoted(since)}" if since else ""
-                self.gives(key, f"{name} has marked {key} for you again. Go on where you stopped.{said}", restart=at)
+                message = f"{name} has marked {key} for you again. Go on where you stopped.{said}"
             elif since:
-                self.gives(key, _changes(key, name, since), restart=at)
+                message = _changes(key, name, since)
                 was = PLANS
+            if message and not self.gives(key, message, restart=at):
+                row.pop("restart", None)
+                self.stops(key, "The ticket restart was withdrawn", at)
+                return f"The restart for {key} was withdrawn."
             for gone in ("over", "press", "was", "later", "restart", "stopped_at"):
                 row.pop(gone, None)
             self.to(key, was, marked=at)
@@ -572,13 +603,13 @@ class Starts:
     def who(self) -> dict[str, list[Address]]:
         return {key: [_address(row)] for key, row in self.rows.items() if row["stage"] in _HAS_THREAD and not row.get("over")}
 
-    def gives(self, key: str, text: str, *, reply: str = "", restart: float | None = None) -> None:
+    def gives(self, key: str, text: str, *, reply: str = "", restart: float | None = None) -> bool:
         row = self.rows[key]
         if restart is not None:
             what = f"restart:{key}:{restart}"
         else:
             what = _operation(key, row, reply)
-        ticket_back.hands(self.state, self.world, [_address(row)], what, text, self.now)
+        return bool(ticket_back.hands(self.state, self.world, [_address(row)], what, text, self.now, restart=(key, restart) if restart is not None else None))
 
     def stops(self, key: str, why: str, at: float | None = None) -> None:
         row = self.rows[key]

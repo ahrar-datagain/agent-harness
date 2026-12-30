@@ -55,6 +55,7 @@ _PROJECTS: Final = "projection_projects"
 _SEND: Final = "t3_thread_send"
 _NOT_RUN: Final = "did not run there"
 _MAYBE: Final = "may still have run there"
+_WITHDRAWN: Final = "the ticket restart was withdrawn"
 _CUT: Final = "[Earlier output truncated]"
 _COMMAND: Final = re.compile(r"/[\w:-]+(\s|$)")
 
@@ -149,6 +150,59 @@ def _rows(state: Path, where: str, *values: object) -> list[Kept]:
     with _reading(state) as db:
         ask = f"SELECT {', '.join(Kept._fields)} FROM kept_out WHERE {where} ORDER BY wrote, id"
         return [Kept(*row) for row in db.execute(ask, values)] if db else []
+
+
+def withdraw_restarts(
+    state: Path, world: desk.World, latest: Mapping[str, float], legacy: Mapping[str, list[tuple[str, Address, bool]]], tracked: set[str], now: float
+) -> None:
+    if not tracked and not _store(state).is_file():
+        return
+    with _writing(state) as db:
+        recorded = db.execute(
+            """SELECT r.said ->> 0, r.said ->> 1, w.key FROM json_each(?) AS w CROSS JOIN kept AS r
+               WHERE r.name >= 'ticket-restart:' || w.key || ':' AND r.name < 'ticket-restart:' || w.key || ';'
+               AND r.at < w.value""",
+            (json.dumps(latest),),
+        )
+        matched = {id_: (digest, key) for id_, digest, key in recorded}
+        previous = db.execute(
+            """SELECT id, machine, dest, digest, text FROM kept_out
+               WHERE id IN (SELECT value FROM json_each(?)) AND thread = '' AND how = ''""",
+            (json.dumps(list(legacy)),),
+        )
+        for id_, machine, dest, digest, text in previous:
+            target = threads.follow(world.moves, (machine, dest))
+            first = text.partition("\n")[0]
+            for key, expected, restart in legacy[id_]:
+                if (
+                    expected == target
+                    and digest == _digest(text)
+                    and (
+                        first.endswith(f" has marked {key} for you again. Go on where you stopped.")
+                        or (restart and first.endswith(f" wants the order for {key} changed before it is built:"))
+                    )
+                ):
+                    matched[id_] = digest, key
+                    break
+        remember = set(tracked)
+        if matched:
+            retired = db.execute(
+                """UPDATE kept_out SET over = ?, told = ?, how = CASE WHEN g.given > 0 THEN ? ELSE ? END,
+                       why = CASE WHEN g.given > 0 THEN '' ELSE ? END
+                   FROM json_each(?) AS m LEFT JOIN kept_given AS g ON g.id = m.key AND g.digest = m.value ->> 0
+                   WHERE kept_out.id = m.key AND kept_out.digest = m.value ->> 0 AND kept_out.how = '' AND kept_out.thread = ''
+                   RETURNING id""",
+                (now, END, GIVEN, BACK, _WITHDRAWN, json.dumps(matched)),
+            )
+            remember.update(matched[id_][1] for (id_,) in retired)
+        if remember:
+            db.execute(
+                """INSERT INTO kept(name, at, said)
+                   SELECT 'ticket-withdrawn:' || key, ?, value FROM json_each(?) WHERE true
+                   ON CONFLICT(name) DO UPDATE SET at = excluded.at, said = excluded.said
+                   WHERE CAST(excluded.said AS REAL) > CAST(kept.said AS REAL)""",
+                (now, json.dumps({key: str(latest[key]) for key in remember})),
+            )
 
 
 def _seconds(text: object) -> float:
@@ -266,6 +320,8 @@ def _find(state: Path, here: str, names: Collection[str], now: float, back: floa
             db.execute("UPDATE kept_since SET looked = ?", (now,))
             db.execute("DELETE FROM kept_calls WHERE at < ?", (now - KEPT_S,))
             db.execute("DELETE FROM kept_out WHERE over > 0 AND over < ?", (now - KEPT_S,))
+            db.execute("DELETE FROM kept WHERE name GLOB 'ticket-restart:*' AND NOT EXISTS (SELECT 1 FROM kept_out WHERE id = kept.said ->> 0)")
+            db.execute("DELETE FROM kept WHERE name GLOB 'ticket-withdrawn:*' AND at < ?", (now - KEPT_S,))
 
 
 def _keep(db: sqlite3.Connection, call: Call, places: Mapping[str, str], now: float) -> None:
@@ -463,6 +519,17 @@ def _goes(config: paths.HarnessPaths, now: float) -> None:
             ask: Row = {"do": "message", "now": time.time(), "messages": [_packed(row, here, mine, world) for row in rows]}
             if required:
                 ask.update(do="message-required", required=required)
+            if any(not row.thread for row in rows):
+                with _reading(state) as db:
+                    if not db:
+                        continue
+                    ids = json.dumps([row.id for row in rows])
+                    # harness: allow-loop-io one final indexed read of the packed destination batch before transport
+                    current = {r[0] for r in db.execute("SELECT id FROM kept_out WHERE how = '' AND id IN (SELECT value FROM json_each(?))", (ids,))}
+                rows = [row for row in rows if row.id in current]
+                if not rows:
+                    continue
+                ask["messages"] = [one for one in ask["messages"] if one["id"] in current]
             try:
                 said = handed.there(config, "" if machine == here else where[machine], ask)["messages"]
                 why = "that machine did not say how it stands"
@@ -474,8 +541,9 @@ def _goes(config: paths.HarnessPaths, now: float) -> None:
             # harness: allow-loop-io one batch per destination machine
             db.execute(
                 """UPDATE kept_out SET machine = value ->> 0, dest = value ->> 1, text = value ->> 2, due = value ->> 3,
-                       over = value ->> 4, how = value ->> 5, why = value ->> 6 FROM json_each(?) WHERE kept_out.id = value ->> 7""",
-                (json.dumps(batch),),
+                       over = value ->> 4, how = value ->> 5, why = value ->> 6 FROM json_each(?) WHERE kept_out.id = value ->> 7
+                       AND (kept_out.how = '' OR (kept_out.how = ? AND kept_out.why = ? AND value ->> 5 IN (?, ?)))""",
+                (json.dumps(batch), BACK, _WITHDRAWN, GIVEN, ARRIVED),
             )
 
 
@@ -604,23 +672,37 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
         elif full:
             answer = _TURN
         else:
-            text, its, known = _new(look.machine, thread, its)
+            parts, its, known = _new(look.machine, thread, its)
             said |= known
             if not its:
                 continue
             answer, recent = [GIVEN, ""], recent + 1
             batch = [(row.id, "\n".join(map("\t".join, _both(row))), _digest(row.text)) for row in its]
-            with _writing(state) as db:
-                # harness: allow-loop-io one batch per T3 send, at most AT_ONCE threads
-                db.execute(
-                    """INSERT OR REPLACE INTO kept_given(id, sender, thread, digest, tried, given, twice)
-                       SELECT value ->> 0, value ->> 1, ?, value ->> 2, ?, 0, 0 FROM json_each(?)""",
-                    (thread, time.time(), json.dumps(batch)),
-                )
             try:
-                if move_there.asks(thread):
+                waiting_for_person = move_there.asks(thread)
+                with _writing(state) as db:
+                    # harness: allow-loop-io one batch per T3 send, at most AT_ONCE threads
+                    reserved = db.execute(
+                        """INSERT OR REPLACE INTO kept_given(id, sender, thread, digest, tried, given, twice)
+                           SELECT value ->> 0, value ->> 1, ?, value ->> 2, ?, 0, 0 FROM json_each(?)
+                           WHERE NOT EXISTS (SELECT 1 FROM kept_out WHERE id = value ->> 0 AND digest = value ->> 2
+                                             AND thread = '' AND how = ? AND why = ? AND value ->> 1 = '')
+                           RETURNING id""",
+                        (thread, time.time(), json.dumps(batch), BACK, _WITHDRAWN),
+                    )
+                    allowed = {item[0] for item in reserved}
+                if len(allowed) != len(its):
+                    said.update((row.id, [BACK, _WITHDRAWN]) for row in its if row.id not in allowed)
+                    parts = [part for part, row in zip(parts, its, strict=True) if row.id in allowed]
+                    its = [row for row in its if row.id in allowed]
+                    if not its:
+                        continue
+                if waiting_for_person:
                     answer = _PERSON
                 else:
+                    if any(row.sender for row in its):
+                        parts.insert(0, AGENT)
+                    text = "\n\n".join(parts)
                     key = "kept:" + "\n".join(sorted(row.id for row in its))
                     who_hears.send(thread, key, text, models, GIVES_S, auto_settled=True)
                     with _writing(state) as db:
@@ -655,7 +737,7 @@ def _letters(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
-def _new(here: str, thread: str, rows: Collection[_One]) -> tuple[str, list[_One], dict[str, list[str]]]:
+def _new(here: str, thread: str, rows: Collection[_One]) -> tuple[list[str], list[_One], dict[str, list[str]]]:
     came = direct(here, thread, min(row.wrote for row in rows) - 60)
     has = {(who, _digest(text)): at for at, text, who in came}
     ours = "\n".join(text for _, text, _ in came if text.startswith((AGENT, OURS)))
@@ -682,9 +764,7 @@ def _new(here: str, thread: str, rows: Collection[_One]) -> tuple[str, list[_One
         size += _letters(part) + 2
         new.append(row)
         parts.append(part)
-    if any(row.sender for row in new):
-        parts.insert(0, AGENT)
-    return "\n\n".join(parts), new, known
+    return parts, new, known
 
 
 def _twice(state: Path, here: str, thread: str, now: float, room: int) -> str:
