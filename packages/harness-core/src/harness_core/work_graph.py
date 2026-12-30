@@ -472,6 +472,7 @@ class Look:
         self.released: dict[tuple[Address, str], float] = {}
         self.came: dict[str, Came] = {}
         self.back: set[str] = set()
+        self.checking: set[str] = set()
         self.went_in: set[str] = set()
         self._git()
 
@@ -648,11 +649,13 @@ class Look:
                 for line in receipts.values():
                     candidates[line.tip] = partial[line.tip]
                     handed[line.tip] = min(line.when, handed.get(line.tip, line.when))
+                if runs.tip:
+                    self.checking.update(handed)
                 its = older_git.files_of(runs.repo, {part for name in handed for part in candidates[name]})
                 pieces = {
                     name: _Piece(candidates[name], {path for part in candidates[name] for path in its.get(part, ())}, when) for name, when in handed.items()
                 }
-                back = self._taken(runs, pieces)
+                back = self._taken(runs, pieces, above if runs.tip == runs.line else waits)
                 self.back |= back
                 recorded = {line.tip for line in receipts.values()}
                 dated = {name: one for name, one in pieces.items() if name not in partial or name in back or name in recorded}
@@ -812,16 +815,20 @@ class Look:
             proven[name] = _Picked(rows[last][1], seen)
         return found, proven
 
-    def _taken(self, runs: running.Runs, pieces: Mapping[str, _Piece]) -> set[str]:
+    def _taken(self, runs: running.Runs, pieces: Mapping[str, _Piece], outside: Collection[str]) -> set[str]:
+        if not runs.tip or not pieces:
+            return set()
         file = self.state / "graph" / "back.json"
         try:
             kept: Row = cast(Row, files.read_state(file)).get(str(runs.repo), {})
             version, said = str(kept.get("version", "")), cast(dict[str, bool], kept.get("said", {}))
         except HarnessError, AttributeError:
             version, said = "", dict[str, bool]()
-        now: dict[str, bool] = {}
+        reverted, _ = running._back(runs.repo, runs.tip)  # pyright: ignore[reportPrivateUsage]
+        now = {one.own[0]: one.own[0] in reverted for one in pieces.values() if one.own[0] not in outside}
+        indirect = (one for one in pieces.values() if one.own[0] in outside)
         until = time.monotonic() + _BACK_LOOK_S
-        for one in sorted(pieces.values(), key=lambda one: -one.handed) if runs.tip else ():
+        for one in sorted(indirect, key=lambda one: -one.handed):
             commit = one.own[0]
             was = said.get(commit)
             if was is None:
@@ -833,6 +840,7 @@ class Look:
                 now[commit] = was
             else:
                 now[commit] = running.taken_back(runs.repo, commit, runs.tip, "" if was else version)
+        self.checking.difference_update(name for name, one in pieces.items() if one.own[0] in now)
         if now != said or version != runs.tip:
 
             def keep(before: Any) -> Any:
@@ -912,14 +920,15 @@ class Look:
         came = self.came.get(hand.tip, Came(hand.when)).last
         if hand.tip in self.back:
             return came, _BACK
+        status = _UNSEEN if hand.tip in self.checking else desk.LIVE
         if mark and taken and mark.said == desk.LIVE:
-            return self.released.get(key, mark.first or mark.over), desk.LIVE
+            return self.released.get(key, mark.first or mark.over), status
         if recorded := self.recorded.get(key):
-            return (recorded.ran, desk.LIVE) if recorded.ran else (recorded.line, _UNSEEN)
+            return (recorded.ran, status) if recorded.ran else (recorded.line, _UNSEEN)
         if self._goes(key):
             return 0.0, ""
         if hand.tip in self.landed and not (hand.tip in self.bare and line and line.ready):
-            return (came, _UNSEEN) if hand.tip in self.unseen else (self.released.get(key, came), desk.LIVE)
+            return (came, _UNSEEN) if hand.tip in self.unseen else (self.released.get(key, came), status)
         if line and line.ready:
             return self.world.dealt(line), ""
         writer, unit = key
