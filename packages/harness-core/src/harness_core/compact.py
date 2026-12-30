@@ -687,7 +687,10 @@ def opened(data: dict[str, Any], now: float) -> str:
         new = [row["key"] for row in rows if (_time(row["created_at"]) or 0) >= now - spent / 1000 - LATE_S]
     except HarnessError, LookupError, TypeError, ValueError:
         return ""
-    said = f"Open now: {', '.join(new)}. If it belongs to a ticket that is there already: `harness work add --from {' '.join(new)}` shows which, makes it a line there and closes it."
+    said = (
+        f"Open now: {', '.join(new)}. `harness work add --from {' '.join(new)}` only previews matches. "
+        "Repeat with `--to DESTINATION` to file findings. Only selected, eligible source tickets can close after filing."
+    )
     return said if new else ""
 
 
