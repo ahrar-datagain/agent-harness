@@ -1,5 +1,6 @@
 import json
 import re
+import sqlite3
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -63,6 +64,7 @@ class Word(NamedTuple):
     who: Address
     model: str
     machine: str = ""
+    order: readings.Assignment | tuple[()] = ()
 
     def row(self) -> list[Any]:
         return [*self[:4], int(self.yes), json.dumps(self.ids), self.at, neighbours_list.join(self.who), self.model]
@@ -71,9 +73,9 @@ class Word(NamedTuple):
 _WORDS: Final = "SELECT place, line, nth, unit, yes, ids, at, who, model FROM read_words"
 
 
-def _word(row: Sequence[Any], shift: float = 0, machine: str = "") -> Word:
+def _word(row: Sequence[Any], machine: str = "") -> Word:
     place, line, nth, unit, yes, ids, at, who, model = row
-    return Word(place, line, nth, unit, bool(yes), tuple(json.loads(ids)), at + shift, neighbours.address(who), model, machine)
+    return Word(place, line, nth, unit, bool(yes), tuple(json.loads(ids)), at, neighbours.address(who), model, machine)
 
 
 def store(state: Path) -> Path:
@@ -136,6 +138,61 @@ def _retained(state: Path, words: Sequence[Word]) -> dict[str, str]:
     return review_replacement.retained(state, {w.place.removeprefix(_OURS) for w in words if _ours(w)})
 
 
+def _refused_sources(state: Path, replacements: Mapping[str, str], refused: Collection[str]) -> dict[str, str]:
+    from harness_core import review_replacement
+
+    check = [id_ for id_ in refused if replacements.get(id_) == "invalid"]
+    if not check:
+        return {}
+    with migration_view.opened(readings.store(state)) as db:
+        if db is None or not db.execute("SELECT 1 FROM sqlite_schema WHERE name='readings'").fetchone():
+            return {}
+        ask = """SELECT r.id, r.own, r.began, r.halted, r.base, r.repo, r.reader, r.target, r.model, r.at
+                   FROM json_each(?) k CROSS JOIN readings r ON r.id = k.value WHERE r.state = 'fix'"""
+        db.row_factory = sqlite3.Row
+        rows: list[Row] = [dict(row) for row in db.execute(ask, (json.dumps(check),))]
+        for row in rows:
+            row["target"] = json.loads(row["target"])
+        review_replacement.verify(db, rows)
+    return {row["id"]: row["replacement"] for row in rows if row.get("replacement") not in (None, "invalid")}
+
+
+def _assignments(state: Path, words: Sequence[Word], replacements: Mapping[str, str]) -> Row:
+    kept = {w.place.removeprefix(_OURS): w for w in words if _ours(w)}
+    if not kept:
+        return {}
+    with migration_view.opened(readings.store(state)) as db:
+        if db is None:
+            return {}
+        ask = """SELECT r.id, thread, lead, repo, at, ended, unit, state, base, tip, reader, model
+                   FROM json_each(?) k CROSS JOIN readings r ON r.id = k.value
+                  WHERE r.state IN ('go','fix') AND r.at > 0 AND r.ended >= r.at"""
+        orders = readings.orders(db, kept.keys())
+        found: Row = {}
+        for id_, thread, lead, repo, at, ended, unit, state_, base, tip, reader, model in db.execute(ask, (json.dumps(list(kept)),)):
+            if not (thread and repo and unit and unit == kept[id_].unit and all(neighbours.address(lead)) and all(neighbours.address(reader))):
+                continue
+            also = orders.get(id_, (0, "", ()))[2]
+            if kept[id_] == verdict(id_, ended, unit, state_, base, tip, neighbours.address(reader), model, also):
+                found[id_] = [thread, lead, repo, at, replacements.get(id_, "")]
+        return found
+
+
+def _assigned(words: Sequence[Word], orders: Row, machine: str, shift: float = 0) -> list[Word]:
+    result = list[Word]()
+    for w in words:
+        if w.unit and w.ids and _ours(w) and (order := orders.get(id_ := w.place.removeprefix(_OURS))):
+            thread, lead, repo, at, replacement = order
+            if 0 < at <= w.at and all(neighbours.address(lead)) and all(w.who) and re.fullmatch("[0-9a-f]{8}", id_):
+                tip = w.ids[0].rpartition("..")[2]
+                past = readings.Assignment(
+                    id_, (machine, thread), neighbours.address(lead), repo, w.unit, tip, readings.GO if w.yes else readings.FIX, at, w.at, shift, replacement
+                )
+                w = w._replace(order=past)
+        result.append(w._replace(at=w.at + shift) if shift else w)
+    return result
+
+
 def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
     from harness_core import review_replacement
 
@@ -144,19 +201,24 @@ def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
             return {}
         kept, midnight = migration_view.kept(db, "of", "why"), now // DAY * DAY
         why = str(kept.get("why", ""))
-        ids = {row[0].removeprefix(_OURS) for row in db.execute("SELECT place FROM read_words WHERE place GLOB 'reading *'")}
-        replacements = review_replacement.retained(state, ids)
-        if of == (of := f"{midnight:.0f} {kept.get('of', 0)} {neighbours_list.digest(replacements)} {why}".strip()):
+        verdicts = {place.removeprefix(_OURS): yes for place, yes in db.execute("SELECT place, yes FROM read_words WHERE place GLOB 'reading *'")}
+        replacements = review_replacement.retained(state, verdicts.keys())
+        refused = _refused_sources(state, replacements, [id_ for id_, yes in verdicts.items() if not yes])
+        if of == (of := f"assigned {midnight:.0f} {kept.get('of', 0)} {neighbours_list.digest([replacements, refused])} {why}".strip()):
             return {}
         rows = _valid([_word(row) for row in db.execute(_WORDS)], replacements)
-    said: dict[bool, list[Any]] = {True: [], False: []}
+    orders = _assignments(state, rows, replacements | refused)
+    said: dict[bool, Row] = {part: {"words": [], "assignments": {}} for part in (True, False)}
     for w in rows:
         w = w if older_read.safe(w.unit) else w._replace(unit="")
         with suppress(ValueError, TypeError):
-            said[w.at >= midnight].append(neighbours_list.said_of(w.row()))
-    if lost := len(rows) - len(said[True]) - len(said[False]):
+            part = said[w.at >= midnight]
+            part["words"].append(neighbours_list.said_of(w.row()))
+            if w.unit and _ours(w) and (id_ := w.place.removeprefix(_OURS)) in orders:
+                part["assignments"][id_] = orders[id_]
+    if lost := len(rows) - len(said[True]["words"]) - len(said[False]["words"]):
         why = why or f"{lost} words can't be passed on"
-    return {READ: {"of": of, "why": why, "words": said[True]}, READ_BEFORE: {"words": said[False]}}
+    return {READ: {"of": of, "why": why, **said[True]}, READ_BEFORE: said[False]}
 
 
 def fails(state: Path, exc: Exception, now: float) -> None:
@@ -208,7 +270,10 @@ def heard(state: Path, now: float) -> tuple[list[Word], list[Silent]]:
     with migration_view.opened(store(state)) as db:
         kept: Row = migration_view.kept(db, "cursor", "why") if db else {}
         words += [_word(row) for row in db.execute(_WORDS)] if db else []
-    words = _valid(words, _retained(state, words))
+    replacements = _retained(state, words)
+    words = _valid(words, replacements)
+    refused = _refused_sources(state, replacements, [w.place.removeprefix(_OURS) for w in words if not w.yes and _ours(w)])
+    words = _assigned(words, _assignments(state, words, replacements | refused), here)
     last = kept.get("cursor", {}).get("at", 0.0)
     if why := kept.get("why") or ("" if now - last < LATE_S else f"it has not looked since {clock(last)}" if last else "it has never looked"):
         missing.append(Silent(here, "this machine", why, itself=True))
@@ -227,7 +292,8 @@ def heard(state: Path, now: float) -> tuple[list[Word], list[Silent]]:
             said[part.machine][part.name] = part.said.get("why", "")
             if part.machine != here:
                 name = names.get(part.machine, (part.machine, 0))[0]
-                words += [_word(row, part.shift, name) for row in part.said["words"]]
+                remote = [_word(row, name) for row in part.said["words"]]
+                words += _assigned(remote, part.said.get("assignments", {}), part.machine, part.shift)
     for id_, (name, at) in names.items():
         if id_ == here:
             continue

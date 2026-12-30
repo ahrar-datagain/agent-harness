@@ -84,6 +84,7 @@ class Said(NamedTuple):
             {(x.who, x.unit, x.stops) for x in reads.stops},
             {(x.lead, x.unit, bool(x.target), x.joined) for x in reads.plans},
             {(x.place, x.line, x.nth, x.yes, x.ids) for x in self.words},
+            reads.answered(),
             {(name, bool(why)) for name, why in world.machines.items()},
             bool(world.trouble),
             {(name, itself) for name, (_, itself) in self.silent.items()},
@@ -137,26 +138,34 @@ def _offered(r: readings.Reading, offer: Row, required: str, now: float) -> bool
 
 def _returns(
     reads: readings.Known, words: Sequence[who_read.Word], current: neighbours_list.World, required: str, pending: set[tuple[str, str]]
-) -> dict[tuple[str, str], _Marks]:
+) -> dict[tuple[str, str], tuple[_Marks, frozenset[str]]]:
     world = reads.world
     raw = defaultdict[str, set[who_read.Word]](set)
     for w in words:
         if w.place.startswith("reading ") and w.at > 0:
-            raw[w.place].add(w._replace(at=0))
+            raw[w.place].add(w._replace(at=0, order=()))
     seen = {r.id: r for r in reads.readings}
+    issued = {word.order.id: word.order for word in words if word.order}
     reported = Counter(r.id for r in reads.readings)
-    result = dict[tuple[str, str], _Marks]()
+    result = dict[tuple[str, str], tuple[_Marks, frozenset[str]]]()
     for writer, (shift, data) in world.readings.items():
         previous = dict[threads.Address, readings.Reading]()
         proven = dict[str, readings.Reading]()
+        fixes = defaultdict[threads.Address, set[str]](set)
         marks = defaultdict[threads.Address, list[tuple[str, tuple[str, ...]]]](list)
         copies = Counter(row["id"] for row in data.get("returns", ()))
         unnamed = {row["id"] for row in data.get("readings", ()) if not row.get("target")}
         for row in sorted(data.get("returns", ()), key=lambda one: one["at"]):
             order = readings.reported(writer, row, shift)
             old = previous.get(order.reader)
-            previous[order.reader] = order
             known = seen.get(order.id)
+            past = issued.get(order.id)
+            original = order.lead
+            lead = who_hears.brought(world, order.writer, order.lead, order.when, unit=order.unit, tip=order.tip)
+            order = order._replace(lead=lead)
+            previous[order.reader] = order
+            if past and (past.writer, past.lead, past.repo, past.at, past.completed) != (order.writer, original, order.repo, order.at, row["ended"]):
+                continue
             if known and order._replace(found=known.found, why=known.why, ticket=known.ticket) != known:
                 continue
             name = "" if writer == world.here else world.told[writer][0]
@@ -187,7 +196,7 @@ def _returns(
                 if (
                     old.id not in proven
                     or old.ended > order.handed
-                    or (old.repo, old.unit, old.lead, old.writer) != (order.repo, order.unit, order.lead, order.writer)
+                    or (old.repo, old.unit, world.now(old.lead), old.writer) != (order.repo, order.unit, world.now(order.lead), order.writer)
                     or order.round != readings.rounds(old) + 1
                 ):
                     continue
@@ -198,8 +207,12 @@ def _returns(
                 if links:
                     marks[order.reader].append((order.tip, tuple(number for number, _, _ in links)))
             proven[order.id] = order
-            if (writer, order.id) in pending and order.state == readings.GO and marks[order.reader]:
-                result[writer, order.id] = tuple(marks[order.reader])
+            if order.state == readings.FIX:
+                fixes[order.reader].add(order.id)
+            else:
+                if (writer, order.id) in pending:
+                    result[writer, order.id] = tuple(marks[order.reader]), frozenset(fixes[order.reader])
+                fixes[order.reader].clear()
     return result
 
 
@@ -219,11 +232,11 @@ def _linked(state: Path, reads: readings.Known, words: Sequence[who_read.Word], 
         peers = places_linked.routes(paths.resolve(), current, ways)
         required = goes_on.required()
         reported = {(m, row["id"], row["tip"]) for m, (_, data) in world.readings.items() for row in data.get("readings", ()) if row.get("target")}
-        heard = {w._replace(at=0) for w in words if w.place.startswith("reading ") and w.at > 0}
+        heard = {w._replace(at=0, order=()) for w in words if w.place.startswith("reading ") and w.at > 0}
         by_id = {r.id: r for r in reads.readings}
-        prior = dict[str, list[readings.Reading]]()
+        prior = defaultdict[str, set[str]](set)
         for no, go in reads.answered():
-            prior.setdefault(go, []).append(by_id[no])
+            prior[go].add(no)
 
         def confirmed(r: readings.Reading) -> bool:
             writer = r.writer[0]
@@ -245,15 +258,20 @@ def _linked(state: Path, reads: readings.Known, words: Sequence[who_read.Word], 
                 continue
             if not 0 <= world.at - world.listed.get(writer, 0) < neighbours.SILENT_S:
                 continue
-            before = prior.get(r.id, [])
-            original = min(before, key=lambda old: old.when, default=r)
-            marks = returns.get((writer, r.id), ())
-            if not marks and (thread != readings.OURS + original.id or (writer, original.id) in marked):
-                continue
+            before = prior[r.id]
             if r.round != len(before) + 1 or not confirmed(r):
                 continue
-            if any(old.reader != r.reader or old.writer != r.writer or old.state != readings.FIX or not confirmed(old) for old in before):
-                continue
+            marks, verified = returns.get((writer, r.id), ((), frozenset[str]()))
+            if before - by_id.keys():
+                if verified != frozenset(before):
+                    continue
+            else:
+                active = [by_id[id_] for id_ in before]
+                original = min(active, key=lambda old: old.when, default=r)
+                if not marks and (thread != readings.OURS + original.id or (writer, original.id) in marked):
+                    continue
+                if any(old.reader != r.reader or old.writer != r.writer or old.state != readings.FIX or not confirmed(old) for old in active):
+                    continue
             if _offered(r, current.offers[machine], required, world.at):
                 found[x, r.repo, r.id, r.reader, r.model] = marks
         return found
@@ -264,7 +282,7 @@ def said(state: Path, now: float, tips: Collection[str] = ()) -> Said:
     world = desk.world(state, threads.machine())
     words, unheard = who_read.heard(state, now)
     refused = {one.rpartition("..")[2] for x in words if not x.yes for one in x.ids}
-    reads = readings.known(state, world, now, refused | {*tips} | {x.tip for x in world.lines if x.ready and x.tip})
+    reads = readings.known(state, world, now, refused | {*tips} | {x.tip for x in world.lines if x.ready and x.tip}).with_history(words)
     silent = {x.machine: (x.why, x.itself) for x in unheard} | {name: (why, True) for name, why in world.lost.items()}
     missing = frozenset(
         tip
@@ -284,7 +302,7 @@ def to_read(
     new = {x: part for x, part in live.between(root, piece.base, piece.tip).items() if x == piece.tip or x in piece.older}
     words, _ = who_read.known(state, now)
     its = Said(reads.world, reads, who_read.with_verdicts(words, reads), {})
-    answers = who_read.answers(state, root, [*new], [piece.base], its.verdicts(), now, lets_in=True, answered=reads.answered())
+    answers = who_read.answers(state, root, [*new], [piece.base], its.verdicts(), now, lets_in=True, answered=reads.with_history(words).answered())
     needed = {
         x: tuple(part.files) if len(part.parents) == 2 else ()
         for x, part in new.items()

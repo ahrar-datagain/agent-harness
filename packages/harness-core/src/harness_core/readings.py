@@ -9,7 +9,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
@@ -30,6 +30,7 @@ from harness_core.threads import Address
 
 if TYPE_CHECKING:
     from harness_core.places import Place
+    from harness_core.who_read import Word
 
 OPEN: Final = "open"
 GO: Final = "go"
@@ -141,6 +142,28 @@ _WEIGHED: Final = re.compile(rf"\b({'|'.join(ALL_WEIGHTS)})\b", re.IGNORECASE)
 _NAME: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 
 
+class Assignment(NamedTuple):
+    id: str
+    writer: Address
+    lead: Address
+    repo: str
+    unit: str
+    tip: str
+    state: str
+    at: float
+    completed: float
+    shift: float
+    replacement: str
+
+    @property
+    def when(self) -> float:
+        return self.at + self.shift
+
+    @property
+    def ended(self) -> float:
+        return self.completed + self.shift
+
+
 class Reading(NamedTuple):
     id: str
     writer: Address
@@ -220,6 +243,7 @@ class Known:
     waits: dict[tuple[Address, str], str] = field(default_factory=dict[tuple[Address, str], str])
     repositories: dict[tuple[Address, str], set[_HandIn]] = field(default_factory=dict[tuple[Address, str], set[_HandIn]])
     successors: dict[str, list[Row]] = field(default_factory=dict[str, list[Row]])
+    retained: tuple[Assignment, ...] = ()
 
     def of(self, tip: str, writer: Address | None = None) -> Reading | None:
         return self.tips.get((tip, writer))
@@ -294,23 +318,44 @@ class Known:
         ]
         return sorted(its, key=lambda one: one.when)
 
+    def with_history(self, words: Sequence[Word]) -> Known:
+        active = {one.id for one in self.readings}
+        copies = Counter(word.place for word in words)
+        retained = list[Assignment]()
+        for word in words:
+            if (past := word.order) and past.id not in active and copies[word.place] == 1:
+                lead = who_hears.brought(self.world, past.writer, past.lead, past.when, unit=past.unit, tip=past.tip)
+                if all(lead):
+                    retained.append(past._replace(lead=lead))
+        return replace(self, retained=tuple(retained))
+
     def answered(self) -> set[tuple[str, str]]:
-        now, given = self.world.now, dict[str, set[str]]()
-        before = defaultdict[tuple[str, str, Address], list[Reading]](list)
-        its = [one for one in self.readings if one.state in (GO, FIX) and one.ended and not (one.state == GO and one.replacement == "invalid")]
-        counts = Counter(one.id for one in its)
-        prior = {one.id: one for one in its if counts[one.id] == 1}
-        for one in sorted(its, key=lambda one: one.when):
-            there = before[one.repo, one.unit, now(one.lead)]
+        before = defaultdict[tuple[str, str, Address], list[Reading | Assignment]](list)
+        prior = dict[str, str]()
+        answered = set[tuple[str, str]]()
+        orders: list[Reading | Assignment] = [*self.readings, *self.retained]
+        copies = Counter(one.id for one in orders)
+        issued = dict[str, Reading | Assignment]()
+        for one in sorted(orders, key=lambda one: one.when):
+            if one.state not in (GO, FIX) or not one.ended or copies[one.id] != 1 or (one.state == GO and one.replacement == "invalid"):
+                continue
+            there = before[one.repo, one.unit, self.world.now(one.lead)]
             if one.replacement:
-                last = prior.get(one.replacement)
-                if not last or last.ended > one.when or last.repo != one.repo or last.writer[0] != one.writer[0] or last.id not in given:
+                last = issued.get(one.replacement)
+                if last and (last.repo != one.repo or last.writer[0] != one.writer[0] or last.ended > one.when or last.when >= one.when):
                     last = None
             else:
                 last = next((x for x in reversed(there) if x.ended <= one.when), None)
-            given[one.id] = {last.id, *given[last.id]} if last and last.state == FIX else set()
+            issued[one.id] = one
+            if last and last.state == FIX:
+                prior[one.id] = last.id
+                if one.state == GO:
+                    fix = last.id
+                    while fix:
+                        answered.add((fix, one.id))
+                        fix = prior.get(fix, "")
             there.append(one)
-        return {(no, one.id) for one in its if one.state == GO for no in given[one.id]}
+        return answered
 
     def taken_over(self) -> dict[Address, str]:
         now, last = self.world.now, dict[Address, Reading]()
@@ -373,7 +418,9 @@ def _returns(db: sqlite3.Connection, rows: Sequence[Row]) -> list[Row]:
         one["found"], one["why"], one["mends"] = [], "", cast(list[str], numbers)
         wanted.update((one["repo"], number) for number in one["mends"])
         history.append(one)
-    if not wanted:
+    active = {row["id"] for row in rows}
+    returning = {one["reader"] for one in history if one["state"] == FIX and one["id"] not in active}
+    if not wanted and not returning:
         return []
     ask = """SELECT f.repo, f.number, f.reading, f.weight, f.tip, f.writer, f.reader, f.at, length(trim(f.what))
                FROM json_each(?) k CROSS JOIN reading_findings f ON f.repo = k.value ->> 0 AND f.number = k.value ->> 1"""
@@ -384,7 +431,6 @@ def _returns(db: sqlite3.Connection, rows: Sequence[Row]) -> list[Row]:
         if not size or not source or (source["repo"], source["tip"], source["thread"], source["reader"], source["ended"]) != (repo, tip, writer, reader, at):
             id_ = ""
         links[repo, number].append((id_, weight))
-    returning = set[str]()
     for one in history:
         evidence = list[list[str]]()
         for number in one["mends"]:
