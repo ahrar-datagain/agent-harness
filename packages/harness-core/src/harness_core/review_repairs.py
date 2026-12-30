@@ -209,11 +209,15 @@ def _follow(its: Known, hand: Hand, marks: Marks, orders: list[tuple[Source, Rea
     corrections = [oid for oid, names in marks.items() if source.number in names]
     counts = Counter(x.id for x in its.readings)
     ids = {key for x in (earlier.order, refused, current) for key in (x.id, x.reader[1].removeprefix(readings.OURS))}
-    reviewed = its.reviewed.get((hand.thread, current.tip), {})
+    reviewed = its.reviewed.get((hand.thread, current.tip))
+    project_name = its.issuer_projects.get(refused.id)
     if (
         current.replacement != refused.id
         or any(counts[key] > 1 for key in ids)
-        or reviewed != {oid: list(marks[oid]) for oid in (earlier.first, earlier.second)}
+        or not reviewed
+        or not reviewed.project_id
+        or not project_name
+        or reviewed.mends != {oid: list(marks[oid]) for oid in (earlier.first, earlier.second)}
         or (current.writer, current.unit, current.lead, current.ticket) != (refused.writer, refused.unit, refused.lead, refused.ticket)
         or current.reader in (current.writer, current.lead, refused.reader, earlier.order.reader)
         or not current.found
@@ -226,7 +230,7 @@ def _follow(its: Known, hand: Hand, marks: Marks, orders: list[tuple[Source, Rea
         or corrections[0] not in {hand.tip, *hand.about["piece"]["older"]}
     ):
         return None
-    return current, earlier._replace(refused=refused, third=corrections[0])
+    return current, earlier._replace(refused=refused, third=corrections[0], project_name=project_name)
 
 
 def point(source: Source) -> str:
@@ -238,8 +242,10 @@ def resolve(its: Known, hand: Hand, marks: Marks | None, links: Mapping[Key, lis
         return Repair(why=UNKNOWN)
     older = set(hand.about["piece"]["older"])
     for tip in older:
-        covered = its.reviewed.get((hand.thread, tip))
-        if covered and len(covered) == 2 and covered.keys() <= older and any(marks.get(oid) != names for oid, names in covered.items()):
+        if not (reviewed := its.reviewed.get((hand.thread, tip))):
+            continue
+        covered = reviewed.mends
+        if len(covered) == 2 and covered.keys() <= older and any(marks.get(oid) != names for oid, names in covered.items()):
             return Repair(why=UNKNOWN)
     needed = [names for oid, names in marks.items() if not (prior := its.of(oid)) or prior.state != GO]
     numbers = {number for names in needed for number in names}

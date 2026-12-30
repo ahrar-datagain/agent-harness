@@ -277,7 +277,12 @@ def answered(ask: Row, state: Path | None = None) -> Row:
                 if name not in assigned or asked != run or (project, ask["repo"]) not in projects:
                     return {}
                 lead, called, since = assigned[name]
-                if not 0 < since <= order.began or digest([lead, called, ask["repo"]]) != expected:
+                assignment = [lead, called, ask["repo"]]
+                if ask.get("replacement") == id_:
+                    if ordinal != 1 or name != readings.OURS + id_:
+                        return {}
+                    assignment.append(digest([id_, project, threads.one_line(title, 80), answer]))
+                if not 0 < since <= order.began or digest(assignment) != expected:
                     return {}
             if id_ in seen:
                 found[id_] = []
@@ -358,6 +363,7 @@ class _Proof(NamedTuple):
     earlier: str
     included: tuple[str, ...]
     same_day: str = ""
+    project_name: str = ""
 
 
 def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mapping[str, tuple[str, _Hand, float]]) -> dict[str, _Proof]:
@@ -417,7 +423,9 @@ def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mappi
                 parts = prompt.split("\n\n")
                 if title and len(parts) == 12:
                     same_day = digest([machine, repo, order, origin, called, title, parts[0], f"Asked: {piece.asked}", parts[6], parts[7]])
-            found[id_] = _Proof(digest([machine, repo, order, origin, called, folder, prompt]), earlier, tuple(piece.older), same_day)
+            found[id_] = _Proof(
+                digest([machine, repo, order, origin, called, folder, prompt]), earlier, tuple(piece.older), same_day, known[writer, project, folder]
+            )
     return found
 
 
@@ -428,6 +436,8 @@ def recover(
     marks: Mapping[Key, Marks],
     links: Mapping[Key, list[Source]],
     there: Callable[[str, Row], Row],
+    *,
+    issuer_projects: dict[str, str] | None = None,
 ) -> dict[Key, list[Source]]:
     requested: defaultdict[Key, set[str]] = defaultdict(set)
     for hand in hands:
@@ -531,14 +541,18 @@ def recover(
                 if id_ in confirmed:
                     verified_order = issued[id_]
                     source = source._replace(
-                        evidence=digest([source.evidence, verified_order.stamp]), earlier=verified_order.earlier, included=verified_order.included
+                        evidence=digest([source.evidence, verified_order.stamp]),
+                        earlier=verified_order.earlier,
+                        included=verified_order.included,
                     )
+                    if issuer_projects is not None and verified_order.earlier:
+                        issuer_projects[id_] = verified_order.project_name
                 result[repo, number].append(source)
     return result
 
 
 def history(
-    state: Path, old: readings.Reading, hand: readings.Hand, now: float, there: Callable[[str, Row], Row], *, paired: bool = False, replacement: bool = False
+    state: Path, old: readings.Reading, hand: readings.Hand, now: float, there: Callable[[str, Row], Row], *, paired: bool = False, replacement: str = ""
 ) -> str:
     machine, thread = old.reader
     sql = _ORDERS + " AND r.reader = ?3 ORDER BY r.at, r.id"
@@ -568,7 +582,11 @@ def history(
             return ""
         if rows[-1][0] != old.id or not (called := neighbours.name_here(state)) or machine not in kept_messages.places(state):
             return ""
-        request["assignment"] = digest([join(old.writer), called, old.repo])
+        assignment = [join(old.writer), called, old.repo]
+        if replacement:
+            request["replacement"] = old.id
+            assignment.append(replacement)
+        request["assignment"] = digest(assignment)
     reply = there(machine, {"do": "reader-stands", "readers": [], "evidence": request}).get("evidence", {})
     if (
         reply.get("assignment") != request.get("assignment")

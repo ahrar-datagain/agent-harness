@@ -38,19 +38,21 @@ def _hand(hand: Hand) -> str:
 
 def _continued(state: Path, its: Known, hand: Hand, repair: Repair, earlier: readings.Earlier, old: Reading, there: Callable[[str, Row], Row]) -> str:
     refused = earlier.refused
-    if not refused or old.replacement != refused.id or not old.receipt:
+    reviewed = its.reviewed.get((hand.thread, old.tip))
+    if not refused or old.replacement != refused.id or not old.receipt or not reviewed or not reviewed.project_id or not earlier.project_name:
         return ""
     machine, name = old.reader
     record = there(machine, {"do": "reader-stands", "readers": [[name, readings.mark(old.id)]]}).get("readers", {}).get(name, {})
     if record.get("receipt") != old.receipt or record.get("status") != "completed" or record.get("began") != old.began:
         return ""
     answer = record.get("answer", "")
-    points = [review_repairs.point(s) for s in review_repairs.findings(old, its.world.projects.get(old.reader, ""), answer)]
+    points = [review_repairs.point(s) for s in review_repairs.findings(old, earlier.project_name, answer)]
     if len(points) != 1 or points[0] not in repair.points:
         return ""
     first = review_evidence.history(state, earlier.order, hand, its.world.at, there, paired=True)
     second = review_evidence.history(state, refused, hand, its.world.at, there, paired=True)
-    previous = review_evidence.history(state, old, hand, its.world.at, there, replacement=True)
+    replacement = digest([old.id, reviewed.project_id, earlier.project_name, answer])
+    previous = review_evidence.history(state, old, hand, its.world.at, there, replacement=replacement)
     if not first or not second or not previous:
         return ""
     prior = "\n".join(p for p in repair.points if p != points[0])
@@ -324,7 +326,7 @@ def verify(db: sqlite3.Connection, rows: Collection[Row], reviewed: readings.Rev
             one["receipt"] = digest(grant)
             if reviewed is not None and one["state"] == FIX and grant["state"] == FIX:
                 marks: dict[str, list[str]] = hand.about["piece"].get("mends") or {}
-                reviewed[writer, tip] = {oid: numbers for oid, numbers in marks.items() if numbers}
+                reviewed[writer, tip] = readings.ReviewedHand(grant.get("project", ""), {oid: numbers for oid, numbers in marks.items() if numbers})
 
 
 def retained(state: Path, ids: Collection[str]) -> dict[str, str]:

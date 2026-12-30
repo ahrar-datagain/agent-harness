@@ -559,10 +559,12 @@ class _Go:
     def reads(self, hands: Collection[Hand]) -> None:
         world = desk.world(self.state, self.here)
         links, self.keep = review_repairs.sources(self.state, hands, self.marks)
+        issuer_projects: dict[str, str] = {}
         with suppress(*readings.broken()):
-            links.update(review_evidence.recover(self.state, world, hands, self.marks, links, self.there))
+            links.update(review_evidence.recover(self.state, world, hands, self.marks, links, self.there, issuer_projects=issuer_projects))
         tips = {one.tip for one in hands} | {source.tip for rows in links.values() for source in rows}
         self.its = readings.known(self.state, world, self.now, tips)
+        self.its.issuer_projects = issuer_projects
         independent = (
             review_repairs.separate(self.state, self.its) if any(ids for group in self.marks.values() for ids in group.values()) else set[review_repairs.Key]()
         )

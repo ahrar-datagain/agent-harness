@@ -231,7 +231,14 @@ class Read(NamedTuple):
 
 
 type _HandIn = tuple[str, Address, float, str]
-type Reviewed = dict[tuple[str, str], dict[str, list[str]]]
+
+
+class ReviewedHand(NamedTuple):
+    project_id: str
+    mends: dict[str, list[str]]
+
+
+type Reviewed = dict[tuple[str, str], ReviewedHand]
 
 
 @dataclass
@@ -245,7 +252,8 @@ class Known:
     repositories: dict[tuple[Address, str], set[_HandIn]] = field(default_factory=dict[tuple[Address, str], set[_HandIn]])
     successors: dict[str, list[Row]] = field(default_factory=dict[str, list[Row]])
     retained: tuple[Assignment, ...] = ()
-    reviewed: Reviewed = field(default_factory=dict[tuple[str, str], dict[str, list[str]]])
+    reviewed: Reviewed = field(default_factory=dict[tuple[str, str], ReviewedHand])
+    issuer_projects: dict[str, str] = field(default_factory=dict[str, str])
 
     def of(self, tip: str, writer: Address | None = None) -> Reading | None:
         return self.tips.get((tip, writer))
@@ -659,6 +667,7 @@ class Earlier(NamedTuple):
     second: str
     refused: Reading | None = None
     third: str = ""
+    project_name: str = ""
 
 
 class Repair(NamedTuple):
