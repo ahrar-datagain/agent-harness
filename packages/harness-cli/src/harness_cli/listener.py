@@ -132,6 +132,34 @@ def _save(config: paths.HarnessPaths, change: settings.Change) -> None:
         change.save()
 
 
+def _design_hook(config: paths.HarnessPaths, home: hooks.Destination, remove: bool) -> bool:
+    if home.provider != "claude" or not home.path.is_file():
+        return False
+    script = ".claude/hooks/require-design-skills.py"
+    if script.encode() not in home.path.read_bytes():
+        return False
+    event = "PreToolUse"
+    for prefix in ("/usr/bin/python3 -S", "python3"):
+        for path in (str(config.home / script), "~/" + script):
+            command = f"{prefix} {path}"
+            handler = {"type": "command", "command": command, "timeout": 10}
+            old = settings.Registration(
+                event,
+                (settings.compact(command),),
+                {"matcher": "Edit|Write|MultiEdit", "hooks": [handler]},
+            )
+            change = _change(config, home.path, "design", event, old)
+            if change.status == "current":
+                if remove:
+                    _save(config, change)
+                    _save(
+                        config,
+                        _change(config, home.path, "design", event, old, remove=True),
+                    )
+                return True
+    return False
+
+
 type Approval = Callable[[], review_hooks.CodexHooks]
 
 
@@ -178,6 +206,7 @@ def enter(
     for feature, event in GONE[home.provider]:
         old = _old(home.provider, feature, event)
         _save(config, _change(config, home.path, feature, event, old, remove=True))
+    _design_hook(config, home, remove=True)
     return ""
 
 
@@ -225,6 +254,8 @@ def check(
         wanted = _wanted(config, home)
         new = [ev for ev, asks in wanted.items() if _change(config, home.path, "listener", ev, asks).status != "current"]
         old = [f"{one} {ev}" for one, ev in GONE[home.provider] if _change(config, home.path, one, ev, _old(home.provider, one, ev), remove=True).existing]
+        if _design_hook(config, home, remove=False):
+            old.append("require-design-skills.py")
         says = approval() if home.provider in review_hooks.ASKS_A_PERSON and not new else review_hooks.CodexHooks()
         waits = _not_approved(config, home.path, wanted, says) if home.provider in review_hooks.ASKS_A_PERSON and not new else []
     except (*PROBLEMS, HarnessError) as exc:

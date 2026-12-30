@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 from zoneinfo import ZoneInfo
 
-from harness_core import needs, unsaid
+from harness_core import needs, skill_advice, unsaid
 from harness_core.migration_view import Reads
 
 type Row = dict[str, Any]
@@ -40,6 +40,7 @@ class Ask(NamedTuple):
     spent: int
     deadline: float
     later: list[Callable[[], str]]
+    skills: skill_advice.Request
     goes_on: bool = False
     ready: Callable[[], None] = lambda: None
     cut: Callable[[str], object] = str
@@ -47,7 +48,7 @@ class Ask(NamedTuple):
     map_if_slow: Callable[[str], None] | None = None
 
 
-def calls(ask: Ask) -> Iterator[Row]:
+def calls(ask: Ask, *, original: bool = False) -> Iterator[Row]:
     if ask.provider == "codex":
         yield ask.payload
         return
@@ -58,7 +59,7 @@ def calls(ask: Ask) -> Iterator[Row]:
             continue
         call = cast(Row, row)
         said = call.get("tool_response")
-        if call.get("tool_name") == "Bash":
+        if not original and call.get("tool_name") == "Bash":
             text = said if isinstance(said, str) else json.dumps(said)
             asked = call.get("tool_input")
             asked = cast(Row, asked) if isinstance(asked, dict) else {}
@@ -319,16 +320,30 @@ def _thread(ask: Ask) -> str:
 
 
 def _written(ask: Ask) -> str:
-    from harness_core import inbox, paths, radar, rules_lead, rules_source, said_once
+    from harness_core import inbox, paths, radar, rules_lead, rules_source, said_once, where_order
 
+    data = ask.payload
+    if ask.event in ("UserPromptSubmit", "PreInvocation", "SessionStart"):
+        ask.skills.prompt(data, _thread(ask))
+        return ""
+    changed: list[str] = []
     if ask.provider == "antigravity":
-        data = ask.payload
         if radar.tool_failed(data):
             return ""
-        folder = data.get("cwd") or data["workspacePaths"][0]
-        changed = radar.edited_paths(inbox.guard_input(data, True, Path(folder)))
+        tool = data["toolCall"]
+        if tool["name"] in ("write_file", "edit_file"):
+            changed = radar.edited_paths(inbox.guard_input(data, True, Path(where_order.folder(data))))
+        result = data.get("result", data.get("toolResponse", data.get("tool_response")))
+        ask.skills.tool(tool["name"], tool["args"], changed, result)
     else:
-        changed = [one for call in edits(ask) if not radar.tool_failed(call) for one in radar.edited_paths(call)]
+        for call in calls(ask, original=True):
+            response = call.get("tool_response")
+            if radar.tool_failed(call) or isinstance(response, str) and response.startswith("<tool_use_error>"):
+                continue
+            names = radar.edited_paths(call)
+            changed.extend(names)
+            if isinstance(given := call.get("tool_input"), dict):
+                ask.skills.tool(call["tool_name"], cast(Row, given), names, response)
     if not changed:
         return ""
     files = dict.fromkeys(changed)
@@ -609,6 +624,7 @@ _CAPTAINS: Final = ("captains", _captains)
 _RECEIPT: Final = ("captains", _receipt)
 _PROMPT: Final = (
     _NEXT[0],
+    _RULES,
     _CAPTAINS,
     *_NEXT[1:],
     ("leads", _leads),
@@ -629,6 +645,7 @@ _TURN: Final = (
 )
 _BEGIN: Final = (
     ("leads", _leads),
+    _RULES,
     _CAPTAINS,
     ("checks", _checks),
     ("begins", _begins),
@@ -687,6 +704,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     },
     "antigravity": {
         "PreInvocation": (
+            _RULES,
             _CAPTAINS,
             _SAME,
             ("checks", _checks),
@@ -725,6 +743,7 @@ def load() -> None:
 
     stays.load()
     config = paths.resolve()
+    skill_advice.load(config.home)
     if neighbours.store(config.state).is_file():
         with unsaid.noted("captains"), neighbours.writing(config.state, 0.1) as db:
             neighbours_list.keep_roles(db, time.time())
@@ -764,6 +783,8 @@ def _names(event: str, payload: Row) -> None:
     session = payload.get("session_id")
     if event == "SessionEnd" or os.environ.get("T3CODE_THREAD_ID") or not isinstance(session, str):
         return
+    if event == "SessionStart" and payload.get("source") == "compact":
+        _NAMED.pop(session, None)
     if session not in _NAMED:
         with suppress(OSError, sqlite3.Error, HarnessError):
             if thread := t3_runs.thread_of("codex", session):
@@ -818,6 +839,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
         spent,
         head.get("deadline", float("inf")),
         [],
+        skill_advice.Request(head.get("skills", ())),
         head.get("goes_on", False),
         lambda: says({"ready": True}),
         cut,
@@ -852,6 +874,23 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
             more["routed"] = ask.routed
         row: Row = {"part": name, "said": text, "more": more}
         says({**row, "ms": round(_spent() - began, 3)})
+        if part is _written:
+            if ask.skills.need or ask.skills.read or ask.skills.results:
+                began = _spent()
+                with unsaid.noted("skills"):
+                    for key, page in ask.skills.pages(paths.resolve().home).items():
+                        says(
+                            {
+                                "part": "skills",
+                                "page": key,
+                                "said": page,
+                                "more": {},
+                                "ms": round(_spent() - began, 3),
+                            }
+                        )
+                        began = _spent()
+            if provider == "antigravity" and event == "PostToolUse" and payload.get("toolCall", {}).get("name") == "run_command":
+                break
         if part is _captains and event != "SessionStart" and time.monotonic() >= ask.deadline:
             ask.ready()
     if ask.later:

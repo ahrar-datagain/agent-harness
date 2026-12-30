@@ -14,6 +14,7 @@ STATES: Final = frozenset("begins commands compact faults leads migrations other
 HELPS: Final = frozenset({"picture", "where"})
 WHOLE: Final = frozenset({"picture"})
 CLOCK: Final = "clock"
+SKILL: Final = "skill/"
 CLOCK_S: Final = 300
 ONCE: Final = "\x02"
 EVERY: Final = "\x01"
@@ -66,6 +67,7 @@ class _Heard:
     last: float
     clock: float = 0.0
     lines: dict[str, str] = field(default_factory=dict[str, str])
+    skills: set[str] = field(default_factory=set[str])
 
     def new(self, line: str) -> bool:
         topic, _, said = line.rpartition(ABOUT)
@@ -86,6 +88,15 @@ class Told:
     def begins(self, who: Who) -> None:
         self.changed |= self.of.pop(who, None) is not None
 
+    def learned(self, who: Who) -> set[str]:
+        heard = self.of.get(who)
+        return heard.skills.copy() if heard else set()
+
+    def read(self, who: Who, skill: str, now: float) -> None:
+        heard = self._heard(who, now)
+        heard.skills.add(skill)
+        heard.last, self.changed = now, True
+
     def says(
         self,
         who: Who,
@@ -102,7 +113,10 @@ class Told:
         while rest:
             part, text = rest[0]
             before = heard.lines.copy()
-            if part == CLOCK:
+            skill = part.startswith(SKILL)
+            if skill:
+                said = "" if part.partition(".")[0] in heard.skills or part in heard.skills else text
+            elif part == CLOCK:
                 said = text if turn or not 0 <= now - heard.clock < CLOCK_S else ""
                 heard.clock = now if said else heard.clock
             else:
@@ -112,6 +126,9 @@ class Told:
                 heard.lines = before
                 break
             if said:
+                if skill:
+                    heard.skills.add(part.removesuffix(".end"))
+                    part = "skills"
                 out.append((part, said))
             if needs:
                 goes = True
@@ -138,7 +155,7 @@ class Told:
         known = self.of.get(who)
         lasts = SILENT_S if who[0].startswith(SILENT) else float("inf")
         if known is None or not who[0] or not 0 <= now - known.began < lasts:
-            known = _Heard(now, now)
+            known = _Heard(now, now, skills=known.skills if known else set())
             if who[0]:
                 self.of[who] = known
         return known
@@ -155,7 +172,7 @@ class Told:
         from harness_core import files
 
         if self.changed:
-            rows = [[*who, one.began, one.last, one.clock, one.lines] for who, one in self.of.items()]
+            rows = [[*who, one.began, one.last, one.clock, one.lines | dict.fromkeys(one.skills, "")] for who, one in self.of.items()]
             files.atomic_write(self.file, json.dumps(rows).encode(), durable=False)
             self.changed = False
 
@@ -163,7 +180,14 @@ class Told:
         try:
             rows: list[Any] = json.loads(self.file.read_bytes())
             self.of = {
-                (str(session), str(agent)): _Heard(float(began), float(last), float(clock), dict(lines)) for session, agent, began, last, clock, lines in rows
+                (str(session), str(agent)): _Heard(
+                    float(began),
+                    float(last),
+                    float(clock),
+                    {k: v for k, v in lines.items() if not k.startswith(SKILL)},
+                    {k for k in lines if k.startswith(SKILL)},
+                )
+                for session, agent, began, last, clock, lines in rows
             }
         except OSError, ValueError, TypeError, AttributeError:
             self.of = {}
@@ -172,6 +196,8 @@ class Told:
 def _waits(text: Text) -> int:
     if text[0] == "captains":
         return -1
+    if text[0].startswith(SKILL):
+        return 2 if "." in text[0] and not text[0].endswith(".0") else 0
     return (text[0] in STATES) + 2 * (text[0] in HELPS)
 
 

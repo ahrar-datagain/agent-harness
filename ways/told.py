@@ -7,12 +7,16 @@ import sqlite3
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlunsplit
 
 from invented import ENV, HOME, SHOP, git, harness, migration, note, put, shop, t3
 
 shop()
+skills = HOME / ".agents/skills"
+skills.mkdir(parents=True, exist_ok=True)
+(skills / "centaur").symlink_to(Path(__file__).resolve().parents[1] / "skills/centaur")
 store = t3(
     ("lead", "LEAD · the shop", ""),
     ("orders", "CAPTAIN · Orders · dispatch", "lead"),

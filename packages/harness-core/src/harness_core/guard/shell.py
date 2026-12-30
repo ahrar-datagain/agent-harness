@@ -50,6 +50,7 @@ def _scan(
     *,
     array: bool = False,
     literal: bool = False,
+    outputs: list[str] | None = None,
 ) -> tuple[list[tuple[list[str], str]], int]:
     commands: list[tuple[list[str], str]] = []
     args: list[str] = []
@@ -63,6 +64,8 @@ def _scan(
             return
         if redirect in ("<<", "<<-"):
             docs.append((word, redirect == "<<-"))
+        elif outputs is not None and redirect in (">", ">>"):
+            outputs.append(word)
         elif not redirect and not array:
             args.append(word)
         word = redirect = ""
@@ -374,6 +377,22 @@ def calls(command: str, folder: Path) -> Iterator[tuple[Path, list[str]]]:
             stack.append(cwd)
         elif op == ")" and stack:
             cwd = stack.pop()
+
+
+def written_files(text: str, writes: list[str]) -> None:
+    commands, _ = _scan(text, outputs=writes)
+    for words, _ in commands:
+        args, _ = _unwrap(words, None, locate=False)
+        if not args:
+            continue
+        tool = os.path.basename(args[0])
+        if tool in ("bash", "sh", "dash", "zsh", "ksh"):
+            if script := _script(args):
+                written_files(script, writes)
+        elif tool == "tee":
+            writes.extend(args[1:])
+        elif tool == "sed" and any(a.startswith("-i") for a in args[1:]):
+            writes.extend(args[2:])
 
 
 def literal_commands(text: str) -> list[list[str]]:

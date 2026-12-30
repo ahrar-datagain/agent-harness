@@ -102,7 +102,7 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
     },
     "antigravity": {
         "PreInvocation": Limit(soon=0.02, waits=5, says=True, late=True),
-        "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file|view_file|client_view_file|read_file|mcp_t3-code_tool_call)$"),
+        "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file|view_file|client_view_file|read_file|run_command|mcp_t3-code_tool_call)$"),
         "SessionStart": _START,
         "Stop": Limit(soon=0, waits=14),
         "PreToolUse": Limit(
@@ -173,6 +173,7 @@ class Asked:
     who: tuple[str, str]
     head: bytes
     body: bytes
+    began: float = 0
     texts: list[said_once.Text] = field(default_factory=list[said_once.Text])
     more: Row = field(default_factory=dict[str, Any])
     answered: bool = False
@@ -194,6 +195,14 @@ class Worker(NamedTuple):
     writes: asyncio.StreamWriter
 
 
+@dataclass
+class _Compaction:
+    started: bool = False
+    reported_at: float = 0
+    used: bool = False
+    kept: set[str] = field(default_factory=set[str])
+
+
 class Front:
     def __init__(self, config: paths.HarnessPaths, nurse: socket.socket, inherited: set[int]) -> None:
         self.config, self.nurse = config, nurse
@@ -203,6 +212,8 @@ class Front:
         self.late = defaultdict[tuple[str, str], list[tuple[float, str, str]]](list)
         self.routed = set[tuple[str, str]]()
         self.prompts = WeakValueDictionary[said_once.Who, Asked]()
+        self.summary = dict[said_once.Who, float]()
+        self.compacting = dict[said_once.Who, _Compaction]()
         self.news = dict[tuple[str, str], tuple[str, Reads]]()
         self.told = said_once.Told(folder(config.state) / "told.json")
         self.said = improve.Said(folder(config.state) / "texts.json")
@@ -315,7 +326,14 @@ class Front:
                             self.late[asked.who].append((time.time(), came, said))
                     if "said" not in row:
                         continue
-                    if came == "rules" and asked.provider == "antigravity":
+                    if page := row.get("page"):
+                        if not row["said"]:
+                            self._read(asked, page)
+                            continue
+                        if self._stale(asked):
+                            continue
+                        row["part"] = page
+                    if came in ("rules", "skills") and asked.provider == "antigravity" and asked.event == "PostToolUse":
                         late = True
                     if late and asked.who[0] and row["said"] and row["part"] not in ("clock", "captains"):
                         self.late[asked.who].append((time.time(), row["part"], row["said"]))
@@ -334,6 +352,72 @@ class Front:
         if self.there < WORKERS:
             await self.hire()
 
+    def _stale(self, asked: Asked) -> bool:
+        return asked.began < self.summary.get(asked.who, 0) or asked.event == "SessionStart" and asked.superseded
+
+    def _read(self, asked: Asked, page: str) -> None:
+        current = self.compacting.get(asked.who)
+        if current and 0 < current.reported_at < asked.began:
+            if not current.started:
+                current.kept.add(page)
+        elif asked.began < self.summary.get(asked.who, 0):
+            return
+        self.told.read(asked.who, page, time.time())
+
+    def _retained(self, who: said_once.Who, current: _Compaction) -> None:
+        if current.started:
+            now = time.time()
+            for page in current.kept:
+                self.told.read(who, page, now)
+            current.kept.clear()
+
+    async def _post(self, who: said_once.Who, began: float, summary: str) -> None:
+        from harness_core import skill_advice
+
+        current = self.compacting.get(who)
+        if current and current.started and current.reported_at and not current.used:
+            return
+        if not current or not current.started or current.reported_at:
+            current = self.compacting[who] = _Compaction()
+        current.reported_at = began
+        if summary:
+            kept = await asyncio.to_thread(skill_advice.retained, self.config.home, summary)
+            if self.compacting.get(who) is current:
+                current.kept.update(kept)
+                self._retained(who, current)
+
+    def _context(self, who: said_once.Who, event: str, body: bytes, began: float) -> None:
+        current = self.compacting.get(who)
+        if event != "SessionStart":
+            if not current:
+                return
+            if event in ("PreCompact", "SessionEnd"):
+                del self.compacting[who]
+            elif current.started:
+                current.used = True
+            elif event not in (STEP, "PreToolUse"):
+                del self.compacting[who]
+            elif not current.used:
+                self.compacting[who] = _Compaction(reported_at=current.reported_at, used=True)
+            return
+        if not (why := _SOURCE.search(body)) or why[1] == b"resume":
+            self.compacting.pop(who, None)
+            return
+        if why[1] == b"compact" and current and current.started and not current.used:
+            return
+        self.compacting.pop(who, None)
+        kept = [one for one in self.late.pop(who, ()) if not one[1].startswith(said_once.SKILL)]
+        if kept:
+            self.late[who] = kept
+        self.summary[who] = began
+        self.told.begins(who)
+        if why[1] == b"compact":
+            if not current or current.started:
+                current = _Compaction()
+            current.started, current.used = True, False
+            self.compacting[who] = current
+            self._retained(who, current)
+
     async def answer(
         self,
         event: str,
@@ -345,14 +429,19 @@ class Front:
         if provider == "antigravity" and event == "PreToolUse" and b"call_mcp_tool" in body and b"t3-code" not in body:
             return b"{}"
         began = time.monotonic()
-        session, agent = _who(body)
+        post = provider == "claude" and event == "PostCompact"
+        session, agent, summary = _reported(body) if post else (*_who(body), "")
         identity = session or env.get("T3CODE_THREAD_ID", "")
         if identity and provider != "claude":
             identity = f"{provider}:{identity}"
         who = (identity, agent)
         since = began - self.last[who] if who in self.last else None
-        if event == "SessionStart" and (why := _SOURCE.search(body)) and why[1] != b"resume":
-            self.told.begins(who)
+        if post and session:
+            await self._post(who, began, summary)
+        elif identity and not post:
+            self._context(who, event, body, began)
+        skills = self.told.learned(who)
+        skills.update(part.removesuffix(".end") for _, part, _ in self.late.get(who, ()) if part.startswith(said_once.SKILL))
         known = LIMITS if provider == "claude" and event in LIMITS else ASKS.get(provider, {})
         limit = known.get(event, Limit())
         begins = event == "UserPromptSubmit" or bool(_GEMINI_BEGINS.search(body, 0, 4096))
@@ -367,6 +456,7 @@ class Front:
             n=len(body),
             since=since,
             goes_on=who in self.told.of,
+            skills=sorted(skills),
             deadline=began + soon,
             news=bool(news),
         )
@@ -380,6 +470,7 @@ class Front:
             who,
             json.dumps(head).encode() + b"\n",
             body,
+            began=began,
             gone=gone,
             thread=env.get("T3CODE_THREAD_ID") or identity,
             window=window,
@@ -439,6 +530,9 @@ class Front:
         texts, rest = asked.texts, asked.more
         if not asked.limit.says:
             texts, rest = [], {}
+        stale = self._stale(asked)
+        if stale:
+            texts = [one for one in texts if not one[0].startswith(said_once.SKILL)]
         routed = rest.pop("routed", None)
         if asked.superseded:
             texts = [one for one in texts if one[0] != "captains"]
@@ -446,7 +540,7 @@ class Front:
             routed = False
             if asked.map_if_slow and not asked.gone():
                 texts = [("picture", asked.map_if_slow), *texts]
-        if asked.limit.says and asked.event not in _APART and asked.who[0] and not asked.superseded:
+        if asked.limit.says and asked.event not in _APART and asked.who[0] and not asked.superseded and not stale:
             late = self.late.pop(asked.who, [])
             if routed is not None:
                 if routed:
@@ -482,7 +576,7 @@ class Front:
             size = partial(self.said.size, asked.who, asked.thread, now=now)
             told, held = self.told.says(asked.who, texts, now, turn, room, size)
             if held:
-                self.late[asked.who] = [(now, *one) for one in held]
+                self.late[asked.who] = [(now, *one) for one in held] + self.late[asked.who]
             texts = self.said.lets(asked.who, asked.thread, told, now)
             self.told.left_out(asked.who, told, texts)
         if asked.provider == "antigravity":
@@ -612,6 +706,8 @@ class Front:
         self.checks.tidy(old)
         for who in [who for who, at in self.last.items() if at < old]:
             del self.last[who]
+            self.summary.pop(who, None)
+            self.compacting.pop(who, None)
             self.routed.discard(who)
             self.news.pop(who, None)
         if time.time() - self.began > LATE_KEPT_S:
@@ -690,6 +786,21 @@ class Front:
             for _ in range(WORKERS):
                 all_.create_task(self.hire())
             all_.create_task(self.look())
+
+
+def _reported(body: bytes) -> tuple[str, str, str]:
+    with suppress(ValueError, RecursionError):
+        raw: object = json.loads(body)
+        if isinstance(raw, dict):
+            data = cast(Row, raw)
+            session, agent = data.get("session_id"), data.get("agent_id")
+            if agent is None:
+                agent = ""
+            summary = data.get("compact_summary")
+            if data.get("hook_event_name") == "PostCompact" and isinstance(session, str) and isinstance(agent, str):
+                if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session) and re.fullmatch(r"[A-Za-z0-9_-]{0,128}", agent):
+                    return session, agent, summary if isinstance(summary, str) else ""
+    return "", "", ""
 
 
 def _who(body: bytes) -> tuple[str, str]:
