@@ -1,0 +1,5 @@
+{
+  "python": "3.15.3",
+  "uv": "0.14.0",
+  "agents": "attrs babel bcrypt boto3 certifi chardet charset-normalizer click colorama cryptography defusedxml deprecated distro dnspython docutils httplib2 httpx idna imageio importlib-metadata jinja2 jsonpatch jsonschema lxml markdown-it-py markupsafe more-itertools msgpack netaddr numpy openpyxl packaging pandas pdf2image pdfplumber pexpect pikepdf pillow pip platformdirs psutil pygments pyjwt pyopenssl pyparsing pypdf pypdfium2 pyserial pytesseract python-dateutil python-docx python-magic python-pptx pytz pyyaml reportlab requests rich setuptools six typing-extensions urllib3 wheel wrapt xlsxwriter"
+}

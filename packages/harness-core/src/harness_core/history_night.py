@@ -1,13 +1,3 @@
-"""Whether the daily text is kept up, the line about it at every session start, and the timer of the nightly run.
-
-`health` is the one answer. It needs no timer, so it also notices a timer that is off and a machine that was.
-
-Where the daily text has settings, every session begins with one line (`line`): that there is such a text, up to which
-night, and how to search it. Agents come upon it that way without a person who tells them. The same line says when no night
-went well, and from the second one on it asks the session to tell its user. It holds times, counts and reasons, never a
-title or a word of any text. Nothing is sent to anybody.
-"""
-
 import shlex
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -23,14 +13,10 @@ from harness_core.user_timer import environment, folder, quoted
 
 __all__ = ["Health", "apply", "health", "judge", "line", "remove", "timer", "units"]
 
-# One night and the time its retries take. After another one, a person has to know.
 _LATE: Final = timedelta(hours=26)
 _ASKS: Final = timedelta(hours=50)
-# Two clocks, or one that is set right, differ by less. A time further ahead is wrong.
 _AHEAD: Final = timedelta(minutes=10)
 
-# These say that the settings or what lies in the folder are damaged. A run stops at them as well. Every other error is
-# the reader's own, a sandbox for example, and says nothing about the night.
 _DAMAGED: Final = (
     "history_config_invalid",
     "history_dir_not_empty",
@@ -41,26 +27,20 @@ _DAMAGED: Final = (
     "history_zone_unset",
 )
 
-# Every other night ends in the same way, until a person does something.
 _WAITING_IS_NO_HELP: Final = ("history_secrets_lost", "t3_run_schema")
 
-type Verdict = Literal[
-    "off", "new", "running", "good", "stopped", "late", "died", "failed", "unknown"
-]
+type Verdict = Literal["off", "new", "running", "good", "stopped", "late", "died", "failed", "unknown"]
 _BAD: Final = ("late", "died", "failed")
 
 
 class Health(NamedTuple):
     state: Verdict
     what: str = ""
-    # The last good night, in the owner's zone.
     good: datetime | None = None
-    # Whether it has lasted so long that a person has to know.
     asks: bool = False
 
     @property
     def bad(self) -> bool:
-        """``stopped`` is not bad: somebody ended the last run, and the next one goes on."""
         return self.state in _BAD
 
 
@@ -74,7 +54,6 @@ def health(now: datetime | None = None) -> Health:
         config = settings()
         state = look(config)
         found = judge(config, state, now)
-        # What the last run said comes first. It may have stopped at the list too.
         if state and not found.asks:
             try:
                 Known(config.secrets, state.secrets)
@@ -85,10 +64,7 @@ def health(now: datetime | None = None) -> Health:
                 return found._replace(state="failed", what=what, asks=True)
         return found
     except HarnessError as exc:
-        if (
-            exc.code == "history_zone_unset"
-            and not paths.resolve().history_toml.exists()
-        ):
+        if exc.code == "history_zone_unset" and not paths.resolve().history_toml.exists():
             return Health("off")
         if exc.code not in _DAMAGED:
             what = f"How the nightly run went cannot be read from here: {exc.code}. This says nothing about the night."
@@ -102,13 +78,9 @@ def _shut(where: object) -> str:
 
 
 def judge(config: Settings, state: State | None, now: datetime | None = None) -> Health:
-    """The same for a state that was read already."""
     now = datetime.now(UTC) if now is None else now
     run = state.run if state else {}
-    began, ended, good = (
-        datetime.fromisoformat(run[name]) if run.get(name) else None
-        for name in ("began", "ended", "good")
-    )
+    began, ended, good = (datetime.fromisoformat(run[name]) if run.get(name) else None for name in ("began", "ended", "good"))
 
     def shown(when: datetime) -> str:
         return f"{when.astimezone(config.zone):%-d %b %H:%M}"
@@ -135,8 +107,7 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
         what = f"Something else changed {n} file{'s'[: n > 1]} of the text, so what was said there since is missing. Bring each back, or remove it to have it written again."
         return Health("failed", what, whole, asks=True)
     if good is None and not began and now - _set_up() <= _LATE:
-        # The first night has not come yet.
-        return Health("new", "The first run comes tonight. Until then there is nothing to find.")  # fmt: skip
+        return Health("new", "The first run comes tonight. Until then there is nothing to find.")
     if good is None or now - good > _LATE:
         since = f"since {shown(good)}" if good else "yet"
         what = f"No run was started {since}. Does anything start it?"
@@ -151,34 +122,19 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
     return Health("good", "", whole)
 
 
-# --- the line at session start -------------------------------------------------------------------------------------
-
-
 def line(*, now: datetime | None = None) -> str:
-    """One line for the start of every session and for a hand-off, or nothing where there are no settings or the text is
-    not for whoever asks. Settings that cannot be read are said. What starts the nightly run does not matter: on a Mac
-    it is not systemd."""
     with suppress(HarnessError):
         if not settings().may_read():
             return ""
     found = health(now)
-    if found.state in ("off", "new"):
-        return ""
-    since = f" up to {found.good:%-d %b %H:%M}" if found.good else ""
-    text = (
-        f"History: what was said in T3, Codex and Claude is plain text{since}. Look there before you ask your user again: "
-        '`harness history find "a phrase" word`.'
-    )
     if found.state == "unknown":
-        return f"{text} {found.what} If other sessions say so too, tell your user."
+        return f"History: {found.what} If other sessions say so too, tell your user."
     if not found.bad:
-        return text
+        return ""
     if found.asks:
-        return f"{text} {found.what} Tell your user: what Claude deletes before the next good run is lost. `harness history status` says more."
-    return f"{text} {found.what} The next run tries again."
+        return f"History: {found.what} Tell your user: what Claude deletes before the next good run is lost. `harness history status` says more."
+    return f"History: {found.what} The next run tries again."
 
-
-# --- the timer -----------------------------------------------------------------------------------------------------
 
 _NIGHTLY: Final = user_timer.Timer(
     "history",
@@ -187,7 +143,6 @@ _NIGHTLY: Final = user_timer.Timer(
 
 
 def units() -> dict[str, str]:
-    """The timer and its service. They call the installed program, so an update needs no new files."""
     config, chosen = paths.resolve(), settings()
     harness = config.home / ".local/bin/harness"
     hour = f"{chosen.nightly:%H:%M}:00 {chosen.zone.key}"
@@ -198,7 +153,6 @@ def units() -> dict[str, str]:
         f"ExecStart={quoted(str(harness))} history write --gives-way\n{environment()}"
         "Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax=4G\n"
         "TimeoutStartSec=2h\nTimeoutStopSec=3min\n"
-        # 1 is a run that ended with something to look at, 2 a wrong command. Neither gets better by itself.
         "Restart=on-failure\nRestartSec=20min\nRestartPreventExitStatus=1 2\n"
     )
     timer = (
@@ -214,19 +168,14 @@ def timer() -> Literal["none", "old", "elsewhere", "off", "ok"]:
 
 
 def apply() -> None:
-    """Write the timer and switch it on. Again changes nothing."""
     if not runs_from_installed(paths.resolve(), Path(__file__)):
         raise HarnessError("history_not_installed")
     _NIGHTLY.apply(units())
 
 
 def remove() -> bool:
-    """Switch the timer off and remove it, also without any settings."""
     return _NIGHTLY.remove()
 
 
 def shown() -> str:
-    return "\n".join(
-        f"# {shlex.quote(str(folder() / name))}\n{text}"
-        for name, text in units().items()
-    )
+    return "\n".join(f"# {shlex.quote(str(folder() / name))}\n{text}" for name, text in units().items())

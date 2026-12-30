@@ -14,8 +14,8 @@ where applicable. Preserve permissions, data boundaries and explicit scope.
 ## Migrate by interaction
 
 1. Find the existing component, alternate implementations and current owners.
-   `harness ux inventory --patterns PATTERNS --root ROOT` gives counts. Add
-   `--paths` only in a private review. See the [example catalog](example/patterns.json).
+   Search for each of them by name and count the places. Keep the paths for a
+   private review.
 2. Distinguish an approved pattern from a justified special case, a legacy
    surface to improve and a deprecated choice to avoid in new work. Confirm
    in the rendered experience. Never replace every table on a text match.

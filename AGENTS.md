@@ -1,99 +1,17 @@
-# Agent Harness — Repository Map
+# Agent Harness
 
-Keep this file short (~100 lines). Put deep specs in `docs/` and enforce recurring
-invariants mechanically in `sensors.py` and `verify-changed`.
+Project leads forward the owner's words immediately to the subject captain.
+If none is assigned, start a visible captain first. Captains direct writers and verify work.
 
-## Core Principles
+After [setup](README.md#what-the-machine-needs), find commands with `harness --help` and `harness COMMAND --help`.
+Search [docs](docs/) with `git grep -il 'topic' -- docs/`. For replaying agent instructions see `harness bench --help`.
+Before adding a helper, run [`harness where "what you need"`](docs/where.md). For file summaries use `harness where --files` if listed in help.
 
-- **Autonomy first, zero blocking `PreToolUse` guards.** Orient, warn, and provide fast
-  mechanical backpressure; never lock out agents or force the owner to rescue a workflow.
-- **One shared checkout, path-scoped work.** Commit and format by explicit path only
-  (`git add -- <paths>`). Never `git add -A`, `git reset --hard`, or `git checkout -- .`.
-- **Verify changed paths fast.** Run `harness verify-changed <paths>` during iteration
-  and `harness land-check <paths>` before committing. Use clean `git archive` exports for
-  release gates and `harness leak scan` before pushing.
-- **No loops over rows.** Prove constant O(1) SQL / batched work at 1 vs. 1,000 items.
-- **At most 100 test files.** The 101st stops every test. A change needs none of its own, and one worth it goes into
-  [a file that is there](docs/release-check.md#at-most-100-test-files).
+- New parts must work across projects and answer the [five questions](docs/plan.md#five-questions-for-every-part).
+- Only the shell check may block at `PreToolUse`, solely for proven loss of uncommitted work in a shared checkout. Warn when uncertain.
+- Batch calls, including SQL. Prove equal counts for 1 and 1,000 items.
+- Compare old and new in use. Add new workflows to the [main ways](docs/ways.md) in `ways/`. Keep no tests.
 
-## What The Machine Needs
-
-- **Git 2.54.0 or newer** (`git --version`) and uv 0.13.7 or newer. If Git is older, update it yourself first:
-  [commands for macOS and Ubuntu](README.md#what-the-machine-needs). With an older Git `harness work done`
-  refuses.
-
-## Which Command When
-
-`harness --help` has one line for every command, and `harness COMMAND --help` says how to call it. What they don't say is when:
-
-- **Before new work:** `harness work place` says [who already holds it and which machine has room](docs/neighbours.md#before-a-thread-is-opened-harness-work-place).
-- **Before you open a ticket, or when a reader's report is there:** `harness work add FILE` puts each finding [into the ticket where it belongs](docs/work-tickets.md#what-was-found-harness-work-add).
-- **Before you ask a person** for a password, a key or a fact: `harness vault list`. [They may have given it already](docs/vault.md).
-- **Before you decide something again:** `harness memory find QUESTION` with [a few related words](docs/memory.md). What was said, word for word: `harness history find`.
-- **A new migration:** `harness migration next` gives [the number](docs/migrations.md). Never count yourself.
-- **A heavy command:** `harness run --limit TIME -- COMMAND` waits for [room on this machine](docs/room.md).
-- **On another machine, or longer than your turn:** `harness handed run` instead of `ssh … nohup`, `systemd-run` or a loop that waits for a file. [Its end comes back by itself](docs/handed-out.md).
-- **A commit that isn't here:** `harness radar who --commit COMMIT --get` [brings it](docs/neighbours.md#a-commit-from-another-machine---get). Your own commits [go to one place by themselves](docs/commits.md).
-- **Before you hand in:** `harness reach` shows [the places where your rule may be missing](docs/reach.md).
-- **Ready, stuck, or the owner's word is needed:** `harness desk say`. [Your lead reads it](docs/desk.md), and "ready" [brings the reader](docs/readings.md).
-- **The owner asks "what is open?":** `harness desk open`, [in any thread](docs/owner-words.md).
-
-## Where Code Lives
-
-The first line of every module says what it is for:
-
-```sh
-git grep -n -m1 '^"""' -- '*/src/*.py'                     # all of them
-git grep -n -m1 -i '^""".*migration' -- '*/src/*.py'       # one word
-```
-
-**Look there before you write a helper.** Much of it is the one place for its rule: text from outside, credentials, Git in somebody's
-checkout, who hears of a thread, timers. Keep that first line true when you change what a module does. It is the only map.
-
-- `packages/harness-core/` is the library, `packages/harness-cli/` the commands, and the other packages are smaller parts. Tests are in
-  `tests/` and in each package.
-- `integrations/t3-delivery/` is the T3 delivery client, `skills/` the skills for all providers.
-
-## Deep Docs (Load On Demand)
-
-- Readiness, cleanup and local landing: [docs/parity.md](docs/parity.md)
-- Coordination & auto-forwarding: [docs/coordination.md](docs/coordination.md)
-- Places that a change may have forgotten, how good the list is and what it can't see: [docs/reach.md](docs/reach.md)
-- Where the pieces of a version meet, and who has to read that: [docs/seams.md](docs/seams.md)
-- Room for heavy work, and which machine has it: [docs/room.md](docs/room.md)
-- Moving a thread or a project to another machine: [docs/move.md](docs/move.md)
-- Models, their versions in use and task preferences: [docs/roster.md](docs/roster.md)
-- T3 delivery bridge: [integrations/t3-delivery/README.md](integrations/t3-delivery/README.md)
-- Leak & secret protection: [docs/protect-a-repository.md](docs/protect-a-repository.md)
-- Skill authoring & sync: [docs/adding-a-skill.md](docs/adding-a-skill.md)
-- Daily text of what was said: [docs/history.md](docs/history.md)
-- Scale advisory hooks: [docs/scale.md](docs/scale.md)
-- Work items, required ticket fields and refused ticket calls: [docs/work-tickets.md](docs/work-tickets.md)
-- What a close is worth and who is independent of an item: [docs/work-close.md](docs/work-close.md)
-- Notes found by asking, and which of them still hold: [docs/memory.md](docs/memory.md)
-- Everybody's migrations, what is red and what to do: [docs/migrations.md](docs/migrations.md)
-- Who works where, on all machines, and how they are told: [docs/neighbours.md](docs/neighbours.md)
-- Our own pull requests that somebody has forgotten: [docs/pull-requests.md](docs/pull-requests.md)
-- The one program that answers all hooks, what a step costs and how a new check goes in: [docs/listener.md](docs/listener.md)
-- Messages that wait in T3's queue, who reads them and when: [docs/waiting-messages.md](docs/waiting-messages.md)
-- The desk of a lead, and what may interrupt them: [docs/desk.md](docs/desk.md)
-- Who reads what is ready, and how the verdict comes back: [docs/readings.md](docs/readings.md)
-- What is handed out and how its end comes back: [docs/handed-out.md](docs/handed-out.md)
-- What the owner has said, and what became of it: [docs/owner-words.md](docs/owner-words.md)
-- The board for people, its page and what may stand there: [docs/board.md](docs/board.md)
-- Passwords, keys and facts that a person gives once: [docs/vault.md](docs/vault.md)
-- A finished walk on Colophon, and which files may go afterwards: [docs/walks.md](docs/walks.md)
-- Every commit on one machine for all, what it is called there and who may take it: [docs/commits.md](docs/commits.md)
-- Commits that Git loses while several fetch, and why to fetch with a name: [docs/git-packs.md](docs/git-packs.md)
-- The copy of unfinished work, what never goes in and what the list says: [docs/copies.md](docs/copies.md)
-- What is left of a clash: marks in a file, and answers that Git fills in unasked: [docs/clashes.md](docs/clashes.md)
-- Whose the disk is, when it is full and who hears of it: [docs/disk.md](docs/disk.md)
-
-## Release Gate (Before Refreshing Installed Runtime)
-
-1. `uv run harness verify-changed <touched paths>`
-2. `uv run harness land-check <touched paths>`
-3. `uv run harness leak scan --range origin/main..HEAD`
-4. `uv lock --check && uv run harness skills validate`
-5. Run [the full set of checks](docs/release-check.md) on that exact commit on one of our own machines. GitHub starts nothing by itself. When all of it is green, fast-forward `main` to that commit and install only from it.
-6. Build and verify wheels from a clean `git archive HEAD`. After activating the installed launcher, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks), confirm zero blocking registrations and verify provider trust.
+Format and commit by path only. Run `harness verify-changed PATHS` as you work and `harness land-check PATHS` before committing.
+Hand in for independent review with `harness desk say --ready`. Never merge by hand.
+Only the project lead with the owner's authorization may push or [release](docs/live.md) after [checking the exact commit](docs/release-check.md) on our machines.

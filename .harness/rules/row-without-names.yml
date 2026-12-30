@@ -1,0 +1,15 @@
+# Proven on c303c8cc029c, 29 Dec 2026 IST: 105 hits before it, 0 in the code of that day, 0 wrong.
+id: row-without-names
+language: python
+message: A row is written by the order of its columns. Once a newer harness has added one, this one can't write there any more.
+note: "Name them: `INSERT INTO t(a, b) VALUES(?, ?)`. Several versions share a store, for minutes at each release and for days in a worktree."
+files: ["packages/*/src/**"]
+ignores: ["**/where.py", "**/where_map.py", "**/where_rank.py", "**/review_hooks.py"]
+rule:
+  any:
+    - kind: concatenated_string
+    - kind: string
+      not:
+        inside:
+          kind: concatenated_string
+  regex: '(?i)\b(INSERT(\s+OR\s+\w+)?|REPLACE)\s+INTO\s+["`\[]?[\w{}.]+(\\n|["''`\]\s]|\b[frbu]+["''])*(VALUES|SELECT)\b'

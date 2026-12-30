@@ -1,0 +1,299 @@
+import math
+import re
+from collections import Counter, defaultdict
+from collections.abc import Collection, Mapping, Sequence
+from itertools import combinations
+from typing import Final, NamedTuple
+
+from harness_core import where_map, where_parts
+from harness_core.where_facts import CHANGES, MAKES, READS, REMOVES
+from harness_core.where_steps import CALL, EVENT, INSIDE, PAGE, ROUTE, Link, Step
+
+MOST: Final = 8
+FEWEST: Final = 3
+MAYBE, ALSO = 18, 5
+_LOOKS: Final = 2
+_SHARE: Final = 0.1
+MANY: Final = 20
+WRITES: Final = (MAKES, CHANGES, REMOVES)
+_CLEAR: Final = 0.25
+_FINE: Final = (1.0, 1.2, 1.4, 1.7, 2.0, 2.5, 3.0, 4.0)
+_ONLY_LOOKS: Final = 0.3
+
+
+_ALIKE: Final = 0.3
+
+
+_SAYS: Final = 0.3
+
+
+class Deed(NamedTuple):
+    doors: list[Step]
+    what: str
+    data: str
+    worth: float
+    writes: frozenset[str]
+    reads: frozenset[str]
+    makes: frozenset[str]
+    uses: int
+
+
+class Way(NamedTuple):
+    data: list[str]
+    deeds: list[Deed]
+    all_: list[Deed]
+    worth: float
+    maybe: list[Deed]
+    at: dict[str, int]
+
+
+def _telling(steps: Sequence[Step], whats: Collection[str]) -> dict[str, float]:
+    many = Counter(one for step in steps for one in {one for what in whats for one, w in step.does[what].items() if w > _CLEAR})
+    whole = math.log(max(len(steps), 3))
+    return {one: math.log(max(len(steps), 3) / n) / whole for one, n in many.items()}
+
+
+def _looks(step: Step) -> bool:
+    return step.kind == ROUTE and step.label.startswith(("GET ", "HEAD ", "OPTIONS "))
+
+
+def _named(label: str, one: str) -> float:
+    said = {word.removesuffix("s") for word in re.split(r"[^a-z0-9]+", where_map.apart(label).lower()) if len(word) > 2}
+    of = [word.removesuffix("s") for word in re.split(r"[^a-z0-9]+", where_map.apart(one).lower()) if len(word) > 2]
+    return 1 + sum(any(word == other or len(word) > 4 and other.startswith(word) for other in said) for word in of) / max(len(of), 1)
+
+
+def _about(step: Step) -> str:
+    if any(_named(step.label, one) > 1 for what in WRITES for one, w in step.does[what].items() if w > _CLEAR):
+        return ""
+    much, one = max(((_named(step.label, one), one) for one, w in step.does[READS].items() if w > _CLEAR), default=(1.0, ""))
+    return one if much > 1.4 else ""
+
+
+def deeds(steps: Sequence[Step], links: Sequence[Link]) -> list[Deed]:
+    writes, reads = _telling(steps, WRITES), _telling(steps, (READS,))
+    demand = Counter(one for step in steps for one, w in step.does[READS].items() if w > _CLEAR)
+    callers = Counter(link.b for link in links)
+    found = defaultdict[tuple[str, int] | int, list[tuple[float, bool, Step]]](list)
+    about: dict[int, str] = {}
+    for n, step in enumerate(steps):
+        only = _ONLY_LOOKS if _looks(step) else 1.0
+        some = [(w * writes.get(one, 1.0) * only * _named(step.label, one), step.by[what, one]) for what in WRITES for one, w in step.does[what].items()]
+        best, looks = max(some, default=(0.0, 0)), False
+        if best[0] < 0.2:
+            seen = [(w * reads.get(one, 1.0) * _named(step.label, one), step.by[READS, one]) for one, w in step.does[READS].items()]
+            if (other := max(seen, default=(0.0, 0)))[0] > 0.5 * best[0]:
+                best, looks = other, True
+        elif not looks and (named := _about(step)) and not _looks(step):
+            about[n] = named
+            best = best[0], n
+        if best[0] > 0.05:
+            found[best[1]].append((best[0], looks, step))
+    all_: list[Deed] = []
+    for place, some in found.items():
+        some.sort(key=lambda row: (row[2].kind in (CALL, EVENT), -callers[row[2].key], -row[0], row[2].key))
+        doors, looks = [step for *_, step in some], all(looks for _, looks, _ in some)
+        does: dict[str, dict[str, float]] = {what: {} for what in (*WRITES, READS)}
+        for what, row in does.items():
+            for step in doors:
+                for one, w in step.does[what].items():
+                    row[one] = row.get(one, 0.0) + w / len(doors)
+        high = max((w for what in WRITES for w in does[what].values()), default=0.0)
+
+        def rank(what: str, one: str, w: float) -> float:
+            much = w * w * math.log(2 + demand[one]) * _named(doors[0].label, one)
+            return much * 1.6 if what == MAKES else much * (0.2 + writes.get(one, 1.0) ** 2)
+
+        if looks or not high:
+            kinds = [(w * w * reads.get(one, 1.0) * math.log(2 + demand[one]) * _named(doors[0].label, one), READS, one) for one, w in does[READS].items()]
+        else:
+            kinds = [(rank(what, one, w), what, one) for what in WRITES for one, w in does[what].items() if w >= 0.5 * high]
+        _, what, one = (0.0, CHANGES, about[place]) if place in about else max(kinds)
+        clear = {what: frozenset(one for one, w in row.items() if w > _CLEAR) for what, row in does.items()}
+        wrote = frozenset[str]() if looks else clear[MAKES] | clear[CHANGES] | clear[REMOVES]
+        all_.append(
+            Deed(
+                doors,
+                what,
+                one,
+                max(w for w, *_ in some),
+                wrote,
+                clear[READS],
+                frozenset() if looks else clear[MAKES],
+                sum(callers[step.key] for step in doors),
+            )
+        )
+    return all_
+
+
+def _hang(all_: Sequence[Deed]) -> tuple[where_parts.Links, dict[tuple[str, str], float], Counter[str]]:
+    demand = Counter(one for deed in all_ for one in deed.reads - deed.makes)
+    many = Counter(one for deed in all_ for one in deed.writes)
+    whole = max(len(all_), 3)
+
+    def tells(of: Counter[str], one: str) -> float:
+        return math.log(whole / max(of[one], 1)) / math.log(whole)
+
+    links: where_parts.Links = defaultdict(float)
+    needs: dict[tuple[str, str], float] = defaultdict(float)
+    for deed in all_:
+        if deed.what == READS:
+            continue
+        for one in deed.reads - {deed.data}:
+            links[deed.data, one] += deed.worth * tells(demand, one) ** 2
+        for one in deed.writes - {deed.data}:
+            links[deed.data, one] += deed.worth * tells(many, one) ** 2
+        for made in deed.makes:
+            for one in deed.reads - deed.makes:
+                needs[made, one] += deed.worth * tells(many, made)
+    return links, needs, demand
+
+
+def _alike(data: Collection[str]) -> where_parts.Links:
+    words = {one: {word.removesuffix("s") for word in re.split(r"[^a-z0-9]+", where_map.apart(one).lower()) if len(word) > 2} for one in data}
+    having: dict[str, list[str]] = defaultdict(list)
+    for one in sorted(data):
+        for word in words[one]:
+            having[word].append(one)
+    found: where_parts.Links = defaultdict(float)
+    for some in having.values():
+        if 1 < len(some) <= max(4, len(data) // 4):
+            for one, other in combinations(some, 2):
+                found[one, other] += 1 / len(some)
+    return found
+
+
+def _in_order(some: Collection[str], needs: Mapping[tuple[str, str], float], demand: Counter[str]) -> list[str]:
+
+    def before(one: str, other: str) -> float:
+        a, b = needs.get((one, other), 0.0), needs.get((other, one), 0.0)
+        return (a - b) / (a + b + _SAYS)
+
+    left, found = sorted(some), list[str]()
+    while left:
+        first = min(left, key=lambda one: (round(sum(before(one, other) for other in left), 1), -demand[one], one))
+        found.append(first)
+        left.remove(first)
+    return found
+
+
+def _weight(deed: Deed, demand: Counter[str]) -> float:
+    kind = {MAKES: 1.5, CHANGES: 1.0, READS: 0.5, REMOVES: 0.4}[deed.what]
+    kind *= 0.4 if all(step.kind == EVENT for step in deed.doors) else 1.0
+    return math.sqrt(deed.worth) * kind * math.log(2 + demand[deed.data]) * (1 + math.log(1 + len(deed.doors) + deed.uses))
+
+
+_PARAMETER: Final = re.compile(r"/(?:\{[^/]*\}|\[[^/]*\]|:[^/]+)")
+
+
+def _needs_first(a: Deed, b: Deed) -> bool:
+    makes = {door.label.partition(" ")[2] for door in a.doors if door.label.startswith("POST ")}
+    asks = {door.label.rpartition(" ")[2] for door in b.doors if door.kind in (PAGE, ROUTE)}
+    return any(one[: hit.start()] in makes for one in asks for hit in _PARAMETER.finditer(one))
+
+
+def _before(a: Deed, b: Deed, at: Mapping[str, int], calls: Collection[tuple[str, str]]) -> float:
+    says = 1.0 * len(a.makes & (b.reads | b.writes) - b.makes)
+    says += 1.0 if a.data in b.reads and a.data not in b.makes and a.what == MAKES else 0.0
+    says += 1.5 * any((one.key, other.key) in calls for one in a.doors for other in b.doors)
+    says += 1.5 * _needs_first(a, b)
+    if a.data != b.data and at.get(a.data, 0) < at.get(b.data, 0):
+        says += 0.6
+    if a.data == b.data and _WHEN[a.what] < _WHEN[b.what]:
+        says += 0.8
+    if _WHEN[a.what] < 2 <= _WHEN[b.what]:
+        says += 2.0
+    return says
+
+
+_WHEN: Final = {MAKES: 0, CHANGES: 1, READS: 2, REMOVES: 3}
+
+
+def _proved(a: Deed, b: Deed, calls: Collection[tuple[str, str]]) -> bool:
+    return _needs_first(a, b) or any((one.key, other.key) in calls for one in a.doors for other in b.doors)
+
+
+def in_order(some: Sequence[Deed], at: Mapping[str, int], calls: Collection[tuple[str, str]], told: bool = False) -> list[Deed]:
+    many = len(some)
+
+    def much(n: int, m: int) -> float:
+        if n == m:
+            return 0.0
+        return (n < m) + 1.6 * many * _proved(some[n], some[m], calls) if told else _before(some[n], some[m], at, calls)
+
+    says = [[much(n, m) for m in range(many)] for n in range(many)]
+    best: dict[int, tuple[float, tuple[int, ...]]] = {0: (0.0, ())}
+    for done in range(1, 1 << many):
+        rows: list[tuple[float, tuple[int, ...]]] = []
+        for last in range(many):
+            if done >> last & 1:
+                before, order = best[done & ~(1 << last)]
+                rows.append((before + sum(says[one][last] for one in order), (*order, last)))
+        best[done] = max(rows, key=lambda row: (round(row[0], 6), [-n for n in row[1]]))
+    return [some[n] for n in best[(1 << many) - 1][1]]
+
+
+def _story(
+    some: Collection[str], mine: Sequence[Deed], needs: Mapping[tuple[str, str], float], demand: Counter[str], calls: Collection[tuple[str, str]]
+) -> Way:
+    order = _in_order(some, needs, demand)
+    at = {one: n for n, one in enumerate(order)}
+    left = sorted(mine, key=lambda deed: deed.doors[0].key)
+    much = {id(deed): _weight(deed, demand) for deed in mine}
+    chosen: list[Deed] = []
+    of, both = Counter[str](), Counter[tuple[str, str]]()
+    looks = 0
+
+    def worth(deed: Deed) -> float:
+        return much[id(deed)] * 0.6 ** of[deed.data] * 0.5 ** both[deed.what, deed.data]
+
+    while left and len(chosen) < MOST:
+        best = max(left, key=worth)
+        left.remove(best)
+        if best.what == READS and looks == _LOOKS or best.what == REMOVES and len(mine) > MOST:
+            continue
+        looks += best.what == READS
+        of[best.data] += 1
+        both[best.what, best.data] += 1
+        chosen.append(best)
+    more = sorted((deed for deed in mine if deed not in chosen), key=lambda deed: (-worth(deed), deed.doors[0].key))
+    return Way(order, in_order(chosen, at, calls), list(mine), sum(much.values()), [*chosen, *more][:MAYBE], at)
+
+
+def _also(ways: Sequence[Way], all_: Sequence[Deed], demand: Counter[str]) -> list[Way]:
+    found: list[Way] = []
+    for way in ways:
+        made = {deed.data for deed in way.deeds if deed.what == MAKES}
+        if not made:
+            found.append(way)
+            continue
+        main = max(sorted(made), key=lambda one: demand[one])
+        mine = {id(deed) for deed in way.all_}
+        others = [deed for deed in all_ if id(deed) not in mine and main in deed.reads]
+        others.sort(key=lambda deed: (-_weight(deed, demand), deed.doors[0].key))
+        found.append(way._replace(maybe=[*way.maybe, *others[:ALSO]]))
+    return found
+
+
+def ways(steps: Sequence[Step], links: Sequence[Link]) -> list[Way]:
+    all_ = deeds(steps, links)
+    pairs, needs, demand = _hang(all_)
+    handed = {one for deed in all_ for one in deed.writes} & {one for deed in all_ for one in deed.reads}
+    pairs = {pair: w for pair, w in pairs.items() if w > 0 and handed.issuperset(pair)}
+    near = where_parts.around(pairs, handed)
+    for (one, other), w in _alike(handed).items():
+        near[one][other] = near[other][one] = near[one].get(other, 0.0) + _ALIKE * w
+    calls = {(link.a, link.b) for link in links if link.by != INSIDE}
+    found: list[Way] = []
+    for fine in _FINE:
+        found = []
+        for some in where_parts.groups(near, fine):
+            mine = [deed for deed in all_ if deed.data in some]
+            if len(mine) >= FEWEST and any(deed.what == MAKES for deed in mine):
+                found.append(_story(some, mine, needs, demand, calls))
+        most = max((len(way.all_) for way in found), default=0)
+        if most <= max(3 * MOST, _SHARE * len(all_)):
+            break
+    found = [way for way in found if len(way.deeds) >= FEWEST]
+    found.sort(key=lambda way: (-way.worth, way.data[0]))
+    return _also(found[:MANY], all_, demand)

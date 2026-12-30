@@ -1,5 +1,3 @@
-"""Bind mapped tests to the live files outside their target tree."""
-
 import hashlib
 import os
 import stat
@@ -22,9 +20,7 @@ class Snapshot:
     digest: str
     scope: str
     head: bytes = b""
-    files: dict[str, bytes] = field(
-        default_factory=dict[str, bytes], compare=False, repr=False
-    )
+    files: dict[str, bytes] = field(default_factory=dict[str, bytes], compare=False, repr=False)
     issue: str = ""
     path: str = ""
 
@@ -35,11 +31,7 @@ class Snapshot:
         return f"{domain}:{self.scope}:{key}"
 
     def changes(self, other: Snapshot) -> set[str]:
-        return {
-            name
-            for name in self.files.keys() | other.files.keys()
-            if self.files.get(name) != other.files.get(name)
-        }
+        return {name for name in self.files.keys() | other.files.keys() if self.files.get(name) != other.files.get(name)}
 
 
 def _records(data: bytes) -> list[bytes]:
@@ -57,8 +49,6 @@ class _Incomplete(ValueError):
 
 
 def _status(repo: Path, targets: set[str]) -> tuple[bytes, dict[str, bytes]]:
-    # Expanding renames binds both the removed and the added path. Porcelain v2
-    # includes index identity even for a staged edit hidden by another local edit.
     rows = parity.read(
         repo,
         "status",
@@ -96,7 +86,6 @@ def _status(repo: Path, targets: set[str]) -> tuple[bytes, dict[str, bytes]]:
         if not name or Path(name).is_absolute() or ".." in Path(name).parts:
             raise ValueError("invalid Git path")
         if name not in targets:
-            # A staged deletion and an untracked replacement can share a path.
             changes[name] = changes.get(name, b"") + info + b"\0"
     if not head:
         raise ValueError("missing Git status header")
@@ -130,7 +119,6 @@ def _contents(path: Path) -> bytes:
 
 
 def without_git(folder: Path) -> bool:
-    """Whether `capture` calls this folder plain. A `.git` that is broken or closed is not the same as none."""
     try:
         (folder / ".git").lstat()
     except FileNotFoundError:
@@ -145,7 +133,6 @@ def capture(
     targets: Sequence[str],
     loaders: set[str],
 ) -> Snapshot:
-    """One status and one ignored-name query, independent of the number of paths."""
     phase = "Git metadata or status is unavailable"
     problem = ""
     try:

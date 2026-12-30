@@ -1,0 +1,13 @@
+{id: part.comment, language: python, rule: {kind: comment}}
+---
+{id: part.comment, language: go, rule: {kind: comment}}
+---
+{id: part.comment, language: bash, rule: {kind: comment}}
+---
+{id: part.comment, language: css, rule: {any: [{kind: comment}, {kind: js_comment}]}}
+---
+{id: part.comment, language: typescript, rule: {kind: comment}}
+---
+{id: part.comment, language: tsx, rule: {any: [{kind: comment}, {kind: jsx_expression, regex: '^\{\s*((//[^\n]*\n|/\*([^*]|\*+[^*/])*\*+/)\s*)+\}$'}]}}
+---
+{id: part.comment, language: javascript, rule: {any: [{kind: comment}, {kind: jsx_expression, regex: '^\{\s*((//[^\n]*\n|/\*([^*]|\*+[^*/])*\*+/)\s*)+\}$'}]}}

@@ -1,16 +1,3 @@
-"""At the shared place: what is known here of a commit, and the commit itself for whoever wants it.
-
-Another machine starts this over ssh (`shared_get`). It asks once, and gets the list that `harness radar who --commit` has
-here, with the names under which the machines have sent the commit, and the threads that work there.
-
-**What somebody may have is decided here, by who asks, and never by what is asked for.** It is what lies under a name that is
-meant for this caller (`_meant`), with all that lies before it. A number or a name in a question only chooses from that.
-All else that this repository holds is not there for whoever asks: T3's own snapshots, the stash, what no name has. Only then
-Git hands out the commits that were chosen, and it knows no others (`shared_git`).
-
-Nothing changes here for any of it.
-"""
-
 import os
 import re
 import signal
@@ -25,6 +12,7 @@ from harness_core import (
     machines,
     neighbours,
     neighbours_list,
+    own_changes,
     parity,
     paths,
     radar,
@@ -35,35 +23,28 @@ from harness_core import (
     who_has,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import OID
 
 type Row = dict[str, Any]
 type Threads = Mapping[tuple[str, str], list[Row]]
-"""The open threads of all machines, by machine and branch."""
 
 VERSION: Final = 1
+LINES: Final = "published"
 LIMIT_S: Final = 900
-"""How long one who has come may stay, with all that Git hands out."""
 _WORDS: Final = 50
 _MOST: Final = 5
 _ORDER: Final = (shared.HEADS, shared.OPEN)
-_BRANCHES: Final = "refs/heads/"
 _PUBLISHED: Final = "refs/remotes/"
 _ALL: Final = (f"{shared.AREA}/", *shared.GOES, _PUBLISHED)
-"""Nothing else of what a repository holds is meant for anybody."""
 NUMBER: Final = re.compile(r"[0-9a-f]{4,64}")
 
 
 class _Asked(NamedTuple):
     words: dict[str, list[str]]
-    """What was asked for, each with the commit, or the two ends of a range, as numbers or names."""
     repos: dict[str, Row]
-    """The repositories of the other machine, as `shared.about` describes them."""
 
 
 def called(word: str, me: str) -> str:
-    """`big:fix/totals` is that branch of that machine, by the name that it has on the machine `me`. So is
-    `big:refs/harness/open/shop-1a2b` the open work of that folder. Of a range each end can be one, and everything else stays
-    as it is."""
 
     def one(end: str) -> str:
         machine, colon, rest = end.partition(":")
@@ -75,7 +56,6 @@ def called(word: str, me: str) -> str:
 
 
 def _here_called(ref: str, me: str) -> str:
-    """What is `refs/shared/big/heads/x` for all others is only `refs/heads/x` on `big` itself."""
     name = shared.named(ref)
     if not name or name.over or name.machine != me:
         return ref
@@ -99,7 +79,7 @@ def give(config: paths.HarnessPaths) -> int:
         shared.say(1, said)
         at = shared.hear(0).get("store")
     except shared.No, BrokenPipeError:
-        return 0  # Whoever only asks goes now.
+        return 0
     if isinstance(at, int) and 0 <= at < len(offers):
         store, commits = offers[at]
         with shared_git.offer(config, store, commits, 0, 1) as git:
@@ -109,7 +89,6 @@ def give(config: paths.HarnessPaths) -> int:
 
 
 def _question(asked: Row) -> _Asked:
-    """What was asked, if it has the form that we write. What it means is another question."""
     words, repos = asked.get("words"), asked.get("repos")
     if not isinstance(words, dict) or not isinstance(repos, dict):
         raise shared.No("the question can't be read")
@@ -128,49 +107,77 @@ def _question(asked: Row) -> _Asked:
     return found
 
 
-def _answer(
-    config: paths.HarnessPaths, said: Row, offers: list[tuple[Path, list[str]]]
-) -> Row:
-    if said.get("v") != VERSION:
+def _existing(repo: Path, tips: dict[str, str], asked: Row) -> Row:
+    raw, log = asked.get("existing", {}), asked.get("logs", {})
+    if not isinstance(raw, dict) or not isinstance(log, dict):
+        raise shared.No("the list of existing names can't be read")
+    other = cast(Row, raw)
+    known = {name: other[name] for name in tips.keys() & other.keys()}
+    if not all(isinstance(oid, str) and OID.fullmatch(oid) for oid in known.values()):
+        raise shared.No("the list of existing names can't be read")
+    copies = shared.copied_lines(repo, known, cast(Row, log))
+    rest = {name: oid for name, oid in known.items() if tips[name] != oid and name not in copies}
+    here = set(own_changes.here(repo, set(rest.values())))
+    here -= shared_take.outside(repo, here, tips.values())
+    compare = {name: oid for name, oid in rest.items() if oid in here}
+    behind = {name: ahead for name, (oid, ahead, _) in shared.distances(repo, compare).items() if tips[name] == oid}
+    return {"copies": copies, "behind": behind}
+
+
+def _answer(config: paths.HarnessPaths, said: Row, offers: list[tuple[Path, list[str]]]) -> Row:
+    if said.get("v") not in (VERSION, LINES):
         raise shared.No("its harness has another version of this")
     asked = _question(said)
     found: Row = {"unread": [], "shut": [], "many": [], "repos": []}
     who, here = _here(config, said, asked.repos, found["shut"])
+    if said["v"] == LINES:
+        lines: Row = {}
+        for key, repo in here.items():
+            try:
+                wanted = shared.line_names(repo)
+                names = shared.tracking(repo, *wanted, "refs/heads/main")
+                if "refs/remotes/origin/main" in names or "refs/heads/main" in names:
+                    wanted.discard("refs/remotes/origin/master")
+                tips = {name: names[name] for name in wanted if names.get(name)}
+                known = own_changes.here(repo, set(tips.values()))
+                if set(tips.values()).difference(known):
+                    found["unread"].append(key)
+                    continue
+                extra = _existing(repo, tips, asked.repos[key])
+                lines[key] = {"store": len(offers), "tips": tips, **extra}
+                offers.append((repo, [*tips.values()]))
+            except HarnessError, OSError:
+                found["unread"].append(key)
+        return {**found, "lines": lines}
     of: dict[Path, list[tuple[str, Path]]] = {}
     for name, repo in here.items():
-        ws = radar.canonical_workspace(radar.resolve_workspace(repo, config=config))
+        ws = radar.canonical_workspace(radar.resolve_workspace(repo))
         of.setdefault(ws, []).append((name, repo))
     listings: list[tuple[Path, Row]] = []
     meant: dict[Path, dict[str, str]] = {}
     for ws, repos in of.items():
         for name, repo in repos:
-            # harness: allow-loop-io a few questions for each repository of that workspace
             meant[repo] = _meant(config, repo, who)
             ends = _chosen(config, repo, asked.words, meant[repo], found["many"])
             if who or ends.keys() != asked.words.keys():
-                # A name that Git leaves out can have it too, and nobody may take the silence for a no.
                 found["unread"] += _lost(repo)
             if not ends:
                 continue
             key = receipts.canonical_repo_key(repo, ws)
             only = {key: meant[repo]}
-            listed = who_has.listing(config, ws, [*ends.values()], only=only)
+            listed = who_has.listing(ws, [*ends.values()], only=only)
             for one in listed["repos"]:
                 one |= {"repo": name, "ends": ends, "store": len(offers)}
                 listings.append((repo, one))
-                offers.append(
-                    (repo, [end.rpartition("..")[2] for end in ends.values()])
-                )
+                offers.append((repo, [end.rpartition("..")[2] for end in ends.values()]))
             if who:
                 found["unread"] += listed["unread"]
                 found["shut"] += listed["shut"]
     if who:
         sent(config, listings, meant)
-    else:
-        # Only the repository goes there, and no word on who works in it.
-        bare: Row = {"said": [], "made_on": "", "on": [], "under": ""}
-        for _, one in listings:
-            one["blocks"] = [{**block, **bare} for block in one["blocks"]]
+    bare: Row = {} if who else {"made_on": "", "on": [], "under": ""}
+    for _, one in listings:
+        one["blocks"] = [{**block, **bare, "said": []} for block in one["blocks"]]
     return {**found, "repos": [one for _, one in listings]}
 
 
@@ -180,16 +187,13 @@ def _here(
     asked: Mapping[str, Row],
     shut: list[str],
 ) -> tuple[str, dict[str, Path]]:
-    """Which of our own machines asks, and which repositories here are those that it means.
-
-    Every other one is without a name and can only have our own repository. It gets the same answer whatever else it asks
-    for, so nobody learns from that what lies here. A client's commit never goes to a machine that is not in `[machines]`
-    here."""
     try:
         who = shared.caller(config, said)
     except shared.Later:
         raise
     except shared.No:
+        if said.get("v") == LINES:
+            raise
         kept: object = files.read_state(config.state / "checkout.json", default={})
         at = cast(Row, kept).get("path") if isinstance(kept, dict) else None
         if not isinstance(at, str):
@@ -200,10 +204,10 @@ def _here(
             raise
         return "", dict.fromkeys(asked, own)
     here: dict[str, Path] = {}
+    index = shared.index(config, {str(row.get("first")) for row in asked.values()})
     for name, about in asked.items():
         try:
-            # harness: allow-loop-io one search for each repository of that workspace
-            repo = shared.find(config, about)
+            repo = shared.find(config, about, index)
         except shared.No as no:
             shut.append(str(no))
             continue
@@ -215,7 +219,6 @@ def _here(
 
 
 def _lost(repo: Path) -> list[str]:
-    """What of the names nobody can read. It says nothing of what they are called."""
     listed = shared.listed(repo, *_ALL, decides=True)
     many = len(listed.damaged)
     said = [f"{many} name(s) in {repo.name} that Git can't read"] if many else []
@@ -223,10 +226,6 @@ def _lost(repo: Path) -> list[str]:
 
 
 def _meant(config: paths.HarnessPaths, repo: Path, who: str) -> dict[str, str]:
-    """The names here that are meant for this caller, each with its commit: what is published, what other machines have sent,
-    and what would leave this one itself. Of what another one has made, that one says to whom it may go on.
-
-    Whoever has no name gets branches, and neither open work nor what a branch had before."""
     me = neighbours.name_here(config.state)
     goes: dict[str, bool] = {}
 
@@ -254,28 +253,19 @@ def _chosen(
     meant: Mapping[str, str],
     many: list[str],
 ) -> dict[str, str]:
-    """The commits that were asked for, by their full number, as far as a name that is meant for this caller has them."""
     me = neighbours.name_here(config.state)
     ends = {end: _here_called(end, me) for some in words.values() for end in some}
     known, twice = _numbers(repo, [end for end in ends if NUMBER.fullmatch(end)])
     known |= {end: meant[ref] for end, ref in ends.items() if ref in meant}
-    # The commits that no such name has are not there, whatever else holds them.
     out = shared_take.outside(repo, {*known.values()}, {*meant.values()})
     known = {end: commit for end, commit in known.items() if commit not in out}
     many += [w for w, some in words.items() if any(x in twice for x in some)]
-    return {
-        word: "..".join(known[end] for end in some)
-        for word, some in words.items()
-        if all(end in known for end in some)
-    }
+    return {word: "..".join(known[end] for end in some) for word, some in words.items() if all(end in known for end in some)}
 
 
 def _numbers(repo: Path, numbers: Sequence[str]) -> tuple[dict[str, str], set[str]]:
-    """The commit that each of these begins, and those that begin more than one thing here."""
     commits = who_has.commits_of(repo, numbers)
-    known = {
-        one: commit for one, commit in zip(numbers, commits, strict=True) if commit
-    }
+    known = {one: commit for one, commit in zip(numbers, commits, strict=True) if commit}
     left = [one for one in numbers if one not in known]
     if not left:
         return known, set()
@@ -302,16 +292,11 @@ def _people(config: paths.HarnessPaths) -> Threads:
 
 
 def _by_address(people: Threads, said: str) -> list[Row]:
-    """The threads of these addresses, `ENVIRONMENT THREAD` with a comma between two. Of one that is gone only that is known."""
-    known = {
-        (who["machine"], who["thread"]): who for some in people.values() for who in some
-    }
+    known = {(who["machine"], who["thread"]): who for some in people.values() for who in some}
     found: list[Row] = []
     for machine, _, thread in (one.partition(" ") for one in said.split(",") if one):
         gone = {"machine": machine, "thread": thread, "title": "", "state": "gone"}
-        if neighbours.ADDRESS.fullmatch(machine) and neighbours.ADDRESS.fullmatch(
-            thread
-        ):
+        if neighbours.ADDRESS.fullmatch(machine) and neighbours.ADDRESS.fullmatch(thread):
             found.append(known.get((machine, thread), gone))
     return found[:_MOST]
 
@@ -321,11 +306,8 @@ def sent(
     listings: Sequence[tuple[Path, Row]],
     meant: Mapping[Path, Mapping[str, str]] | None = None,
 ) -> None:
-    """Add to each list of a repository from whom its commits have come, and which threads work there. For another machine
-    only by the names that are `meant` for it."""
     people, me = _people(config), neighbours.name_here(config.state)
     for repo, one in listings:
-        # harness: allow-loop-io the repositories of one workspace
         _names(repo, one, people, me, None if meant is None else meant[repo])
 
 
@@ -336,22 +318,15 @@ def _names(
     me: str,
     meant: Mapping[str, str] | None,
 ) -> None:
-    """Add to the block of each commit that was asked for under which names it lies here, the nearest first. Of this
-    machine's own names those count on which a thread works.
-
-    What is published needs none of it. It is everybody's.
-    """
     for block in one["blocks"]:
         ends = {end.rpartition("..")[2] for end in one["ends"].values()}
         ends &= {row["commit"] for row in block["commits"]}
         if not ends or one["line"] in block["on"]:
             continue
         commit = min(ends)
-        # A snapshot of open work says itself who works there. A line of it can go on in the next one.
         says = "%(trailers:key=Harness-Thread,valueonly,unfold,separator=%x2C)"
         form = f"--format=%(ahead-behind:{commit}) %(refname) {says}%00"
         where = (f"--contains={commit}", f"{shared.AREA}/", *shared.GOES)
-        # harness: allow-loop-io one question for each commit that somebody has asked for by its number
         listed = os.fsdecode(parity.read(repo, "for-each-ref", form, *where))
         rows: list[Row] = []
         for line in listed.split("\0"):

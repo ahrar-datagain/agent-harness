@@ -1,4 +1,8 @@
-# Lead playbook
+# Project leads and captains
+
+Project leads follow the [role instructions](../SKILL.md) and forward
+the owner's words to the subject captain immediately. Preserve any provider
+choice. The captain uses this playbook to direct the work through verification.
 
 ## Before dispatch
 
@@ -9,9 +13,9 @@ step, repair a component or redesign the workflow. Preserve independent
 first assessments before sharing proposed solutions. An informed critique
 is useful but cannot count as a second independent assessment.
 
-When project coordination is enabled, use `harness team brief` and the
-`lead-handoff` coordination guide. Share changed facts with affected peers
-directly. Keep the lead informed of holds and conflicts. A correction belongs
+`harness desk` shows what your agents have handed in or asked. For more use
+the `lead-handoff` coordination guide. Share changed facts with affected peers
+directly. Escalate only what the subject cannot settle. A correction belongs
 to its original author. Never present your proposed implementation as an
 owner instruction. Confirm the affected work applied the new revision.
 
@@ -19,28 +23,36 @@ On a lead change or interrupted assignment, use `lead-handoff` when
 available. A handoff draft or an old worker's notification grants no new
 authority. Check the current owner before resuming.
 
-Read the project, designated lead, unit, current release line, live assignments and claims. Check both the sender's authority and the intended destination. A valid thread can still be the wrong project lead. Route work through the owner of the project. Settle overlapping paths, functions, tables, migrations and generated files before editing. Use one shared checkout where required.
-
-The lead keeps the owner conversation. Use writers and reviewers the owner can see and stop. Choose depth by consequence and uncertainty. Use the deepest appropriate effort for an overhaul, a critical risk or a persistent unexplained failure. Use standard effort inside a known design and lighter effort for directly checkable work. Follow the active model policy. Record the choice and reason. Check measured quality, availability, budget, visibility and control. Verify what actually ran. Never silently substitute.
+Confirm the project, sender, recipient and current assignments. Settle
+overlapping files, functions, tables and migrations before editing. Respect
+checkout rules. Choose visible, stoppable writers and independent reviewers
+under the active model policy. Match effort to risk and uncertainty. Check
+availability, quality and budget, record the choice and verify what ran.
+Never silently substitute.
 
 ### Brief each writer on one rule
 
-- Give the outcome, boundaries, latest decisions, approved mode, hardest case, workflow and how to find the original evidence. Identify any assumptions explicitly.
-- Specify ownership and coordination, permitted checks, test venue, reporting path and who may authorize the next step. Resolve shared work directly with the other unit and copy the lead where permitted.
-- Require an impact note **before code**. The writer waits for the lead’s approval to start that change. Include the general rule, search results for every affected path, the one existing definition, system areas, neighbors, data states, races, costs, possible counterexample and intended failing check.
-- For a business choice, include two valid configurations, the authorized role, the UI workflow, the database record and the shared code that applies it. Use the [planning questions](hands-free.md) to separate configurable behavior from guarantees the code must enforce.
-- Read the note yourself. Open the source that could overturn the design. Compare affected and unaffected roles, ownership boundaries, worst input shapes and cost as unrelated data grows. Record the approval against this scope and revision. Withhold approval if the decisive check is missing.
+- Give the owner's words, outcome, boundaries, decisions, hardest case,
+  workflow and evidence. Identify assumptions and who owns shared work.
+- Name permitted checks, venue, reporting path and approval authority.
+  Follow the project's impact and approval rules. For required approvals,
+  read the plan and decisive source before approving the scope and revision.
+  Check the shared rule, affected paths, data states, races, cost and
+  counterexample. Hold only work that lacks required evidence or permission.
+- For business choices use the [planning questions](hands-free.md) to
+  compare two valid configurations from the authorized UI to the result.
 
 ## Mid-run oversight without replaying conversations
 
-Every agent tests the next consequential assumption immediately. The writer owns the first check. The lead also checks the premise before issuing a consequential steer, accepting a changed design or relying on a handoff. Apply the same rule to the lead's own decisions and a reviewer's verdict.
+The writer tests the premise first. The captain independently checks it
+before a consequential steer, design approval or acceptance of a handoff.
 
 | Signal | Response |
 |---|---|
 | Routine progress within the approved design | Keep the progress record current. No extra review or repeated reading. |
-| A customer name, fixed business value or copied workflow enters the implementation | Check whether a supported difference has become a code branch. Trace the existing configuration path before accepting the change. |
+| A hardcoded exception or copied workflow enters the implementation | Check whether a supported difference has become a code branch. Trace the existing configuration path before accepting the change. |
 | First risky boundary, a surprising result, repeated failure, new workflow, new scope, proposed shortcut or disputed fact | Record a checkpoint before crossing the boundary. Include the pending action, factual premise, contrary case, evidence pointer and decision needed. Continue unrelated work. |
-| Missing evidence or conflict with an approval | Hold only dependent work. The lead reads the changed checkpoint and decisive source, then confirms, narrows or withdraws the approval. |
+| Missing evidence or conflict with an approval | Hold only dependent work. The captain checks the source and revisits the approval within their authority. |
 | Restart or lost context | Recover the latest scope, decisions, open checks and ownership. Verify version and evidence freshness before resuming. |
 
 Use event notifications and existing handoff points. On a signal, read only the new authorized progress or activity summary and the relevant observation. Follow the source if needed. Avoid polling, whole-history replay and a model call per step. An optional visible summary is a clue. Never request private reasoning or copy thought streams. If there is no activity feed, use the same explicit checkpoint before the risky action. If an alert arrives late, inspect the actual effects and recheck before further use.
@@ -49,14 +61,27 @@ Tell affected agents the disproved premise, source and required change. Ordinary
 
 ## Handoffs and reviews
 
-1. **Writer** checks the change as a reviewer would, including failure, concurrency, scale and skipped work. Give a short verdict and a pointer to evidence, decisions and leftovers. State what the lead must still verify.
-2. **Receiver** quotes the material claim, checks its premise at the source and rejects unsupported advancement. The lead reads the diff and reruns the required gates on the exact frozen integrated revision. An isolated green cannot close an integrated change.
-3. **Lead** groups related changes for independent review under the project's policy. Use one reviewer for the integrated group, with a different model from its writers when required. Give the reviewer every relevant fact, revision, workflow, constraint, evidence location, known gap and prior finding. Present any diagnosis as a claim to challenge. Ask for severity, source, counterexample, scope and verdict. Never ask for agreement.
-4. **Reviewer** verifies the actual change and its interactions. Tag each finding by origin — latest fix, earlier miss, older code, another unit or the checks. Anchor it to the reviewed revision. For missing behavior, show where it was required and how the absence was established.
-5. **Lead and writer** verify findings in both directions. Fix and check small findings within the round. Recheck the fixes, affected paths and earlier findings. Keep a versioned review record across rounds even if the review session changes. Track unrelated issues with owners. Escalate unresolved material disagreements under project policy.
-6. **Before release** reconcile the reviewed revision, actual gate results, private walkthrough, open findings and release authority. Follow the evidence ladder for every outward claim.
+1. **Writer** checks failure paths, races, scale and skipped work. Give
+   a short verdict with evidence, decisions and any remaining work.
+2. **Captain** checks the claim against its source, reads the diff and
+   verifies required gates on the exact integrated revision. Group related
+   changes for independent review under project policy. Give the reviewer
+   the revision, requirements, constraints, evidence, gaps and past findings.
+   Let them challenge the diagnosis independently.
+3. **Reviewer** checks the change and its interactions. For each finding
+   give the origin, severity, affected revision, source and counterexample.
+   For missing behavior show the requirement and evidence of absence.
+4. **Captain and writer** verify findings, repairs and earlier fixes. Keep
+   one record across rounds, assign unrelated issues and escalate unresolved
+   material disagreements under project policy.
+5. **Captain** reconciles the reviewed revision, checks, private walkthrough
+   and remaining findings. Send the verified outcome and any release decision
+   needed to the project lead. Use the [evidence ladder](evidence-ladder.md).
 
-For configurable behavior, the **writer** reports the changed and unchanged outcomes on one build. The **reviewer** tries a different valid choice and checks for a hardcoded branch, an ignored override or a change leaking into another scope. The **lead** verifies the [configuration evidence](evidence-ladder.md) before accepting the claim. Use the existing review round.
+For configurable behavior the writer shows changed and unchanged outcomes
+on one build. The reviewer tries another valid choice and checks for fixed
+branches, ignored overrides and effects outside scope. The captain checks
+that evidence in the same round.
 
 ## Short forms for the existing record
 

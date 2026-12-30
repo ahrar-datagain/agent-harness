@@ -1,5 +1,3 @@
-"""`harness vault`: what a person has given once, used by its name."""
-
 import argparse
 import json
 import sqlite3
@@ -27,18 +25,15 @@ from harness_core.vault_rules import as_typed
 from .creds import split
 
 SAYS: Final[dict[str, str]] = {
-    "vault_not_for_you": "The vault is not open to {agent} here. Who may use it stands in `users` in vault.toml. Ask your lead"
-    " to do this step.",
+    "vault_not_for_you": "The vault denies access to {agent} here. In vault.toml, `users` lists allowed callers and `never` takes precedence. Stop and report the refusal.",
     "vault_unknown": "The vault has nothing under this name.{near} `harness vault` shows what it has. If it isn't there under another"
     " name, ask the person once, and give it to the vault.",
-    "vault_name_taken": "Another project has something under this name. Take another name.",
-    "vault_other_project": "This belongs to other projects, not to {project}. The person who gave it can add the project. If this is a"
-    " folder with several repositories that belong together, an empty .harness.toml in it makes one project of them.",
-    "vault_broken": "It didn't work the last time it was used, so nobody gets it, and no account is locked. Tell the person once that it"
-    " has to be given anew.",
-    "vault_not_ready": "This vault isn't safe enough yet for something of the kind {kind}. Nothing was kept.",
-    "vault_loosened": "It would be open to more than before, or than this project. Only a person at a terminal may do that.",
-    "vault_name": "A name has up to 60 small letters, digits, dots and hyphens, such as shop-admin.",
+    "vault_name_taken": "This name belongs to another project. Stop and report the conflict.",
+    "vault_other_project": "This entry is not available to project {project}. Stop and report the refusal.",
+    "vault_broken": "This entry failed the last time it was used. The vault has blocked it. Stop and report the failure.",
+    "vault_not_ready": "This vault does not support entries of kind {kind} yet. Stop and report the refusal.",
+    "vault_loosened": "Only a person may widen access to this entry. Stop and report the refusal.",
+    "vault_name": "A name has up to 60 small letters, digits, dots and hyphens.",
     "vault_kind": "Say of which kind it is, with --kind: `harness vault give --help` has them.",
     "vault_field": "A field has small letters, digits, - and _, such as password, and each one that is named has to be given.",
     "vault_field_taken": "It has a field {field} already, or you give a text of that name. The hidden value needs a name of its own.",
@@ -64,19 +59,17 @@ SAYS: Final[dict[str, str]] = {
     "vault_no_older": "The server has no older value of it.",
     "vault_nothing_to_read": "All of it is hidden. Use it with `harness vault run`.",
     "vault_no_such_field": "It has no field of that name.",
-    "vault_which_field": "It has several fields. Say which one: --env NAME=FIELD.",
-    "vault_command": "Say which command gets it: harness vault run NAME --env VARIABLE -- COMMAND",
+    "vault_which_field": "For a command, select a field with --file VARIABLE=FIELD or --env VARIABLE=FIELD.",
+    "vault_command": "Use harness vault run NAME --file VARIABLE[=FIELD] -- COMMAND or use --env VARIABLE[=FIELD] for the value.",
     "vault_settings": "vault.toml is not right: {key}. It takes `users` and `never`, lists of claude, codex, antigravity, and for users"
     " also shell or any; and `take`, a list of card and chat.",
-    "vault_nowhere": "This machine has no sign-in to the vault. `harness vault up` on the machine with the server gives it one.",
-    "vault_sign_in_file": "keys/vault-server.json, beside vault.toml, is not a whole file that only you can read. `harness vault up` on the"
-    " machine with the server writes it anew.",
+    "vault_nowhere": "This machine has no vault sign-in. Stop and report the missing sign-in.",
+    "vault_sign_in_file": "This machine's vault sign-in file, keys/vault-server.json, is invalid or has unsafe permissions. Stop and report the problem.",
     "vault_open_line": "The address of the vault is not encrypted, and leads neither to this machine nor to one of Tailscale. It has to begin"
     " with https://. Nothing was sent.",
     "vault_silent": "The vault does not answer. Nobody gets anything from it until it does. What was to go in just now has to be given again, if the list doesn't show it then.",
-    "vault_machine_shut": "The vault does not let this machine in. On the machine with the server `harness vault up` gives it a new sign-in, if"
-    " it is meant to have one.",
-    "vault_refused": "The vault has refused this: {why}",
+    "vault_machine_shut": "The vault refused access from this machine. Stop and report the refusal.",
+    "vault_refused": "The vault refused the request ({why}). Stop and report the refusal.",
     "vault_busy": "Others change the same entry just now. Do the same again.",
     "vault_not_over": "{name} is not in the vault on the server as it is here, so nothing was taken away here.",
     "vault_not_set_up": "The vault is not set up to its end. `harness vault up` on the machine with the server goes on.",
@@ -151,8 +144,7 @@ def _place(file: bool) -> Any:
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="harness vault",
-        description="What a person has given once: passwords, keys and facts, used by name on every machine and never shown."
-        " Without a command: the list.",
+        description="Store passwords, keys and facts by name. Access depends on the caller, machine and project. Without a command, list available entries.",
         allow_abbrev=False,
     )
     root.add_argument("--json", action="store_true")
@@ -164,38 +156,61 @@ def parser() -> argparse.ArgumentParser:
             one.add_argument("name")
         return one
 
-    add("list", "What is in it, what for, who used it last, and whether it works.", named=False)  # fmt: skip
-    give = add("give", "Keep something under a name. The value of before can be brought back, and what you don't name stays as it is.")  # fmt: skip
+    add("list", "What is in it, what for, who used it last, and whether it works.", named=False)
+    give = add(
+        "give",
+        "Store or update a named entry. For an SSH identity file already approved as a service key for this project,"
+        ' use --kind service-key --for "WHAT" --project . --file FIELD=PATH.',
+    )
     kinds = "; ".join(f"{k}: {v.means}" for k, v in vault.KINDS.items() if v.ready)
-    give.add_argument("--kind", default="", choices=["", *vault.KINDS], metavar="KIND", help=kinds)  # fmt: skip
-    give.add_argument("--for", dest="what", default="", help="What it is for, in a few words.")  # fmt: skip
+    give.add_argument("--kind", default="", choices=["", *vault.KINDS], metavar="KIND", help=kinds)
+    give.add_argument("--for", dest="what", default="", help="What it is for, in a few words.")
     give.add_argument("--page", help="Where to sign in with it.")
-    give.add_argument("--project", action="append", default=[], help="Who may use it. This project, if none is named, or with a dot.")  # fmt: skip
-    give.add_argument("--text", type=_pair, action="append", default=[], metavar="FIELD=TEXT", help="Something agents may read, such as user=NAME.")  # fmt: skip
-    give.add_argument("--file", type=_pair, action="append", default=[], metavar="FIELD=PATH", help="Something hidden, from a file.")  # fmt: skip
-    give.add_argument("--stdin", metavar="FIELD", help="Something hidden, from the input.")  # fmt: skip
-    give.add_argument("--from-chat", action="store_true", help="It was typed into a conversation, where it still stands.")  # fmt: skip
-    use = add("run", "Give it to one command: harness vault run NAME --env VARIABLE -- COMMAND")  # fmt: skip
-    use.add_argument("--env", type=_place(False), action="append", default=[], metavar="VARIABLE[=FIELD]")  # fmt: skip
-    use.add_argument("--file", type=_place(True), action="append", default=[], metavar="VARIABLE[=FIELD]", help="The variable gets the path of a file.")  # fmt: skip
+    give.add_argument("--project", action="append", default=[], help="A dot means this project, the default for a new project-bound entry.")
+    give.add_argument("--text", type=_pair, action="append", default=[], metavar="FIELD=TEXT", help="Something agents may read, such as user=NAME.")
+    give.add_argument(
+        "--file",
+        type=_pair,
+        action="append",
+        default=[],
+        metavar="FIELD=PATH",
+        help="Read the text at PATH into a hidden field. The source file stays in place.",
+    )
+    give.add_argument("--stdin", metavar="FIELD", help="Something hidden, from the input.")
+    give.add_argument("--from-chat", action="store_true", help="It was typed into a conversation, where it still stands.")
+    use = add("run", "Give one trusted command a named entry with harness vault run NAME --file VARIABLE[=FIELD] -- COMMAND or use --env for the value.")
+    use.add_argument("--env", type=_place(False), action="append", default=[], metavar="VARIABLE[=FIELD]", help="Set VARIABLE to the field value.")
+    use.add_argument(
+        "--file",
+        type=_place(True),
+        action="append",
+        default=[],
+        metavar="VARIABLE[=FIELD]",
+        help="Set VARIABLE in the child to the path of a temporary file containing FIELD. Omit =FIELD for a single hidden field. The file is removed when the command ends.",
+    )
     use.add_argument("--limit", type=float, default=600, help="Seconds.")
-    enter = add("sign-in", "Sign in to its page, and get a file with the signed-in session. The password is typed only on the address that the vault has for it.")  # fmt: skip
-    enter.add_argument("--start", default="", metavar="URL", help="Where to begin, if the site sends you from there to its sign-in page.")  # fmt: skip
-    enter.add_argument("--proof", default="", metavar="TEXT", help="A text that only somebody sees who is signed in.")  # fmt: skip
-    enter.add_argument("--code-file", type=Path, metavar="FILE", help="The code that the site has asked for, from the person's card.")  # fmt: skip
-    enter.add_argument("--window", action="store_true", help="Open a window, for a person who sits at this machine.")  # fmt: skip
+    enter = add(
+        "sign-in", "Sign in to its page, and get a file with the signed-in session. The password is typed only on the address that the vault has for it."
+    )
+    enter.add_argument("--start", default="", metavar="URL", help="Where to begin, if the site sends you from there to its sign-in page.")
+    enter.add_argument("--proof", default="", metavar="TEXT", help="A text that only somebody sees who is signed in.")
+    enter.add_argument("--code-file", type=Path, metavar="FILE", help="The code that the site has asked for, from the person's card.")
+    enter.add_argument("--window", action="store_true", help="Open a window, for a person who sits at this machine.")
     after = enter.add_mutually_exclusive_group()
-    after.add_argument("--refused", action="store_true", help="Of the last sign-in whose end was not clear: the site said that the password is wrong.")  # fmt: skip
-    after.add_argument("--not-judged", action="store_true", help="Of the same: the site never looked at the password.")  # fmt: skip
-    page = add("page", "Let its password be typed at one more address too, such as the company's own sign-in behind the page. Only a person can: at a terminal, or on the card that this names.")  # fmt: skip
+    after.add_argument("--refused", action="store_true", help="Of the last sign-in whose end was not clear: the site said that the password is wrong.")
+    after.add_argument("--not-judged", action="store_true", help="Of the same: the site never looked at the password.")
+    page = add("page", "Allow its password to be typed at one more address. Only a person can: at a terminal, or on the card that this names.")
     page.add_argument("address")
     page.add_argument("--remove", action="store_true", help="No longer at this one.")
-    trust = add("trust", "Let its site remember the browser, so that it asks for a code less often. Only a person can say yes: at a terminal, or on the card that this names.")  # fmt: skip
+    trust = add(
+        "trust",
+        "Let its site remember the browser, so that it asks for a code less often. Only a person can say yes: at a terminal, or on the card that this names.",
+    )
     trust.add_argument("ok", choices=["yes", "no"])
-    sort = add("sort", "Put it under the name it belongs to, and say what it is. Under a name that is there it is the new value.")  # fmt: skip
+    sort = add("sort", "Put it under the name it belongs to, and say what it is. Under a name that is there it is the new value.")
     sort.add_argument("to", metavar="new-name")
-    sort.add_argument("--kind", default="", choices=["", *vault.KINDS], metavar="KIND", help=kinds)  # fmt: skip
-    sort.add_argument("--for", dest="what", default="", help="What it is for, in a few words.")  # fmt: skip
+    sort.add_argument("--kind", default="", choices=["", *vault.KINDS], metavar="KIND", help=kinds)
+    sort.add_argument("--for", dest="what", default="", help="What it is for, in a few words.")
     sort.add_argument("--page", help="Where to sign in with it.")
     sort.add_argument(
         "--project",
@@ -203,28 +218,34 @@ def parser() -> argparse.ArgumentParser:
         default=[],
         help="Who may use it. A dot means this project.",
     )
-    sort.add_argument("--field", default="", help="What its one hidden value is, such as password.")  # fmt: skip
-    sort.add_argument("--text", type=_pair, action="append", default=[], metavar="FIELD=TEXT", help="Something agents may read, such as user=NAME.")  # fmt: skip
-    say = add("worked", "Say whether it worked in the command that you ran with it. After a no nobody gets it until it is given anew.")  # fmt: skip
+    sort.add_argument("--field", default="", help="What its one hidden value is, such as password.")
+    sort.add_argument("--text", type=_pair, action="append", default=[], metavar="FIELD=TEXT", help="Something agents may read, such as user=NAME.")
+    say = add("worked", "Say whether it worked in the command that you ran with it. After a no nobody gets it until it is given anew.")
     say.add_argument("ok", choices=["yes", "no"])
     add("read", "Show what agents may read of it.")
     add("take-out", "Take it out of the vault, with all its older values.")
     add("back", "Use the older value again.")
     used = add("uses", "Who used what, the newest first.", named=False)
     used.add_argument("name", nargs="?", default="")
-    used.add_argument("--machine", default="", help="All that one machine has used, each name once.")  # fmt: skip
+    used.add_argument("--machine", default="", help="All that one machine has used, each name once.")
     used.add_argument("--most", type=int, default=50)
-    over = add("come-over", "Bring what lay in the vault of this machine to the server, and compare it. Every machine does it once, and nothing changes the second time.", named=False)  # fmt: skip
-    over.add_argument("--then-delete", action="store_true", help="And take it away here, if all of it is there.")  # fmt: skip
-    up = add("up", "Set up the vault on this machine, with a sign-in for each machine in [machines]. Again changes only what is not as it should be.", named=False)  # fmt: skip
-    up.add_argument("--copies", default="", metavar="MACHINE", help="Where a copy goes after each change and once a day.")  # fmt: skip
-    up.add_argument("--key", default="", metavar="MACHINE", help="Where its key is kept as well. Not where the copies are.")  # fmt: skip
-    up.add_argument("--back", action="store_true", help="The machine that kept it is gone: begin with the newest copy.")  # fmt: skip
-    up.add_argument("--let-in", default="", metavar="MACHINE", help="One that was shut out gets a sign-in again.")  # fmt: skip
+    over = add(
+        "come-over",
+        "Bring what lay in the vault of this machine to the server, and compare it. Every machine does it once, and nothing changes the second time.",
+        named=False,
+    )
+    over.add_argument("--then-delete", action="store_true", help="And take it away here, if all of it is there.")
+    up = add(
+        "up", "Set up the vault on this machine, with a sign-in for each machine in [machines]. Again changes only what is not as it should be.", named=False
+    )
+    up.add_argument("--copies", default="", metavar="MACHINE", help="Where a copy goes after each change and once a day.")
+    up.add_argument("--key", default="", metavar="MACHINE", help="Where its key is kept as well. Not where the copies are.")
+    up.add_argument("--back", action="store_true", help="The machine that kept it is gone: begin with the newest copy.")
+    up.add_argument("--let-in", default="", metavar="MACHINE", help="One that was shut out gets a sign-in again.")
     add("shut-out", "Take the vault away from one machine, at once.")
-    way_in = add("owner", "A person's own way into the page of the vault in the browser.")  # fmt: skip
+    way_in = add("owner", "A person's own way into the page of the vault in the browser.")
     way_in.add_argument("--file", required=True, help="Where the password lies.")
-    add("tend", "What the timer does every five minutes. Nobody types this.", named=False)  # fmt: skip
+    add("tend", "What the timer does every five minutes. Nobody types this.", named=False)
     return root
 
 
@@ -237,11 +258,10 @@ def _state(row: Mapping[str, Any], now: float) -> str:
         return "DOESN'T WORK. It has to be given anew"
     if row["worked_at"]:
         return f"worked {_ago(row['worked_at'], now)}"
-    return "used, but nobody said whether it worked" if row["used_at"] else "not tried yet"  # fmt: skip
+    return "used, but nobody said whether it worked" if row["used_at"] else "not tried yet"
 
 
 def show(rows: Sequence[Mapping[str, Any]], now: float) -> list[str]:
-    """What is broken comes first, because somebody has to do something about it."""
     lines: list[str] = []
     for row in sorted(rows, key=lambda one: (not one["broken"], one["name"])):
         lines.append(f"{row['name']}: {one_line(row['what'], 200)}")
@@ -280,14 +300,13 @@ def _values(args: argparse.Namespace) -> tuple[dict[str, str], list[str]]:
 
 
 def _signed_in(conf: paths.HarnessPaths, name: str) -> None:
-    """Whoever takes something back hears where a session can still lie. Only that machine itself can end it."""
     if there := vault.signed_in(conf, name):
-        print(f"Signed in with it lately: {', '.join(there)}. The last five minutes can be missing. A session there ends at the next `harness vault sign-in {name}`, or when the site ends it.")  # fmt: skip
+        print(
+            f"Signed in with it lately: {', '.join(there)}. The last five minutes can be missing. A session there ends at the next `harness vault sign-in {name}`, or when the site ends it."
+        )
 
 
 def _site(conf: paths.HarnessPaths, args: argparse.Namespace) -> int:
-    """One more address, or that the site may remember the browser. A person sees what they allow in the very letters that
-    are kept, and an agent gets the card on which it can ask them."""
     now, change = vault.site(conf, args.name), dict[str, Any]()
     if args.do == "trust":
         at, change["trusts"] = "", args.ok == "yes"
@@ -298,8 +317,10 @@ def _site(conf: paths.HarnessPaths, args: argparse.Namespace) -> int:
         there = not args.remove and at in map(vault_list.origin, now.pages)
     more = not there and (change.get("trusts") or ("add" in change and now.pages))
     if more and vault.who(conf).agent != vault_rules.PERSON:
-        print("Only a person can allow this, so nothing has changed. Ask once, with this card of T3's `request_secret`. Put why it is"
-              f" needed into the second line of the reason, and change nothing else:\n{json.dumps(vault_take.asks(args.name, at))}")  # fmt: skip
+        print(
+            "Only a person can allow this, so nothing has changed. Ask once, with this card of T3's `request_secret`. Put why it is"
+            f" needed into the second line of the reason, and change nothing else:\n{json.dumps(vault_take.asks(args.name, at))}"
+        )
         return 3
     if more:
         if not sys.stdin.isatty():
@@ -316,7 +337,6 @@ def _site(conf: paths.HarnessPaths, args: argparse.Namespace) -> int:
 
 
 def _as_kept(page: str | None) -> None:
-    """If an address is not kept in the letters in which it was given."""
     if page and (kept := vault_list.checked_page(page)) != page:
         print(f"Its page is {kept}, as a browser names it.")
 
@@ -326,13 +346,15 @@ def _sign_in(conf: paths.HarnessPaths, args: argparse.Namespace) -> int:
 
     if args.refused or args.not_judged:
         sign_in.settle(conf, args.name, "refused" if args.refused else "not_judged")
-        print(f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once." if args.refused else "Noted. The password may be typed once more.")  # fmt: skip
+        print(
+            f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once." if args.refused else "Noted. The password may be typed once more."
+        )
         return 0
     code = args.code_file.expanduser().read_text() if args.code_file else ""
-    answer = sign_in.sign_in(conf, args.name, start=args.start, proof=args.proof, code=code, window=args.window)  # fmt: skip
+    answer = sign_in.sign_in(conf, args.name, start=args.start, proof=args.proof, code=code, window=args.window)
     said = sign_in.say(answer)
     if args.json:
-        files = {one: str(at) if (at := getattr(answer, one)) else "" for one in ("state", "tab")}  # fmt: skip
+        files = {one: str(at) if (at := getattr(answer, one)) else "" for one in ("state", "tab")}
         said = json.dumps({"ok": answer.ok, "kind": answer.kind, **files, "says": said})
     print(said)
     return 0 if answer.ok else 3
@@ -346,16 +368,17 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         if others:
             lines.append(f"{_count(others)} more for other projects.")
         for name in odd:
-            lines.append(f"{one_line(name, 60)} can't be read, so nobody gets it: it was put in, changed or deleted in the server's own page. A person at a terminal can take it out.")  # fmt: skip
+            lines.append(
+                f"{one_line(name, 60)} can't be read, so nobody gets it: it was put in, changed or deleted in the server's own page. A person at a terminal can take it out."
+            )
         if vault_over.there(conf):
-            # Also after the change: a thread from before can still run the older hook, and that one knows no server.
-            lines.append("Something lies in the store of before on this machine. `harness vault come-over` brings it to the server.")  # fmt: skip
+            lines.append("Something lies in the store of before on this machine. `harness vault come-over` brings it to the server.")
         print(json.dumps(rows) if args.json else "\n".join(lines))
     elif args.do == "give":
         fields, shown = _values(args)
         more: dict[str, Any] = {"projects": args.project, "page": args.page}
-        done = vault.give(conf, args.name, kind=args.kind, what=args.what, fields=fields, shown=shown, chat=args.from_chat, **more)  # fmt: skip
-        new = "is in the vault" if done["new"] else f"has a new value. `harness vault back {args.name}` brings the older one back"  # fmt: skip
+        done = vault.give(conf, args.name, kind=args.kind, what=args.what, fields=fields, shown=shown, chat=args.from_chat, **more)
+        new = "is in the vault" if done["new"] else f"has a new value. `harness vault back {args.name}` brings the older one back"
         print(f"{args.name} {new}.")
         _as_kept(args.page)
         if args.from_chat and len(fields) > len(shown):
@@ -363,10 +386,10 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         if done["closes"]:
             _signed_in(conf, args.name)
     elif args.do == "run":
-        return vault.run(conf, args.name, command, [*args.env, *args.file], limit=args.limit)  # fmt: skip
+        return vault.run(conf, args.name, command, [*args.env, *args.file], limit=args.limit)
     elif args.do == "read":
         found = vault.read(conf, args.name)
-        print(json.dumps(found) if args.json else "\n".join(f"{k}: {v}" for k, v in found.items()))  # fmt: skip
+        print(json.dumps(found) if args.json else "\n".join(f"{k}: {v}" for k, v in found.items()))
     elif args.do == "sign-in":
         return _sign_in(conf, args)
     elif args.do in ("page", "trust"):
@@ -374,9 +397,11 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
     elif args.do == "take-out":
         there = vault.signed_in(conf, args.name)
         vault.take_out(conf, args.name)
-        print(f"{args.name} is out of the vault. Where it opens something, it still does until it is changed there.")  # fmt: skip
+        print(f"{args.name} is out of the vault. Where it opens something, it still does until it is changed there.")
         if there:
-            print(f"Signed in with it lately: {', '.join(there)}. The last five minutes can be missing. A session there stays until the site ends it, or somebody signs in with this name.")  # fmt: skip
+            print(
+                f"Signed in with it lately: {', '.join(there)}. The last five minutes can be missing. A session there stays until the site ends it, or somebody signs in with this name."
+            )
     elif args.do == "back":
         done = vault.back(conf, args.name)
         print(f"{args.name} has its older value again.")
@@ -384,14 +409,14 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
             _signed_in(conf, args.name)
     elif args.do == "sort":
         more = {"page": args.page, "projects": args.project, "field": args.field}
-        vault.sort(conf, args.name, args.to, kind=args.kind, what=args.what, texts=dict(args.text), **more)  # fmt: skip
+        vault.sort(conf, args.name, args.to, kind=args.kind, what=args.what, texts=dict(args.text), **more)
         done = "is changed" if args.to == args.name else f"is {args.to} now"
         print(f"{args.name} {done}.")
         _as_kept(args.page)
     elif args.do == "come-over":
-        over, gone = vault_over.delete(conf) if args.then_delete else (vault_over.bring(conf), False)  # fmt: skip
+        over, gone = vault_over.delete(conf) if args.then_delete else (vault_over.bring(conf), False)
         typed = f" and {over.typed} typed here that had waited" * bool(over.typed)
-        print(f"{_count(over.entries)} of this machine{typed}: in the vault on the server, and compared.")  # fmt: skip
+        print(f"{_count(over.entries)} of this machine{typed}: in the vault on the server, and compared.")
         for old, new in over.others.items():
             print(f"  {old} is {new} there, because the name was taken.")
         for name in over.lost:
@@ -401,7 +426,7 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         if left := vault_over.there(conf):
             why = "`harness vault come-over --then-delete` does it."
             if over.lost:
-                why = f"Once that is given anew, delete them yourself: {', '.join(map(str, left))}."  # fmt: skip
+                why = f"Once that is given anew, delete them yourself: {', '.join(map(str, left))}."
             elif args.then_delete:
                 why = "One more time once a copy of the server is safe."
             print(f"NOTHING IS TAKEN AWAY here yet: {len(left)} files. {why}")
@@ -410,25 +435,23 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         return 3 if over.lost or (args.then_delete and not gone) else 0
     elif args.do == "up":
         bad = False
-        for line in vault_server.up(
-            conf, args.copies, args.key, args.let_in, back=args.back
-        ):
+        for line in vault_server.up(conf, args.copies, args.key, args.let_in, back=args.back):
             print(line, flush=True)
             bad |= "DID NOT" in line
         return 3 if bad else 0
     elif args.do == "shut-out":
         vault_server.shut_out(conf, args.name)
-        print(f"{args.name} gets nothing from the vault any more. What it has read before has to be changed: `harness vault uses --machine {args.name}`.")  # fmt: skip
+        print(f"{args.name} gets nothing from the vault any more. What it has read before has to be changed: `harness vault uses --machine {args.name}`.")
     elif args.do == "owner":
         vault_server.owner(conf, args.name, as_typed(Path(args.file).read_text()))
-        print(f"{args.name} can sign in to the page of the vault, with the method `userpass`.")  # fmt: skip
+        print(f"{args.name} can sign in to the page of the vault, with the method `userpass`.")
     elif args.do == "tend":
         vault_server.tend(conf)
     elif args.do == "worked":
         if not vault.worked(conf, args.name, args.ok == "yes"):
-            print("Noted. Somebody has given another value since then, and for that one nothing changes.")  # fmt: skip
+            print("Noted. Somebody has given another value since then, and for that one nothing changes.")
         else:
-            print("Noted." if args.ok == "yes" else f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once.")  # fmt: skip
+            print("Noted." if args.ok == "yes" else f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once.")
     elif args.do == "uses":
         machines_: list[str] = []
         if args.machine:
@@ -439,11 +462,11 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
             print(json.dumps(rows))
         else:
             for row in rows:
-                by = f"{one_line(row['agent'])} on {one_line(row['machine'])}, {one_line(row['project'])}"  # fmt: skip
-                what = "only looked at" if row["for"].startswith("said: ") else one_line(row["for"], 200)  # fmt: skip
-                print(f"{_ago(row['at'], now)}: {row['name']}, {what}, by {by}")  # fmt: skip
+                by = f"{one_line(row['agent'])} on {one_line(row['machine'])}, {one_line(row['project'])}"
+                what = "only looked at" if row["for"].startswith("said: ") else one_line(row["for"], 200)
+                print(f"{_ago(row['at'], now)}: {row['name']}, {what}, by {by}")
             if machines_:
-                print(f"No machine called {args.machine} has used anything. These have: {', '.join(machines_)}.")  # fmt: skip
+                print(f"No machine called {args.machine} has used anything. These have: {', '.join(machines_)}.")
             elif not rows:
                 print("Nothing has been used.")
     else:
@@ -461,5 +484,5 @@ def run(argv: Sequence[str]) -> int:
     except HarnessError as exc:
         print(words(exc), file=sys.stderr)
     except OSError, UnicodeDecodeError, sqlite3.Error, subprocess.SubprocessError:
-        print("A file could not be read, or the vault could not be opened.", file=sys.stderr)  # fmt: skip
+        print("A file could not be read, or the vault could not be opened.", file=sys.stderr)
     return 3

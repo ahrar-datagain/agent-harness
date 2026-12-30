@@ -1,14 +1,3 @@
-"""Record a note in one call. It is a new file, and nothing else is touched for it.
-
-A note is one Markdown file in the format Claude Code writes: ``name`` and ``description`` at the top, the type and the
-time under ``metadata``. It is created only if no file has its name, so two writers never overwrite each other, and a note
-is never replaced under its own name.
-
-A note can take over from another one. The new note itself says so, with the other one's path and the digest of everything
-in it (`ask.claim`). So there is one file and one moment: either the new note is there and the old one no longer holds, or
-nothing happened. The old note stays where it is. Nobody adds a line to an index for a note.
-"""
-
 import json
 import os
 import re
@@ -23,9 +12,7 @@ from harness_core.errors import HarnessError
 from harness_core.memory import ask, folders, notes, policy, retire, sharing, stores
 
 _PLAIN: Final = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
-_NOT_TEXT: Final = frozenset(
-    {"true", "false", "null", "yes", "no", "on", "off", "y", "n"}
-)
+_NOT_TEXT: Final = frozenset({"true", "false", "null", "yes", "no", "on", "off", "y", "n"})
 
 
 @dataclass(frozen=True)
@@ -40,13 +27,9 @@ class Draft:
 class Written:
     path: Path
     left_out: int
-    """Lines of the new note that match a credential pattern and so will be neither searchable nor shown."""
     replaced: Path | None = None
-    """``None`` also where one of the two notes was changed in the very moment of the write."""
     beside: tuple[str, ...] = ()
-    """Notes that had already taken over from the same one, by their paths in the store. All of them stand."""
     confirmed: bool = True
-    """Nobody changed the notes all the while, so what is said about the old one is certain."""
 
 
 def _refuse(code: str, **detail: int | str) -> HarnessError:
@@ -54,7 +37,6 @@ def _refuse(code: str, **detail: int | str) -> HarnessError:
 
 
 def check(draft: Draft) -> None:
-    """Refuse a note that could not be read back as written, or that would never be opened again."""
     paths.safe_name(draft.name, what="note")
     file = draft.name + ".md"
     if file.lower() == notes.INDEX_NAME.lower():
@@ -71,13 +53,11 @@ def check(draft: Draft) -> None:
 
 
 def _scalar(value: str) -> str:
-    """A one-line value as YAML reads it back unchanged: bare when it can only be text, otherwise quoted."""
     plain = _PLAIN.fullmatch(value) and value.lower() not in _NOT_TEXT
     return value if plain else json.dumps(value, ensure_ascii=False)
 
 
 def render(draft: Draft, *, now_ns: int, supersedes: str = "") -> str:
-    """The file's text. The description is always a quoted scalar, so any one-line text survives."""
     stamp = datetime.fromtimestamp(now_ns // 1_000_000 / 1000, UTC)
     lines = [
         "---",
@@ -95,12 +75,9 @@ def render(draft: Draft, *, now_ns: int, supersedes: str = "") -> str:
 
 
 def _place(draft: Draft, text: str, line: int) -> dict[str, int | str]:
-    """A line of the file, as whoever writes the note knows it: they have seen the body and never the file. Line 0 is the
-    file's name."""
     head = text.index("\n---\n") + len("\n---\n")
     above = text.count("\n", 0, head) + 1
     if (shown := line - text.count("\n") - 1) > 0:
-        # Seen only as it is shown, and not on its line.
         return {"in": {1: "name", 2: "description"}.get(shown, "body")}
     if line <= above:
         return {"in": {0: "name", 2: "name", 3: "description"}.get(line, "head")}
@@ -124,10 +101,7 @@ def _fits(draft: Draft, text: str, rules: policy.MemoryPolicy) -> bytes:
     return data
 
 
-def _acceptable(
-    config: paths.HarnessPaths, store: stores.Store, draft: Draft, text: str
-) -> None:
-    """Refuse a note that is too large, holds a token, or may not be machine-wide."""
+def _acceptable(config: paths.HarnessPaths, store: stores.Store, draft: Draft, text: str) -> None:
     data = _fits(draft, text, store.rules)
     if store.scope != "machine":
         return
@@ -147,21 +121,15 @@ def _acceptable(
 
 
 def ready(draft: Draft, rules: policy.MemoryPolicy) -> None:
-    """Refuse here what the machine that keeps the notes of all would not give to anybody: so a secret never leaves this
-    machine."""
     check(draft)
     text = render(draft, now_ns=0)
     _fits(draft, text, rules)
     if notes.read(text, file=f"{draft.name}.md").hidden:
-        # One that is only seen with name and description side by side has no line of its own.
         first = min(notes.visible(text)[1], default=3)
         raise _refuse("memory_note_stays", **_place(draft, text, first))
 
 
-def recorded(
-    config: paths.HarnessPaths, store: stores.Store, draft: Draft, replaces: str
-) -> bool:
-    """Whether the note of this name is this very draft. Then somebody has asked twice, because no answer came."""
+def recorded(config: paths.HarnessPaths, store: stores.Store, draft: Draft, replaces: str) -> bool:
     try:
         rel, file = retire.inside(config, store, draft.name)
         old = retire.inside(config, store, replaces)[0] if replaces else ""
@@ -187,8 +155,6 @@ def add(
     seen: str = "",
     clock: Clock = SYSTEM,
 ) -> Written:
-    """Write ``draft`` into ``store``. ``replaces`` names the note it takes over from, the way `retire.inside` reads it, and
-    ``seen`` is the number of its text as the writer knows it, or how that begins."""
     check(draft)
     stores.usable(store)
     new = f"{draft.name}.md"
@@ -207,7 +173,6 @@ def add(
     text = render(draft, now_ns=clock.now_ns(), supersedes=supersedes)
     _acceptable(config, store, draft, text)
     with folders.opened(store) as top:
-        # On some machines two names that differ only in capital letters are one file.
         taken = {rel.lower() for rel in folders.listing(top).notes}
     if new.lower() in taken or os.path.lexists(path):
         raise _refuse("memory_note_exists")
@@ -225,8 +190,6 @@ def outcome(
     replaces: bool,
     left_out: int = 0,
 ) -> Written:
-    """What has become of the note `new`, and of the one that it takes over from if it does: what holds now in this store, with
-    whatever others did in the meantime."""
     path = store.path / new
     if not replaces:
         return Written(path, left_out)

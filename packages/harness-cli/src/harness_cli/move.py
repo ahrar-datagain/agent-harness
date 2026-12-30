@@ -1,5 +1,3 @@
-"""`harness move`: a thread or a project goes to another machine, and one table of what stands where."""
-
 import argparse
 import json
 import os
@@ -18,6 +16,7 @@ from harness_core import (
     move_rest,
     move_there,
     paths,
+    words,
 )
 from harness_core.errors import HarnessError
 from harness_core.move_there import No, printable
@@ -111,7 +110,6 @@ def run(argv: Sequence[str]) -> int:
         print(json.dumps({"no": str(no)}) if args.json else str(no), file=sys.stderr)
         return 1
     finally:
-        # Whatever is still open then goes on by itself.
         move_rest.begin(config)
 
 
@@ -141,11 +139,7 @@ def _run(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
     return 0
 
 
-# --- one thread -----------------------------------------------------------------------------------------------------------
-
-
 def _address(text: str) -> str:
-    """A thread as T3 writes it: its number, or a link to it."""
     return unquote(text.rstrip("/").rsplit("/", 1)[-1]) if "://" in text else text
 
 
@@ -156,9 +150,7 @@ def _thread(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
         raise No("Which thread? Name it with --thread.")
     if len(threads) > 1:
         if own in threads:
-            raise No(
-                "Move the others first, and your own thread by itself after that. It goes once your turn is over."
-            )
+            raise No("Move the others first, and your own thread by itself after that. It goes once your turn is over.")
         return _several(config, args, threads)
     record = _one(config, args, threads[0], own)
     if record.get("untold"):
@@ -172,17 +164,13 @@ def _thread(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
     return 0
 
 
-def _several(
-    config: paths.HarnessPaths, args: argparse.Namespace, threads: Sequence[str]
-) -> int:
-    """One after the other. Whoever rests goes first, and one that has to stay keeps no other one here."""
+def _several(config: paths.HarnessPaths, args: argparse.Namespace, threads: Sequence[str]) -> int:
     gone: list[move.Record] = []
     stayed: dict[str, str] = {}
     open_there: dict[str, str] = {}
     waits: dict[str, bool] = {}
     for one in threads:
         try:
-            # harness: allow-loop-io one look at each thread that somebody has named
             waits[one] = move.works(one)
         except No as no:
             stayed[one] = str(no)
@@ -209,9 +197,7 @@ def _several(
     print(f"{len(done) + len(open_there)} of {len(threads)} are on {args.to} now.")
     old = move_entry.about(config, done)
     for record in done:
-        print(
-            f"\n“{record['title']}”, until now {record['thread']}\n    {move.address(record)}"
-        )
+        print(f"\n“{record['title']}”, until now {record['thread']}\n    {move.address(record)}")
         for remark in _remarks(record):
             print(f"  - {remark}")
         if said := old.get(record["move"]):
@@ -232,35 +218,25 @@ def _several(
     return 1 if stayed or open_there else 0
 
 
-def _one(
-    config: paths.HarnessPaths, args: argparse.Namespace, thread: str, own: str
-) -> move.Record:
-    # From the first look to the last step nobody else touches it.
+def _one(config: paths.HarnessPaths, args: argparse.Namespace, thread: str, own: str) -> move.Record:
     with move.at_it(config, thread):
         return _one_way(config, args, thread, own)
 
 
-def _one_way(
-    config: paths.HarnessPaths, args: argparse.Namespace, thread: str, own: str
-) -> move.Record:
+def _one_way(config: paths.HarnessPaths, args: argparse.Namespace, thread: str, own: str) -> move.Record:
     _, free = move.target(config, args.to)
     record = move.begin(config, args.to, thread, args.notes)
     try:
         if args.card or not free:
             move.card(config, record, own=thread == own)
         elif thread == own:
-            # What speaks against it is said now, while the agent can still do something about it.
             move.look(config, record)
             move.hand_over(config, record, args.wait)
         else:
             move.leave(config, record, time.monotonic() + args.wait, _say)
     except Exception as no:
         move.stays(config, record, move.reason(no))
-        if (
-            not isinstance(no, No)
-            or isinstance(no, move.Incomplete)
-            or "as before" in str(no)
-        ):
+        if not isinstance(no, No) or isinstance(no, move.Incomplete) or "as before" in str(no):
             raise
         rest = (
             f"Here everything is as before. What still lies on {args.to} is cleared by the next `harness move`."
@@ -286,9 +262,7 @@ def _show_waiting(record: Mapping[str, Any], *, own: bool) -> None:
             f"If it can't go, you get a message here with the reason. To call it off: harness move back {record['move']}"
         )
         return
-    where = (
-        f'environmentId "{record["environment"]}", projectId "{record["project_id"]}"'
-    )
+    where = f'environmentId "{record["environment"]}", projectId "{record["project_id"]}"'
     if own:
         print(
             f"Everything is ready on {name}. The owner has not allowed moves there without a click, so a person confirms it.\n"
@@ -307,7 +281,6 @@ def _show_waiting(record: Mapping[str, Any], *, own: bool) -> None:
 
 
 def _few(said: list[str], record: Mapping[str, Any]) -> list[str]:
-    """As many of a long list as the thread hears over there, and where all of it is."""
     most = move_there.NAMED
     if len(said) <= most:
         return said
@@ -316,35 +289,27 @@ def _few(said: list[str], record: Mapping[str, Any]) -> list[str]:
 
 
 def _remarks(record: Mapping[str, Any]) -> list[str]:
-    said = [
-        f"The conversation goes along with a {one}" for one in record.get("secrets", [])
-    ]
+    said = [f"The conversation goes along with a {one}" for one in record.get("secrets", [])]
     kept = record.get("kept", {}).items()
     said += _few([f"stays here: {one} ({why})" for one, why in kept], record)
     if record.get("kept"):
-        said.append(
-            "whatever is needed there of the files that stay here has to be brought over, by the thread or by a person"
-        )
+        said.append("whatever is needed there of the files that stay here has to be brought over, by the thread or by a person")
     left = record.get("left", [])
     said += _few([one for one in left if one.endswith(move.GOES_ALONG)], record)
-    said += record.get("unseen", []) + record.get("items", [])
+    said += record.get("unseen", [])
     said += [one for one in left if not one.endswith(move.GOES_ALONG)]
     for key in ("stashes", "used", "newer", "unread"):
         said += record.get(key, [])
     if record.get("untold"):
         again = ". It is told as soon as that is possible"
         said.append(
-            f"its lead “{record['lead']['title']}” was NOT told where it is now: {record['untold']}"
-            + ("" if record["untold"] == move_rest.DELETED else again)
+            f"its lead “{record['lead']['title']}” was NOT told where it is now: {record['untold']}" + ("" if record["untold"] == move_rest.DELETED else again)
         )
     for one in record.get("laid", []):
         if one["to"] != one["from"]:
             said.append(f"the notes {one['from']} lie at {one['to']} there")
         if one["other"]:
-            said.append(
-                f"{one['other']} file(s) of {one['from']} are different there. Yours lie in {one['beside']}"
-            )
-    # Also what an older version has noted.
+            said.append(f"{one['other']} file(s) of {one['from']} are different there. Yours lie in {one['beside']}")
     return [printable(one) for one in said]
 
 
@@ -354,9 +319,7 @@ def _told(config: paths.HarnessPaths, record: Mapping[str, Any]) -> None:
         for said in move_entry.about(config, [record]).values():
             print(said)
     else:
-        print(
-            "T3 is still moving it. `harness move` shows how it ends, and completes it."
-        )
+        print("T3 is still moving it. `harness move` shows how it ends, and completes it.")
 
 
 def _show(record: Mapping[str, Any]) -> None:
@@ -365,9 +328,7 @@ def _show(record: Mapping[str, Any]) -> None:
     for one in arrived.get("repos", []):
         right = "" if one["right"] else " (NOT the commit that was looked at)"
         branch = printable(one["branch"] or "no branch")
-        print(
-            f"  {one['name']}: {branch} at {one['commit'][:10]}{right}, {one['open']} open file(s)"
-        )
+        print(f"  {one['name']}: {branch} at {one['commit'][:10]}{right}, {one['open']} open file(s)")
     if arrived:
         print(f"  folder there: {printable(arrived['folder'])}")
     why = move_there.old_paths(arrived.get("paths", []))
@@ -389,32 +350,16 @@ def _finish(config: paths.HarnessPaths, name: str) -> None:
     print(f"Complete: {printable(told['folder'])}\n{move_there.hello(told)}")
 
 
-# --- projects and the look -------------------------------------------------------------------------------------------------
-
-
 def _show_project(name: str, told: Mapping[str, Any]) -> None:
-    how = (
-        "stood there already, and was not touched"
-        if told["stood"]
-        else f"copied, {told['size'] / 1e6:.0f} MB, every branch compared"
-    )
+    how = "stood there already, and was not touched" if told["stood"] else f"copied, {told['size'] / 1e6:.0f} MB, every branch compared"
     print(f"{told['name']} on {name}: {told['folder']} ({how})")
-    print(
-        "T3 has it there"
-        + (", and moved threads can come to it." if told["many"] else ".")
-    )
+    print("T3 has it there" + (", and moved threads can come to it." if told["many"] else "."))
     if told["back"] == "ready":
-        print(
-            "The way back: each repository there has a remote for this machine, and `harness move` there needs this machine in its host.toml."
-        )
+        print("The way back: each repository there has a remote for this machine, and `harness move` there needs this machine in its host.toml.")
     else:
-        print(
-            f"No way back yet: {name} doesn't reach this machine over ssh by its name."
-        )
+        print(f"No way back yet: {name} doesn't reach this machine over ssh by its name.")
     if not told["stood"]:
-        print(
-            "Files whose name says that they hold secrets were left out. What is in the others was not searched."
-        )
+        print("Files whose name says that they hold secrets were left out. What is in the others was not searched.")
     if told["stays"]:
         print("Not copied. Put them there yourself if the project needs them:")
         for one in told["stays"][:20]:
@@ -431,35 +376,19 @@ def _look(config: paths.HarnessPaths, *, as_json: bool) -> None:
         return
     views = cast(dict[str, dict[str, Any]], found["machines"])
     if len(views) == 1:
-        print(
-            "host.toml here names no other machine. docs/move.md shows the lines it needs.\n"
-        )
+        print("To add a destination, set ssh, folder, python, uv and checkouts under [machines.NAME] in host.toml.\n")
     names = [name for name, view in views.items() if "why" not in view]
     rows = [["project", *names]]
-    rows += [
-        [one, *(_CELL[move_projects.stands(views[name], one)] for name in names)]
-        for one in found["projects"]
-    ]
+    rows += [[one, *(_CELL[move_projects.stands(views[name], one)] for name in names)] for one in found["projects"]]
     wide = [max(len(row[at]) for row in rows) for at in range(len(names) + 1)]
     for row in rows:
-        print(
-            "  ".join(
-                cell.ljust(width) for cell, width in zip(row, wide, strict=True)
-            ).rstrip()
-        )
+        print("  ".join(cell.ljust(width) for cell, width in zip(row, wide, strict=True)).rstrip())
     for name, view in views.items():
         if "why" in view:
             print(f"{name}: {view['why']}")
         for one in view.get("arriving", []):
-            how = (
-                f"arrived in {one['folder']}, NOT complete: harness move finish {one['move']}"
-                if one["folder"]
-                else "on its way"
-            )
-            print(
-                f"{'to ' if name != machines.HERE else ''}{name}, from {one['from']}: {one['title']} ({how})"
-            )
-    # What is not over, and the latest of the others. `--json` has them all.
+            how = f"arrived in {one['folder']}, NOT complete: harness move finish {one['move']}" if one["folder"] else "on its way"
+            print(f"{'to ' if name != machines.HERE else ''}{name}, from {one['from']}: {one['title']} ({how})")
     over = [one for one in moves if one["stage"] in ("done", "stayed")]
     hidden = over[:-_ROWS]
     seen = [one for one in moves if one not in hidden]
@@ -473,7 +402,7 @@ def _look(config: paths.HarnessPaths, *, as_json: bool) -> None:
 
 def _row(one: Mapping[str, Any], old: str) -> None:
     title = one.get("title") or one["thread"]
-    when = time.strftime("%d %b %H:%M", time.localtime(one["at"]))
+    when = words.told_at(one["at"])
     match one["stage"]:
         case "done":
             said = f"is on {one['machine']}: {move.address(one)}\n    old address {one['thread']}"
@@ -485,8 +414,11 @@ def _row(one: Mapping[str, Any], old: str) -> None:
             said = f"stayed here. {one.get('why', '')}"
         case stage:
             said = f"to {one['machine']}: {_STAGE[stage]}. {one.get('why', '')}"
+    if one["stage"] in ("gone", "done"):
+        for what in one.get("newer") or ():
+            said += f"\n    {printable(what)}"
     print(f"{when}  {one['move']}  {title} {said}".rstrip())
-    if old and old not in said:  # Or the reason has it already.
+    if old and old not in said:
         print(f"    {old}")
 
 

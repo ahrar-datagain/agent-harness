@@ -1,12 +1,3 @@
-"""One look at the whole disk: who has taken how much, and what nobody claims.
-
-It only reads names and sizes, never a file. Every folder counts for the owner of the nearest rule above it, so nothing
-counts twice, and what no rule names stands under `NOBODY` with its folders. What this user cannot read is what the disk says
-is taken and the look has not found: its size is known, and the names of the closed folders. Docker is asked, because its
-folders are among those.
-
-A file with several names counts once, and so does a folder that is mounted in two places."""
-
 import hashlib
 import os
 import re
@@ -42,20 +33,15 @@ DOCKER: Final = "Docker"
 SYSTEM: Final = "The system and its programs"
 LIMIT_S: Final = 20 * 60
 DEEP: Final = 6
-"""Folders are kept by name down to here, below the root and below the home folder. Deeper ones count for them."""
 SHOWN: Final = 40
 _DOCKER_S: Final = 60.0
-"""Docker counts in a service of its own, on which the limits of this run have no hold."""
 _LEAST: Final = 50 << 20
 _SKIPPED: Final = ("CloudStorage", "Mobile Documents")
-"""A Mac shows there what lies on a server. Asking for it can wait for the network, and it takes no space here."""
 
 
 class Rule(NamedTuple):
     owner: str
-    # Whether it comes back by itself, or can be made or fetched again: yes, no or partly.
     again: str
-    # From the root, or below the home folder with ~/. A * stands for one name.
     paths: tuple[str, ...]
 
 
@@ -126,25 +112,18 @@ class _Node(NamedTuple):
 
 
 class Settings(NamedTuple):
-    # Whose a folder is.
     owners: dict[str, str]
 
 
 def settings(config: paths.HarnessPaths) -> Settings:
-    """What disk.toml says of this machine. It is a file of its own, because an older harness beside this one refuses
-    host.toml with a part that it does not know."""
     raw = host.read(config.disk_toml)
     try:
         said: Any = tomllib.loads(raw.decode("utf-8")) if raw is not None else {}
         named: Any = said.pop("owners", {})
-        # What an older version asked here. The temporary folder is cleared every night on every machine now.
         said.pop("clean", None)
         if said:
             raise ValueError
-        if not all(
-            isinstance(name, str) and name.strip() and at.startswith(("/", "~/"))
-            for at, name in named.items()
-        ):
+        if not all(isinstance(name, str) and name.strip() and at.startswith(("/", "~/")) for at, name in named.items()):
             raise ValueError
     except ValueError, AttributeError:
         raise HarnessError("disk_settings_invalid", paths=[config.disk_toml]) from None
@@ -152,13 +131,11 @@ def settings(config: paths.HarnessPaths) -> Settings:
 
 
 def rules(config: paths.HarnessPaths) -> list[Rule]:
-    """The rules of the harness, the projects of T3, and a person's own words."""
     from harness_core import threads
 
     found = [*RULES]
     projects, _ = threads.for_work()
     for _, at in projects:
-        # The home folder as a project would claim all that nobody claims.
         if Path(at) not in (config.home, Path("/")):
             found.append(_project(at, config.home))
     for at, name in settings(config).owners.items():
@@ -167,15 +144,11 @@ def rules(config: paths.HarnessPaths) -> list[Rule]:
 
 
 def _project(at: str, home: Path) -> Rule:
-    """By its whole path: many projects have a folder with the same name in them."""
     inside = at.startswith(f"{home}/")
-    return Rule(f"Project ~{at[len(str(home)) :]}" if inside else f"Project {at}", "partly", (at,))  # fmt: skip
+    return Rule(f"Project ~{at[len(str(home)) :]}" if inside else f"Project {at}", "partly", (at,))
 
 
-def _matcher(
-    config: paths.HarnessPaths, some: Iterable[Rule]
-) -> Callable[[str], Rule | None]:
-    """The rule for exactly this folder. A later one wins, so a person's own word counts most."""
+def _matcher(config: paths.HarnessPaths, some: Iterable[Rule]) -> Callable[[str], Rule | None]:
     exact: dict[str, tuple[int, Rule]] = {}
     wild: list[tuple[int, re.Pattern[str], Rule]] = []
     for number, rule in enumerate(some):
@@ -198,8 +171,6 @@ def _matcher(
 
 
 def _roots(home: Path) -> list[tuple[str, str]]:
-    """Where to begin, and what that is called. The home folder can be a link, and a Mac keeps all that can change on a disk
-    of its own."""
     data = "/System/Volumes/Data"
     if sys.platform == "darwin" and os.path.isdir(data):
         return [(data + os.path.realpath(home), str(home)), (data, "")]
@@ -207,8 +178,6 @@ def _roots(home: Path) -> list[tuple[str, str]]:
 
 
 class _Walk:
-    """Sizes by folder. The home folder comes first: if time runs out, the rest is missing and not that."""
-
     def __init__(self, home: Path, began: float, ends: Callable[[], bool]) -> None:
         self.home, self.began, self.ends = str(home), began, ends
         self.nodes: list[_Node] = []
@@ -218,7 +187,6 @@ class _Walk:
         self.closed: list[str] = []
         self.cut = False
         self.device = 0
-        # The same part of this disk under a second name. It counts where it really lies.
         self._again = _twice(mounts(Path("/proc/self")))
         self._linked: set[tuple[int, int]] = set()
         self._entered: set[tuple[int, int]] = set()
@@ -235,7 +203,6 @@ class _Walk:
         except OSError:
             return
         self.device = self.device or info.st_dev
-        # Another disk than the one with the home folder, or the same place under its other name.
         if info.st_dev != self.device or (info.st_dev, info.st_ino) in self._entered:
             return
         cut = len(start.rstrip("/"))
@@ -300,7 +267,6 @@ class _Walk:
                 self._linked.add(key)
             self.files += 1
             size += info.st_blocks * 512
-            # A date that is still to come says nothing.
             if newest < info.st_mtime <= self.began:
                 newest = info.st_mtime
         self.sizes[at] += size
@@ -308,7 +274,6 @@ class _Walk:
 
 
 def mounts(process: Path) -> list[tuple[str, str, str]]:
-    """Which part of which disk lies where, as this process sees it. Nothing on a Mac."""
     found: list[tuple[str, str, str]] = []
     with suppress(FileNotFoundError):
         for row in (process / "mountinfo").read_text(errors="replace").splitlines():
@@ -318,8 +283,6 @@ def mounts(process: Path) -> list[tuple[str, str, str]]:
 
 
 def _twice(rows: Sequence[tuple[str, str, str]]) -> set[str]:
-    """Where a part of a disk lies that was there already under another name. A folder can be mounted onto itself, too. That
-    is its only place."""
     found: set[str] = set()
     for number, (disk_, source, at) in enumerate(rows):
         for other, whole, there in rows[:number]:
@@ -338,11 +301,10 @@ def look(
     roots: Iterable[tuple[str, str]] | None = None,
     now: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
-    """Read the disk once, keep what it says, and return it. Only one at a time: two would read all of it twice."""
     files.ensure_private_dir(disk.folder(config))
     try:
         with files.exclusive_lock(disk.folder(config) / ".look", timeout_s=0):
-            return _look(config, limit_s, [*(roots or _roots(config.home))], now)
+            return _look(config, limit_s, roots, now)
     except HarnessError as exc:
         if exc.code != "state_lock_busy":
             raise
@@ -352,19 +314,18 @@ def look(
 def _look(
     config: paths.HarnessPaths,
     limit_s: float,
-    roots: list[tuple[str, str]],
+    roots: Iterable[tuple[str, str]] | None,
     now: Callable[[], float],
 ) -> dict[str, Any]:
     began = now()
     some = rules(config)
     walk = _Walk(config.home, began, lambda: now() - began > limit_s)
-    for start, called in roots:
+    for start, called in roots if roots is not None else _roots(config.home):
         walk.go(start, called)
     size, used, free = disk.space(config)
     rows = _sorted(config, walk, some)
     if open_ := held(walk.device):
         rows.append(_row(HELD, "yes", open_))
-    # Where some of its folders are closed to this user, what Docker says of itself is better than nothing, and no better.
     left = limit_s - (now() - began)
     if not walk.cut and left > 0 and _of_docker(config.home, walk.closed):
         seen = sum(row["size"] for row in rows if row["owner"] == DOCKER)
@@ -376,8 +337,16 @@ def _look(
     said: dict[str, Any] = {"at": round(began), "took": round(now() - began, 1)}
     said |= {"files": walk.files, "size": size, "used": used, "free": free}
     said |= {"cut": walk.cut, "closed": closed, "owners": rows}
-    # The outermost ones are enough, and the largest is not known.
     said["closed_folders"] = sorted(walk.closed, key=lambda p: (p.count("/"), p))[:200]
+    if roots is None:
+        from harness_core import disk_shm
+
+        until = time.monotonic() + limit_s - (now() - began)
+        shared = disk_shm.look(config, _matcher(config, some), now, until)
+        if shared:
+            said["shared"] = shared
+        disk_shm.note(config.state, shared)
+        said["took"] = round(now() - began, 1)
     files.update_state(disk.folder(config) / "look.json", lambda _: said)
     sizes = {row["owner"]: row["size"] for row in rows} | {CLOSED: closed}
     by = repr((RULES, sorted(settings(config).owners.items())))
@@ -396,18 +365,13 @@ def _row(owner: str, again: str, size: int = 0) -> dict[str, Any]:
 
 
 def held(device: int, proc: Path = Path("/proc")) -> int:
-    """How much deleted files take that a program of this user still has open. It comes back when the program ends."""
     seen: dict[int, int] = {}
     for fds in proc.glob("[0-9]*/fd"):
         with suppress(OSError):
             for one in os.scandir(fds):
                 with suppress(OSError):
                     info = os.stat(one.path)
-                    if (
-                        info.st_nlink == 0
-                        and info.st_dev == device
-                        and stat.S_ISREG(info.st_mode)
-                    ):
+                    if info.st_nlink == 0 and info.st_dev == device and stat.S_ISREG(info.st_mode):
                         seen[info.st_ino] = info.st_blocks * 512
     return sum(seen.values())
 
@@ -419,7 +383,6 @@ def _of_docker(home: Path, closed: Iterable[str]) -> bool:
 
 
 def docker_says(limit_s: float) -> int:
-    """What Docker says it takes, or zero where there is none or this user may not ask."""
     try:
         done = subprocess.run(
             ["docker", "system", "df", "--format", "{{.Size}}"],
@@ -435,21 +398,16 @@ def docker_says(limit_s: float) -> int:
     return round(sum(float(n) * units[unit] for n, unit in found))
 
 
-def _sorted(
-    config: paths.HarnessPaths, walk: _Walk, some: Iterable[Rule]
-) -> list[dict[str, Any]]:
-    """Every folder's own size goes to the owner of the nearest rule above it."""
+def _sorted(config: paths.HarnessPaths, walk: _Walk, some: Iterable[Rule]) -> list[dict[str, Any]]:
     rule_for = _matcher(config, some)
     system, nobody = RULES[0], RULES[1]
     whose: list[Rule] = []
-    # In each owner's list a folder has the size of all below it that is the same owner's.
     whole = [*walk.sizes]
     newest = [*walk.newest]
     for node in walk.nodes:
         found = rule_for(node.path)
         above = whose[node.above] if node.above >= 0 else None
         if found is None and node.git and above is nobody:
-            # Somebody's project, though T3 does not know it.
             found = _project(node.path, config.home)
         whose.append(found or above or system)
     for at in range(len(walk.nodes) - 1, -1, -1):
@@ -474,24 +432,16 @@ def _sorted(
 
 
 def _largest(rows: list[tuple[int, str, int]]) -> list[dict[str, Any]]:
-    """The folders worth a name. One whose size is nearly all in one folder below it is passed over for that one."""
     rows.sort(reverse=True)
     below: dict[str, int] = {}
     for size, path, _ in rows:
         above = os.path.dirname(path)
         below[above] = max(below.get(above, 0), size)
     telling = [row for row in rows if below.get(row[1], 0) < 0.85 * row[0]]
-    return [
-        {"path": path, "size": size, "newest": newest}
-        for size, path, newest in telling[:SHOWN]
-        if size >= _LEAST
-    ]
+    return [{"path": path, "size": size, "newest": newest} for size, path, newest in telling[:SHOWN] if size >= _LEAST]
 
 
 def last(config: paths.HarnessPaths) -> Mapping[str, Any]:
-    """What the last look has said. Empty before the first."""
     with suppress(FileNotFoundError):
-        return cast(
-            Mapping[str, Any], files.read_state(disk.folder(config) / "look.json")
-        )
+        return cast(Mapping[str, Any], files.read_state(disk.folder(config) / "look.json"))
     return {}

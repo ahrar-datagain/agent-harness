@@ -1,5 +1,3 @@
-"""Local observations for setup. Never capture sign-in output, even on failure."""
-
 import os
 import re
 import shutil
@@ -10,7 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, NamedTuple
 
-from harness_core import git_packs, git_version
+from harness_core import git_packs, git_version, paths
+from harness_core.move_there import t3_program
 from harness_core.processes import finish_group
 from harness_core.skills import Home
 
@@ -43,12 +42,10 @@ def run(
     cwd: Path | None = None,
     overrides: dict[str, str] | None = None,
 ) -> Result:
-    """Only versions and Git status need stdout. A probe cannot prompt the person."""
     env = os.environ.copy()
     if overrides:
         env.update(overrides)
     if argv[0] == "git":
-        # No index refresh, lazy network fetches or helper transports.
         env.update(
             GIT_OPTIONAL_LOCKS="0",
             GIT_NO_LAZY_FETCH="1",
@@ -105,7 +102,6 @@ def git_version_check() -> Check:
 
 
 def git_packs_check() -> Check:
-    """Git's setting against the loss of commits. The installation sets it, unless a person has said `false`."""
     value = git_packs.setting()
     if value:
         said = f"{git_packs.SETTING} is set, so Git keeps commits with a name when several fetches bring them at once."
@@ -114,10 +110,9 @@ def git_packs_check() -> Check:
         "checkout",
         "git.kept_packs",
         "you",
-        f"Git can lose a commit that several fetches bring at the same moment: {git_packs.SETTING} is"
-        f" {'not set' if value is None else 'false'}.",
+        f"Git can lose a commit that several fetches bring at the same moment: {git_packs.SETTING} is {'not set' if value is None else 'false'}.",
         f"Run `{git_packs.SET}`.",
-        note=value is False,  # Somebody has decided it.
+        note=value is False,
     )
 
 
@@ -189,10 +184,7 @@ def git_checks(root: Path) -> Iterator[Check]:
 
 # https://code.claude.com/docs/en/cli-reference (auth status)
 # https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/cli/src/login.rs#L598-L605
-# Codex uses 1 both for missing sign-in and for errors reading its status.
 def sign_in(binary: str, label: str, overrides: dict[str, str] | None) -> Check:
-    # Only probe existing agent homes. The vendor may refresh temporary
-    # files there, and probing a fresh home would initialize it.
     if binary == "claude":
         result = run(binary, "auth", "status", overrides=overrides)
     else:
@@ -211,11 +203,7 @@ def sign_in(binary: str, label: str, overrides: dict[str, str] | None) -> Check:
         return Check("agents", code, "ok", f"{label} reports that you're signed in.")
     step = f"{PROVIDERS} → {label} and sign in if needed."
     if result.status == 1:
-        message = (
-            "Claude Code reports that you're signed out."
-            if binary == "claude"
-            else "Check your Codex sign-in."
-        )
+        message = "Claude Code reports that you're signed out." if binary == "claude" else "Check your Codex sign-in."
         return Check("agents", code, "you", message, step)
     return Check(
         "agents",
@@ -228,23 +216,15 @@ def sign_in(binary: str, label: str, overrides: dict[str, str] | None) -> Check:
 
 def version_check(key: str, label: str, binary: str) -> Check:
     if key == "codex":
-        # Even --version creates temporary files under CODEX_HOME.
         with TemporaryDirectory() as scratch:
-            result = run(
-                binary, "--version", capture=True, overrides={"CODEX_HOME": scratch}
-            )
+            result = run(binary, "--version", capture=True, overrides={"CODEX_HOME": scratch})
     else:
         result = run(binary, "--version", capture=True)
-    # Only a version token can cross this boundary, never the surrounding text.
-    match = re.search(
-        rb"(?<![\w.@])v?([0-9]+\.[0-9]+\.[0-9]+)(?![\w.@])", result.output
-    )
+    match = re.search(rb"(?<![\w.@])v?([0-9]+\.[0-9]+\.[0-9]+)(?![\w.@])", result.output)
     section = "t3" if key == "t3" else "agents"
     code = key + ".version"
     if result.status == 0 and match:
-        return Check(
-            section, code, "ok", f"{label} {match[1].decode('ascii')} is installed."
-        )
+        return Check(section, code, "ok", f"{label} {match[1].decode('ascii')} is installed.")
     return Check(
         section,
         code,
@@ -269,7 +249,6 @@ def agent_checks(homes: Sequence[Home], home: Path) -> Iterator[Check]:
         if key == "antigravity":
             configured = managed or any(h.provider == label for h in homes)
         else:
-            # The shared .agents/skills folder alone does not establish a Codex home.
             variable = "CLAUDE_CONFIG_DIR" if key == "claude" else "CODEX_HOME"
             directory = agent_home(home, variable)
             configured = directory.is_dir()
@@ -320,8 +299,9 @@ def agent_checks(homes: Sequence[Home], home: Path) -> Iterator[Check]:
 
 
 def t3_check() -> Check:
-    if shutil.which("t3"):
-        return version_check("t3", "T3 Code", "t3")
+    paths.t3_home()
+    if shutil.which(program := t3_program()):
+        return version_check("t3", "T3 Code", program)
     return Check(
         "t3",
         "t3.missing",

@@ -1,0 +1,89 @@
+import argparse
+import os
+import subprocess
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any, Final
+
+from harness_core import (
+    calm_git,
+    code_rules,
+    neighbours,
+    older,
+    older_git,
+    own_changes,
+    parity,
+    rule_proof,
+    threads,
+    who_has,
+    words,
+)
+from harness_core.errors import HarnessError
+
+type Said = tuple[dict[str, Any], list[str]]
+FAILS: Final = (rule_proof.Refused, code_rules.BrokenRule, subprocess.TimeoutExpired)
+_SHOWN: Final = 60
+_LOOK: Final = (
+    "Look at each: on which day does it really go wrong? It is no mistake if something around it already sets the limit, if a key"
+    " forbids it, or if the result stays the same."
+)
+
+
+def arguments(one: argparse.ArgumentParser) -> None:
+    one.add_argument("file", type=Path, help="An ast-grep rule like those in .harness/rules/ with the remedy in its note field.")
+    one.add_argument(
+        "--repair", default="HEAD", metavar="COMMIT or ID", help="The commit that repairs the mistake, or the number of the fault. Without it your last commit."
+    )
+    one.add_argument("--looked", type=int, metavar="N", help="You have looked at all N hits in today's code. With it the rule is taken.")
+    one.add_argument("--wrong", nargs="+", default=[], metavar="PATH:LINE", help="Which of them are no mistake.")
+
+
+def answer(args: argparse.Namespace, faults: Sequence[older.Open], past: Sequence[older.Past]) -> Said:
+    raw = calm_git.look(Path.cwd(), "rev-parse", "--show-toplevel")
+    repo = Path(os.fsdecode(raw).rstrip("\n"))
+    known = {number: one.of for one in past if one.how == older.LIVE for number in one.numbers}
+    known |= older_git.ahead(repo, "", time.time())
+    [commit] = who_has.commits_of(repo, [known.get(args.repair) or args.repair])
+    if not commit:
+        raise rule_proof.Refused(f"No commit here is {args.repair} or names it as repaired. Say the commit of its repair.")
+    message = parity.read(repo, "show", "-s", "--format=%B", commit, "--")
+    numbers = {args.repair, *older_git.mended(message.decode(errors="replace"))}
+    places = {(one.path, one.place) for one in faults if one.path and not numbers.isdisjoint(one.numbers)}
+    proof = rule_proof.judge(repo, args.file, commit, [path for path, _ in places])
+    many = len(proof.today)
+    rows = [f"{proof.id} is red before {proof.repair[:12]} and silent after it:", *(f"  {at}" for at in proof.caught)]
+    if args.looked is None:
+        named_ = ", ".join(f"{path} {function}".strip() for path, function in sorted(places))
+        rows += [f"Is that the mistake? {f'The register names {named_}.' if places else 'Nobody has written down where it was.'}"]
+        rows += [f"In today's code it is red at {many} place{'s' * (many != 1)}:" if many else "In today's code it is red nowhere."]
+        rows += [f"  {at}  {text}" for at, text in [*proof.today.items()][:_SHOWN]]
+        rows += [f"  and {many - _SHOWN} more, all with --json"] * (many > _SHOWN)
+        rows += [_LOOK] * bool(many)
+        rows += [f"The same call with `--looked {many}` takes the rule{', and `--wrong PATH:LINE ...` names those that are no mistake' * bool(many)}."]
+        return proof._asdict(), rows
+    day = words.told_at(time.time(), "%-d %b %Y")
+    to = rule_proof.take(repo, args.file, proof, args.looked, args.wrong, day)
+    rows = [f"{to.relative_to(repo)} is there, and every check uses it from now on. Commit it with your repair."]
+    return {**proof._asdict(), "file": str(to)}, rows
+
+
+def asks(state: Path, mine: object, unit: str, line: Mapping[str, str], now: float) -> Said:
+    if not line["tip"]:
+        return {}, []
+    try:
+        repo = Path.cwd()
+        begin = own_changes.since(repo, line["branch"], line["tip"])
+        if not begin:
+            return {}, []
+        span = [line["tip"], *([f"^{begin.commit}"] if begin.commit else [])]
+        raw = parity.read(repo, "log", "--grep=^Mends:", "--format=%B", *span, "--")
+        ids = older.first_time(state, now, older_git.mended(raw.decode(errors="replace")))
+    except (HarnessError, OSError, ValueError, *neighbours.broken()) as exc:
+        return {"rule": {"why": type(exc).__name__}}, []
+    if not ids:
+        return {}, []
+    names = threads.one_line(", ".join(ids[:3]) + (f" and {len(ids) - 3} more" if len(ids) > 3 else ""), 80)
+    return {"rule": {"mended": ids}}, [
+        f"Could a program have seen {names} before a reader did? Then try a rule on your repair with `harness older rule RULE.yml`. No answer is fine."
+    ]

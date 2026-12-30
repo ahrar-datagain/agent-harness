@@ -60,22 +60,20 @@ _THREADS_AT_ONCE: Final = 100
 _MESSAGES_AT_ONCE: Final = 2000
 _REVISIONS_AT_ONCE: Final = 500
 
-# T3's items hold more than was said. These are read for the words they carry. Questions, approvals and the results of
-# subagents are read from tables of their own, where the answers are.
 ITEMS_READ: Final = (
     "handoff_request",
     "link_request",
     "proposed_plan",
     "secret_request",
 )
-# These are left out: command output and contents, changed files, which Git has, reasoning, and T3's own notes about the
-# run. The words of `assistant_message` and `user_message` are in the message table. A type in neither list is counted as unread, never ignored.
+"""Read for the words they carry. Questions, approvals and results of helpers have their own tables."""
 ITEMS_OUT: Final = tuple(
     """approval_request assistant_message checkpoint command_execution compaction dynamic_tool error
     feedback_request file_change file_search handoff notification reasoning run_interrupt_request
     run_interrupt_result subagent system_notice thread_created todo_list user_input_request user_message
     web_search""".split()
 )
+"""Left out, `assistant_message` too: its words are in another table. A type in neither list is unread."""
 
 _THREADS: Final = "orchestration_v2_projection_threads"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
@@ -105,13 +103,14 @@ _COLUMNS: Final = {
     | _texts("payload_json"),
     _PROJECTS: _texts("project_id", "title"),
     _PROVIDERS: _texts("thread_id", "payload_json"),
-    _LOG: _texts("aggregate_kind", "stream_id", "event_id") | {"sequence": "INTEGER"},
+    _LOG: _texts("aggregate_kind", "stream_id", "event_id")
+    | {"sequence": "INTEGER", "stream_version": "INTEGER"},
 }
 _INDEXES: Final = {
     _MESSAGES + "_thread_created_idx": ("thread_id", "created_at", "message_id"),
     _ITEMS + "_thread_type_idx": ("thread_id", "type", "status"),
     _ITEMS + "_node_ordinal_idx": ("node_id", "ordinal"),
-    "idx_orch_events_stream_sequence": ("aggregate_kind", "stream_id", "sequence"),
+    "idx_orch_events_stream_version": ("aggregate_kind", "stream_id", "stream_version"),
 }
 _FUNCTIONS: Final = (
     "coalesce",
@@ -119,7 +118,6 @@ _FUNCTIONS: Final = (
     "instr",
     "json_extract",
     "json_valid",
-    "max",
 )
 
 
@@ -137,8 +135,8 @@ _REVISIONS: Final = f"""
     SELECT t.thread_id, e.sequence, e.event_id, p.title
       FROM json_each(?1) k CROSS JOIN {_THREADS} t LEFT JOIN {_PROJECTS} p ON p.project_id = t.project_id
       LEFT JOIN {_LOG} e ON e.sequence = (
-           SELECT max(x.sequence) FROM {_LOG} x INDEXED BY idx_orch_events_stream_sequence
-            WHERE x.aggregate_kind = 'thread' AND x.stream_id = t.thread_id)
+           SELECT x.sequence FROM {_LOG} x INDEXED BY idx_orch_events_stream_version
+            WHERE x.aggregate_kind = 'thread' AND x.stream_id = t.thread_id ORDER BY x.stream_version DESC LIMIT 1)
      WHERE t.thread_id = k.value AND t.deleted_at IS NULL
 """
 _WEIGHTS: Final = f"""
@@ -158,7 +156,6 @@ _SAID: Final = f"""
       FROM json_each(?1) k CROSS JOIN {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
      WHERE m.thread_id = k.value
 """
-# The question is on an item, the answer in the request table. Only one of T3's paths also makes a message of it.
 _ASKED: Final = f"""
     SELECT r.thread_id, r.runtime_request_id, r.kind, r.status, r.created_at, r.resolved_at,
            {_json("r", "answers", "decision", "feedback")},
@@ -168,7 +165,7 @@ _ASKED: Final = f"""
        AND {_json("i", "requestId")} = r.runtime_request_id
      WHERE r.thread_id = k.value
 """
-# A report is nearly always the last message of the subagent. Then the subagent's own text has it.
+"""The question is on an item, the answer in the request table. Only one of T3's ways writes a message."""
 _REPORTED: Final = f"""
     SELECT s.thread_id, s.subagent_id, s.completed_at, {_json("s", "result", "title")},
            EXISTS(SELECT 1 FROM {_MESSAGES} m
@@ -176,10 +173,12 @@ _REPORTED: Final = f"""
                          SELECT n.message_id FROM {_MESSAGES} n INDEXED BY {_MESSAGES}_thread_created_idx
                           WHERE n.thread_id = s.child_thread_id AND s.child_thread_id IN ({_LIVE})
                           ORDER BY n.created_at DESC, n.message_id DESC LIMIT 5)
+                     AND instr(m.message_id, '{history_rules.REASONING}') = 0
                      AND {_json("m", "text")} = {_json("s", "result")})
       FROM json_each(?1) k CROSS JOIN {_SUBAGENTS} s
      WHERE s.thread_id = k.value AND s.completed_at IS NOT NULL
 """
+"""Mostly a helper's last message, which its own text has, unless T3 has marked that one as thinking."""
 _CARRIED: Final = f"""
     SELECT i.thread_id, i.turn_item_id, i.type, coalesce({_json("i", "startedAt")}, i.updated_at),
            CASE i.type
@@ -197,7 +196,7 @@ _KINDS: Final = f"""
      GROUP BY i.thread_id
 """
 # Which sessions of Codex and Claude T3 knows, by their own ids, and whether the thread is deleted.
-_SESSIONS: Final = f"""
+SESSIONS: Final = f"""
     SELECT {_json("s", "nativeThreadRef.nativeId")}, s.thread_id, t.thread_id IS NULL OR t.deleted_at IS NOT NULL
       FROM {_PROVIDERS} s LEFT JOIN {_THREADS} t ON t.thread_id = s.thread_id
 """
@@ -243,9 +242,6 @@ def _parts[T](whole: Sequence[T], size: int) -> Iterator[Sequence[T]]:
     return (whole[n : n + size] for n in range(0, len(whole), size))
 
 
-# --- what has changed ----------------------------------------------------------------------------------------------
-
-
 def revisions(tids: Iterable[str] | None = None) -> dict[str, list[Any]]:
     """The revision of every thread that is not deleted, or of those in ``tids``. A project's title is in no thread's
     log, so it belongs to it."""
@@ -260,7 +256,7 @@ def revisions(tids: Iterable[str] | None = None) -> dict[str, list[Any]]:
 def known_sessions() -> dict[str, dict[str, bool]]:
     """T3's threads for each session it knows, and whether the thread is deleted."""
     found: defaultdict[str, dict[str, bool]] = defaultdict(dict)
-    for native, tid, gone in _ask(_SESSIONS):
+    for native, tid, gone in _ask(SESSIONS):
         if native:
             found[native][tid] = bool(gone)
     return found
@@ -294,8 +290,6 @@ def batches(tids: Iterable[str]) -> Iterator[list[str]]:
     if group:
         yield group
 
-
-# --- reading threads -----------------------------------------------------------------------------------------------
 
 _OUTCOMES: Final = {
     "accept": "Approved",
@@ -375,6 +369,7 @@ class _Reader:
     def message(
         self, tid: str, mid: str, role: str, streaming: int, at: str, raw: str | None
     ) -> None:
+        """In a helper's thread T3 marks each answer as the user's, also if an agent gave it."""
         thread = self.found.get(tid)
         if thread is None:
             return
@@ -393,7 +388,6 @@ class _Reader:
         who = history_rules.who(role, by, schedule)
         words = "\n".join(parts)
         thread.messages[mid] = words
-        # In a subagent's thread T3 marks every answer as the user's, even if an agent gave it.
         answer = thread.child and mid.startswith("async-answer:") and who == "Owner"
         note = STILL_OPEN if streaming else _SUBAGENT_ANSWER if answer else ""
         self._add(thread, _key(mid), at, who, words, note)
@@ -409,6 +403,7 @@ class _Reader:
         reply: str | None,
         asked: str | None,
     ) -> None:
+        """One of T3's ways makes a message of the answer too. Only the same words prove that it did."""
         thread = self.found.get(tid)
         if thread is None:
             return
@@ -432,7 +427,6 @@ class _Reader:
         who = "Owner"
         if choice and answers:
             text = answer_text(questions, answers)
-            # One of T3's paths also makes a message of an answer. Only the same words prove that it did.
             if text == thread.messages.get(f"async-answer:{rid}"):
                 return
         elif decision or feedback:

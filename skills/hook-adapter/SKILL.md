@@ -41,20 +41,9 @@ code diff for review when requested. Never flatten a conditional action
 to a permanent message. Identify unsupported behavior explicitly.
 Do not silently replace a blocking decision with a reminder.
 
-For a workspace inbox and a path or command guard, check
-`harness hooks status --workspace <root>` if the CLI is installed.
-Inspect the root and every relevant nested checkout. Use the existing
-`harness hooks add --help` workflow when both Python handlers match its
-contract. A preview binds the reviewed scripts, adapter, roots and agent
-profiles. With authorization, repair approved definitions with `harness hooks sync`. A successful
-repair cannot certify that an existing provider session read a message.
-
-When a project requires current tickets, inspect `harness hooks ticket status`.
-Use `harness tk refresh ISSUE` inside the session that will edit. Review the
-returned scope, comments, assignment and decisions. Reassess after any
-change. A reassigned or closed ticket cannot authorize further edits.
-Keep inspections available. Never repeat an uncertain external write
-automatically. Confirm missing, changed and refreshed cases on each host.
+For a workspace inbox and a path or command guard, inspect the root and
+every relevant nested checkout. A successful registration cannot certify
+that an existing provider session read a message.
 
 ## 3. Prove the draft before activation
 
@@ -70,4 +59,4 @@ evidence and next action. Show the proposed changes with private values
 redacted. Separate generated, replayed, loaded, trusted and observed.
 Stop at preview unless installation is explicitly authorized. Keep
 unrelated entries and trust decisions intact. After an approved install,
-verify a fresh session and document how to remove just this entry.
+verify a fresh session and tell the user how to remove just this entry.

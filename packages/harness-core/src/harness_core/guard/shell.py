@@ -1,18 +1,16 @@
-"""Read literal shell commands without expanding data or running a shell."""
-
 import os
 import re
+import shlex
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
 
 class Unreadable(ValueError):
-    """This input is incomplete or cannot be interpreted as a literal command."""
+    pass
 
 
-_ESCAPE = re.compile(
-    r"x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}"
-)
+_ESCAPE = re.compile(r"x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}")
 _CHARS = {
     "a": "\a",
     "b": "\b",
@@ -42,10 +40,17 @@ def _ansi_escape(text: str, pos: int) -> tuple[str, int]:
     return chr(value), match.end()
 
 
+_OUTPUT = re.compile(r"""(?:[12]?>&[12]|(?:[12]|&)?>>?[ \t]*(?:/dev/null|'/dev/null'|"/dev/null"))(?=$|[ \t\n;|&>])""")
+
+
 def _scan(
-    text: str, pos: int = 0, end: str = "", *, array: bool = False
+    text: str,
+    pos: int = 0,
+    end: str = "",
+    *,
+    array: bool = False,
+    literal: bool = False,
 ) -> tuple[list[tuple[list[str], str]], int]:
-    """Keep operator positions separate from quoted words. Skip here-document data."""
     commands: list[tuple[list[str], str]] = []
     args: list[str] = []
     docs: list[tuple[str, bool]] = []
@@ -66,6 +71,12 @@ def _scan(
     while pos < len(text):
         c = text[pos]
         pos += 1
+        if literal and not quote and (not started or (c in ">&" and not word.isdigit())) and (output := _OUTPUT.match(text, pos - 1)):
+            finish()
+            pos = output.end()
+            continue
+        if literal and ((not quote and (c in "*?[{}<>()\r" or c == "~" and not started)) or (quote != "'" and c in "$`") or c == "\0"):
+            raise Unreadable
         if quote == "$'":
             if c == "'":
                 quote = ""
@@ -105,12 +116,10 @@ def _scan(
         elif quote:
             word += c
         elif c == "(" and re.fullmatch(r"[a-zA-Z_]\w*\+?=", word):
-            # Array elements are data, but substitutions in them still execute.
             children, pos = _scan(text, pos, ")", array=True)
             commands.extend(children)
             word += "()"
         elif c in "<>" and text.startswith("(", pos):
-            # A process substitution runs in its own cwd and supplies one path.
             children, pos = _scan(text, pos + 1, ")")
             commands.extend([([], "("), *children, ([], ")")])
             word += c + "()"
@@ -153,6 +162,8 @@ def _scan(
                 c += c
                 pos += 1
             commands.append((args, c))
+            if literal and args:
+                return commands, pos
             args = []
         else:
             started = True
@@ -173,7 +184,7 @@ def directory(base: Path | None, name: str) -> Path | None:
     return base / name if base is not None else None
 
 
-def _git(args: list[str], cwd: Path | None) -> tuple[Path | None, list[str]]:
+def _git(args: list[str], cwd: Path | None, *, locate: bool = True) -> tuple[Path | None, list[str]]:
     i = 0
     while i < len(args) and args[i].startswith("-"):
         arg = args[i]
@@ -185,15 +196,15 @@ def _git(args: list[str], cwd: Path | None) -> tuple[Path | None, list[str]]:
             i += len(arg) == 2
         elif arg in ("-c", "--config-env", "--namespace"):
             i += 1
-        elif arg.startswith(
-            ("--git-dir", "--work-tree", "--bare", "--help", "--version")
-        ) or arg in ("-h", "-v"):
+        elif arg.startswith(("--git-dir", "--work-tree", "--bare")):
+            if locate:
+                return None, []
+            i += arg in ("--git-dir", "--work-tree")
+        elif arg.startswith(("--help", "--version")) or arg in ("-h", "-v"):
             return None, []
     return cwd, args[i:]
 
 
-# For each wrapper, flags followed by options that consume a value. Unknown
-# modes (including command -v, ionice -p and env -S) have no known command.
 _WRAPPERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "command": (("-p",), ()),
     "exec": (("-c", "-l"), ("-a",)),
@@ -217,11 +228,21 @@ _WRAPPERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 }
 
 
-def _unwrap(args: list[str], cwd: Path | None) -> tuple[list[str], Path | None]:
+_ADVISORY_WRAPPERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "sudo": (
+        ("-n", "-E", "-H", "-k"),
+        ("-u", "--user", "-g", "--group", "-D", "--chdir"),
+    ),
+    "doas": (("-n",), ("-u",)),
+    "xargs": (("-0", "-r", "-t"), ("-I", "-n", "-P", "-L", "-a", "-d")),
+}
+
+
+def _unwrap(args: list[str], cwd: Path | None, *, locate: bool = True) -> tuple[list[str], Path | None]:
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg.startswith(("GIT_DIR=", "GIT_WORK_TREE=")):
+        if locate and arg.startswith(("GIT_DIR=", "GIT_WORK_TREE=")):
             return [], None
         if arg in (
             "!",
@@ -237,9 +258,12 @@ def _unwrap(args: list[str], cwd: Path | None) -> tuple[list[str], Path | None]:
             i += 1
             continue
         name = os.path.basename(arg)
-        if name not in _WRAPPERS:
+        wrapper = _WRAPPERS.get(name)
+        if not locate and wrapper is None:
+            wrapper = _ADVISORY_WRAPPERS.get(name)
+        if wrapper is None:
             break
-        flags, values = _WRAPPERS[name]
+        flags, values = wrapper
         i += 1
         while i < len(args) and args[i].startswith("-"):
             token = args[i]
@@ -253,7 +277,6 @@ def _unwrap(args: list[str], cwd: Path | None) -> tuple[list[str], Path | None]:
                 if opt in flags and not eq:
                     continue
             else:
-                # The first option taking a value consumes the rest of a cluster.
                 for j, char in enumerate(token[1:], 2):
                     opt = "-" + char
                     if opt not in flags:
@@ -262,6 +285,8 @@ def _unwrap(args: list[str], cwd: Path | None) -> tuple[list[str], Path | None]:
                 else:
                     continue
             if opt not in values:
+                if not locate and any("git" in word for word in args[i - 1 :]):
+                    raise Unreadable
                 return [], None
             if not value:
                 if i == len(args):
@@ -275,8 +300,35 @@ def _unwrap(args: list[str], cwd: Path | None) -> tuple[list[str], Path | None]:
     return args[i:], cwd
 
 
+def git_arguments(command: str, folder: Path) -> Iterator[list[str]]:
+    commands, _ = _scan(command)
+    for words, _ in commands:
+        args, _ = _unwrap(words, folder, locate=False)
+        if not args:
+            continue
+        name = os.path.basename(args[0])
+        if name.lower() == "git":
+            _, argv = _git(args[1:], None, locate=False)
+            if argv:
+                yield argv
+        elif name in ("bash", "sh", "dash", "zsh", "ksh"):
+            if script := _script(args):
+                yield from git_arguments(script, folder)
+        elif name == "eval":
+            yield from git_arguments(" ".join(args[1:]), folder)
+        elif name == "find":
+            words = iter(args)
+            for word in words:
+                if word in ("-exec", "-execdir", "-ok", "-okdir"):
+                    action: list[str] = []
+                    for token in words:
+                        if token in (";", "+"):
+                            break
+                        action.append(token)
+                    yield from git_arguments(shlex.join(action), folder)
+
+
 def _script(args: list[str]) -> str | None:
-    """Find the command string, skipping invocation options but never script arguments."""
     i = 1
     inline = False
     while i < len(args):
@@ -301,46 +353,136 @@ def _script(args: list[str]) -> str | None:
     return args[i] if inline and i < len(args) else None
 
 
-def calls(
-    command: str, folder: Path, substitution: bool = False
-) -> Iterator[tuple[Path, list[str], bool]]:
-    """Track cd and -C in each scope. An unknown cwd stays unknown until an absolute cd."""
+def calls(command: str, folder: Path) -> Iterator[tuple[Path, list[str]]]:
     commands, _ = _scan(command)
     cwd: Path | None = folder
-    stack: list[tuple[Path | None, bool]] = []
+    stack: list[Path | None] = []
     for args, op in commands:
         args, effective = _unwrap(args, cwd)
         if args:
             name = os.path.basename(args[0])
             if name == "cd" and op not in ("|", "&"):
-                cwd = (
-                    directory(cwd, args[-1])
-                    if len(args) > 1 and args[-1] != "-"
-                    else None
-                )
+                cwd = directory(cwd, args[-1]) if len(args) > 1 and args[-1] != "-" else None
             elif name.lower() == "git":
                 path, argv = _git(args[1:], effective)
                 if path is not None and argv:
-                    yield path, argv, substitution
+                    yield path, argv
             elif name in ("bash", "sh", "dash", "zsh", "ksh") and effective is not None:
                 if script := _script(args):
-                    yield from calls(script, effective, substitution)
+                    yield from calls(script, effective)
         if op in ("(", "$("):
-            stack.append((cwd, substitution))
-            substitution = substitution or op == "$("
+            stack.append(cwd)
         elif op == ")" and stack:
-            cwd, substitution = stack.pop()
+            cwd = stack.pop()
 
 
 def literal_commands(text: str) -> list[list[str]]:
-    """Only plain commands and pipelines, with no redirects or command substitution.
-
-    The Git scanner can safely discard a redirected path. A general write
-    guard has to reject the whole command before that information is lost.
-    """
     if any(c in text for c in "<>\x00`") or "$(" in text:
         raise Unreadable
     commands, _ = _scan(text)
     if any(op not in (";", "\n", "|", "||", "&&") for _, op in commands):
         raise Unreadable
     return [words for words, _ in commands if words]
+
+
+_READ_OPTIONS = frozenset(
+    """
+    -s --short --porcelain --porcelain=v1 --porcelain=v2 -sb -b --branch -uno
+    --stat --name-only --name-status --cached --staged --quiet --oneline -1 --show-toplevel
+    """.split()
+)
+
+
+def _inert(args: list[str]) -> bool:
+    if args[0] in ("true", ":", "pwd", "echo", "ls"):
+        return True
+    if args[0] != "git":
+        return False
+    words = iter(args[1:])
+    for word in words:
+        if word == "-C":
+            next(words, None)
+        elif word not in ("--no-pager", "--no-optional-locks", "--literal-pathspecs"):
+            if word not in ("status", "diff", "log", "show", "ls-files", "rev-parse"):
+                return False
+            for arg in words:
+                if arg == "--":
+                    break
+                if arg.startswith("-") and arg not in _READ_OPTIONS:
+                    return False
+            return True
+    return False
+
+
+def first_git(text: str, folder: Path) -> tuple[Path, list[str], bool, list[tuple[Path, str]]]:
+    pos = 0
+    here = folder.resolve(strict=True)
+    if not here.is_dir():
+        raise Unreadable
+    while pos < len(text):
+        commands, pos = _scan(text, pos, literal=True)
+        if not commands or any(a or op != "\n" for a, op in commands[:-1]):
+            raise Unreadable
+        args, op = commands[-1]
+        if not args or op not in (";", "\n", "&&", "||", "|"):
+            raise Unreadable
+        if op in (";", "\n") and _inert(args):
+            continue
+        tail = text[pos:].lstrip()
+        if tail.startswith((";", "|", "&", ")")):
+            raise Unreadable
+        if op in ("&&", "||", "|") and (not tail or tail.startswith("#")):
+            raise Unreadable
+        if args[0] == "cd":
+            if args[1:2] == ["--"]:
+                args.pop(1)
+            if len(args) != 2 or not args[1] or args[1].startswith("-") or op != "&&" or os.environ.get("CDPATH"):
+                raise Unreadable
+            requested = here / args[1]
+            here = requested.resolve(strict=True)
+            if here != Path(os.path.normpath(requested)) or not here.is_dir():
+                raise Unreadable
+            continue
+        if tail:
+            _scan(tail)
+        remaining = [(here, tail)] if tail else []
+        external = False
+        while args:
+            if external and args[0] in ("command", "exec"):
+                raise Unreadable
+            if args[0] in ("command", "exec", "env"):
+                external = args[0] in ("exec", "env")
+                if args[0] == "env" and args[1:2] in (["-C"], ["--chdir"]):
+                    if not args[2]:
+                        raise Unreadable
+                    here = (here / args[2]).resolve(strict=True)
+                    args = args[3:]
+                else:
+                    args = args[2:] if args[1:2] == ["--"] else args[1:]
+            elif args[0] == "timeout" and len(args) > 2 and re.fullmatch(r"[0-9]+[smh]?", args[1]) and shutil.which("timeout"):
+                external = True
+                args = args[2:]
+            else:
+                break
+        if not args or not here.is_dir():
+            raise Unreadable
+        if args[0] in ("sh", "bash", "/bin/sh", "/bin/bash") and args[1:2] == ["-c"]:
+            start, argv, literal, rest = first_git(args[2], here)
+            return start, argv, literal, rest + remaining
+        if args[0] != "git" and not (os.path.isabs(args[0]) and (program := shutil.which("git")) and os.path.samefile(args[0], program)):
+            raise Unreadable
+        literal = False
+        args = args[1:]
+        while args and args[0].startswith("-"):
+            option = args.pop(0)
+            if option == "-C":
+                path = args.pop(0)
+                here = (here / path).resolve(strict=True)
+                if not here.is_dir():
+                    raise Unreadable
+            elif option == "--literal-pathspecs":
+                literal = True
+            elif option not in ("--no-pager", "--no-optional-locks"):
+                raise Unreadable
+        return here, args, literal, remaining
+    raise Unreadable

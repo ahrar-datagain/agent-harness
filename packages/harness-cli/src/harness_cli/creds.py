@@ -1,5 +1,3 @@
-"""CLI for the scoped Harness credential vault with 90-day inactivity auto-deletion."""
-
 from __future__ import annotations
 
 import argparse
@@ -111,7 +109,6 @@ def parser(command: str = argparse.REMAINDER) -> argparse.ArgumentParser:
 
 
 def split(argv: Sequence[str]) -> tuple[list[str], list[str]]:
-    """What is for us, and the command behind the first ``--``."""
     said = [*argv]
     at = said.index("--") if "--" in said else len(said)
     return said[:at], said[at + 1 :]
@@ -120,7 +117,6 @@ def split(argv: Sequence[str]) -> tuple[list[str], list[str]]:
 def run(argv: Sequence[str]) -> int:
     args = parser().parse_args(argv)
     if args.action == "exec":
-        # Options behind the name are ours too, if a -- ends them. Without one they belong to the command.
         ours, command = split(argv)
         said, strange = parser("*").parse_known_args(ours)
         if command and not strange and not said.command:

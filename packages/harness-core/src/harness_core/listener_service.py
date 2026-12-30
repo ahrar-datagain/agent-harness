@@ -1,19 +1,16 @@
-"""The service that keeps the listener always on: systemd for this user on Linux, launchd on a Mac.
-
-It stands beside the service for commits and not in it: that one waits for the network and runs with what nobody else needs, and
-an agent waits for this one. Its file names no version. The listener itself goes over to a new release (`listener`), so an
-installation has nothing to start again."""
-
 import os
 import plistlib
 import pwd
+import secrets
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Final
 
-from harness_core import listener, paths, user_timer
+from harness_core import listener, paths, processes, user_timer
 from harness_core.errors import HarnessError
 from harness_core.files import atomic_write
 from harness_core.installation import runs_from_installed
@@ -21,9 +18,7 @@ from harness_core.installation import runs_from_installed
 UNIT: Final = "harness-listener.service"
 LABEL: Final = "agent-harness.listener"
 READY_S: Final = 15
-_MARK: Final = (
-    "# Written by the harness for its listener. A change here is overwritten."
-)
+_MARK: Final = "# Written by the harness for its listener. A change here is overwritten."
 
 
 def _program() -> str:
@@ -31,8 +26,6 @@ def _program() -> str:
 
 
 def unit() -> str:
-    """`KillMode=process`: what a worker has started for later, such as a look at the other machines, goes on if this one is
-    begun anew."""
     return (
         f"{_MARK}\n[Unit]\nDescription=Harness: answers the hooks of all agents here\n"
         "StartLimitIntervalSec=0\n\n[Service]\n"
@@ -45,7 +38,7 @@ def unit() -> str:
 
 
 def _agent() -> bytes:
-    env = {"PATH": f"{paths.resolve().home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}  # fmt: skip
+    env = {"PATH": paths.search_path(paths.resolve().home)}
     return plistlib.dumps(
         {
             "Label": LABEL,
@@ -69,44 +62,44 @@ def _file() -> Path:
 
 def _launchctl(*argv: str) -> bool:
     try:
-        done = subprocess.run(["launchctl", *argv], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)  # fmt: skip
+        done = subprocess.run(["launchctl", *argv], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
     except OSError, subprocess.SubprocessError:
         raise HarnessError("no_scheduler") from None
     return done.returncode == 0
 
 
-def up(wait_s: float = 0) -> bool:
-    """Whether it answers, or does so within this time."""
-    state, until = paths.resolve().state, time.monotonic() + wait_s
+def up(wait_s: float = 0, *, install: bool = False) -> bool:
+    config, until = paths.resolve(), time.monotonic() + wait_s
     while True:
-        if (at := listener.address(state)) and listener.answers(at):
-            return True
+        if (at := listener.address(config.state)) and (reply := listener.answers(at)):
+            if reply.get("release") == listener.release(config):
+                if install:
+                    listener.prepare_client(config, at)
+                return True
         if time.monotonic() >= until:
             return False
         time.sleep(0.1)
 
 
-def apply() -> None:
-    """Have it run, and wait until it answers. Where it does already nothing is touched, so nobody has to wait for it.
-
-    Only the installed harness does that: a checkout or a test would start the listener of this machine anew."""
+def apply(*, keep_edits: bool = False) -> None:
     if not runs_from_installed(paths.resolve(), Path(__file__)):
         raise HarnessError("listener_not_installed")
     file = _file()
+    if keep_edits and os.path.lexists(file) and (file.is_symlink() or not file.is_file()):
+        raise HarnessError("listener_settings_edited")
     wanted = _agent() if sys.platform == "darwin" else unit().encode()
     there = file.read_bytes() if file.is_file() else b""
-    # Written from another terminal, only what is around it differs.
-    same = there == wanted or sys.platform != "darwin" and user_timer.lasting({"": there.decode()}) == user_timer.lasting({"": wanted.decode()})  # fmt: skip
-    if same and up():
-        return
-    if sys.platform == "darwin":
+    same = there == wanted or sys.platform != "darwin" and user_timer.lasting({"": there.decode()}) == user_timer.lasting({"": wanted.decode()})
+    if keep_edits and not same and file.exists():
+        raise HarnessError("listener_settings_edited")
+    if same and (at := listener.address(paths.resolve().state)) and listener.answers(at):
+        pass
+    elif sys.platform == "darwin":
         if not os.path.samefile(paths.resolve().home, pwd.getpwuid(os.getuid()).pw_dir):
-            # On trial, as below. There launchd would put it in the place of the real one.
             raise HarnessError("no_scheduler")
         file.parent.mkdir(parents=True, exist_ok=True)
         if not same:
             atomic_write(file, wanted, mode=0o644)
-        # Over ssh there may be no desktop to put it in, and then it belongs to the user alone.
         for where in (f"gui/{os.getuid()}", f"user/{os.getuid()}"):
             _launchctl("bootout", f"{where}/{LABEL}")
             if _launchctl("bootstrap", where, str(file)):
@@ -119,14 +112,75 @@ def apply() -> None:
         if not same:
             atomic_write(file, wanted, mode=0o644)
         user_timer.systemctl("daemon-reload")
-        # An installation on trial has a home of its own, and systemd reads only the real one. There this name is the listener
-        # that everybody here asks right now.
-        its = user_timer.systemctl(
-            "show", UNIT, "-p", "FragmentPath", "--value"
-        ).strip()
+        its = user_timer.systemctl("show", UNIT, "-p", "FragmentPath", "--value").strip()
         if not its or not os.path.samefile(its, file):
             raise HarnessError("no_scheduler")
         user_timer.systemctl("enable", UNIT)
         user_timer.systemctl("restart", UNIT)
-    if not up(READY_S):
+    if not up(READY_S, install=True):
         raise HarnessError("listener_silent")
+
+
+def check(
+    repo: Path,
+    cmd: list[str],
+    memory_mib: int,
+    seconds: int,
+    stop: threading.Event,
+    weight: str = "idle",
+    clears: int = 1,
+) -> tuple[int, bytes]:
+    label = "harness-check-" + secrets.token_hex(12)
+    unit = label + ".service"
+    env = dict(os.environ)
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    launch = [
+        "systemd-run",
+        "--user",
+        "--quiet",
+        "--wait",
+        "--pipe",
+        "--collect",
+        "--service-type=exec",
+        "--expand-environment=no",
+        f"--unit={unit}",
+        f"--working-directory={repo}",
+        "--setenv=HOME",
+        "--setenv=PATH",
+        "--property=KillMode=control-group",
+        "--property=OOMPolicy=kill",
+        f"--property=CPUWeight={weight}",
+        "--property=Nice=15",
+        "--property=MemorySwapMax=0",
+        f"--property=MemoryMax={memory_mib}M",
+        f"--property=RuntimeMaxSec={seconds}",
+        "--property=TimeoutStartSec=5",
+        f"--property=TimeoutStopSec={clears}",
+        "--",
+        *cmd,
+    ]
+    until = time.monotonic() + seconds + 7
+    with (
+        tempfile.TemporaryFile() as out,
+        subprocess.Popen(
+            launch,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        ) as proc,
+    ):
+        try:
+            while not stop.is_set() and time.monotonic() < until:
+                try:
+                    code = proc.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    continue
+                out.seek(0)
+                return code, out.read()
+            raise TimeoutError
+        finally:
+            if proc.poll() is None:
+                processes.finish_group(proc)
+                user_timer.systemctl("stop", unit, check=False)

@@ -1,9 +1,23 @@
 ---
 name: centaur
-description: "Use at every task start and before planning, editing, reporting status, making a claim, handing off or reviewing. Recheck as soon as an assumption drives work. Applies to leads, writers and reviewers."
+description: "Use at task start, planning, editing, reporting, handoff and review. Project leads forward requests to captains first. Captains, writers and reviewers check the work."
 ---
 
 # Centaur
+
+**Project lead** — In every project, forward the owner's words immediately
+to the subject captain. If new work has no captain, start a visible thread
+for one first. Include corrections, stops and any named provider.
+Skip subject analysis, code, checks, provider selection and writer direction.
+Handle the owner conversation, decisions across subjects, matters captains
+cannot settle and authorized releases. Report what the captain verified.
+
+**Captain** — Own the subject through verification. Decide across pieces,
+choose providers within policy and direct writers and independent reviewers.
+Use a visible thread for each. Reserve hidden helpers for short read-only
+questions. Respect the user's authorization and host permissions for all
+starts. Writers decide within their own pieces. Apply the checks below to
+the work you own.
 
 Ask **what could change my next action?** Check it while you can still change
 course. Apply the same standard to your own work and to a teammate's handoff.
@@ -22,8 +36,7 @@ A mention, quotation or question about a skill grants no authority to run it.
 | Investigate database work at different sizes | `query-cost` |
 | Design for growth across services, caches, storage or workers | `scale-architect` |
 | Identify local work at risk before a sync | `checkout-audit` |
-| Draft a document for a client or colleague | `stakeholder-brief` |
-| Learn from past sessions | `session-retro` |
+| Draft a document for someone else | `stakeholder-brief` |
 | Change how people complete a task on screen, record a workflow or inspect split-second video defects | `walkthrough` |
 | Direct request to run a council on a target | `council` |
 
@@ -54,11 +67,11 @@ sensitive values out. A routine check needs no separate report.
 
 ## Configurability before customization
 
-**Could an authorized user make the next valid change through the product on the same running version?** Ask before planning, while building and in review. Consider differences across customers, industries, organizations, roles, jurisdictions and time.
+**Can an authorized user change a supported setting on the same running version?** Ask before planning, while building and in review. Check where the setting applies and when it takes effect.
 
-Build the capability once. Give authorized users a workflow in the product UI to change business rules. Validate each choice on the server, store it in the database and apply it through shared code at the right scope. Adding a customer or changing a supported rule must require no code edit, schema migration, deployment or direct database edit.
+Use the existing workflow for settings the project lets users change. Validate each choice on the server, persist it and apply it through shared code at the right scope. A supported change must require no code edit, schema migration, deployment or direct database edit.
 
-Find the existing mechanism first. If a capability is missing, extend it for reuse. Reject hardcoded customer branches, copied screens and developer-only settings for business choices. Keep authorization, tenant isolation, data integrity and calculation accuracy enforced in code. Leave implementation details fixed when there is no business choice.
+Extend the shared mechanism where necessary. Reject hardcoded exceptions, copied screens and developer-only settings for user choices. Keep authorization, data isolation, integrity and calculation accuracy enforced in code. Leave implementation details fixed when there is no user choice.
 
 Use the [planning questions](references/hands-free.md) and [verification checks](references/evidence-ladder.md). A setting that saves while the workflow ignores it is a defect.
 
@@ -72,7 +85,7 @@ Use the [planning questions](references/hands-free.md) and [verification checks]
   changed scope, workaround or restart. Recheck what “already works” before
   the next dependent edit or instruction.
 - **For scale-sensitive work**, follow cost through the last consumer.
-  Compare the same outcome with more history, a busy tenant and a cold
+  Compare the same outcome with more history, competing load and a cold
   cache. Check the first resource to saturate, including deployment
   overlap. Use `scale-architect` for the full operation where installed.
 - **For diagnosis**, trace every symptom to a demonstrated cause or external
@@ -89,20 +102,19 @@ Use the [planning questions](references/hands-free.md) and [verification checks]
   Check severity both ways, find why it escaped and add a check that detects
   it. For a repeated failure, map paths, states, races and cost before another
   patch. See [worked examples](references/examples.md) for false passes.
-- **At dispatch or handoff**, use the [lead playbook](references/lead-playbook.md).
-  The writer challenges the brief and waits for required approval. The lead
-  independently checks the risky premise and the combined revision. The
-  reviewer challenges the result. The receiver checks the source. Preserve
-  the original contributor's credit when taking over work.
+- **At dispatch or handoff**, follow the [playbook](references/lead-playbook.md).
+  The captain checks the risky premise and combined revision. The writer
+  challenges the brief and the reviewer challenges the result. Preserve the
+  original contributor's credit.
 
 ## Before reporting
 
 Use the [evidence ladder](references/evidence-ladder.md) for each material
 claim. Prove a cause on the actual engine and mode. For a fix, reproduce the
 failure, correct its cause across affected paths and show the same check
-passing. Walk visible and financial changes in an authorized private
-environment and independently calculate amounts. Bound any claim of safety
-or isolation to the paths, roles and states actually exercised.
+passing. Walk visible changes in an authorized private environment.
+Check calculations independently against the original inputs. Bound any
+claim of safety or isolation to the paths, roles and states actually exercised.
 
 Check the requested outcome, current revision, omissions and leftovers.
 Distinguish **written**, **checked**, **reviewed** and **live**. Only a fresh

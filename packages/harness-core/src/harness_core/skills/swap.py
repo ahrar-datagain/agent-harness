@@ -1,5 +1,3 @@
-"""Install into vacant paths exclusively. Exchange every occupied path."""
-
 import ctypes
 import errno
 import os
@@ -17,8 +15,7 @@ _LOCK = Lock()
 
 
 def _rename(src: int, name: bytes, dst: int, target: bytes, exchange: bool) -> None:
-    # Linux renameat2: RENAME_EXCHANGE=2, RENAME_NOREPLACE=1.
-    # Darwin renameatx_np: RENAME_SWAP=2, RENAME_EXCL=4.
+    # 2 exchanges, and 1 or on a Mac 4 replaces nothing: https://man7.org/linux/man-pages/man2/rename.2.html
     if sys.platform == "linux":
         symbol, exclusive = "renameat2", 1
     elif sys.platform == "darwin":
@@ -41,10 +38,7 @@ def _rename(src: int, name: bytes, dst: int, target: bytes, exchange: bool) -> N
         raise OSError(ctypes.get_errno(), "rename")
 
 
-def move_at(
-    src: int, name: str, dst: int, target: str, *, exchange: bool = False
-) -> None:
-    """Keep both directories pinned through the rename and durability barriers."""
+def move_at(src: int, name: str, dst: int, target: str, *, exchange: bool = False) -> None:
     _rename(src, os.fsencode(name), dst, os.fsencode(target), exchange)
     os.fsync(dst)
     os.fsync(src)
@@ -56,16 +50,10 @@ def _move(stage: Path, destination: Path, *, exchange: bool) -> None:
 
 
 def closed(path: Path) -> bool:
-    """True for a folder without write permission. The system moves such a folder into no other one.
-
-    Its permissions are its owner's to change. A step that changed them for a
-    moment could stop before it had put them back.
-    """
     return not path.is_symlink() and path.is_dir() and not os.access(path, os.W_OK)
 
 
 def exchange_back(stage: Path, dest: Path) -> None:
-    """Undo an exchange with an unexpected occupant. Always preserve both names."""
     _move(stage, dest, exchange=True)
 
 
@@ -125,6 +113,5 @@ def require_supported(scratch: Path, new: str, old: str | None) -> None:
 
 
 def publish(stage: Path, destination: Path, new: str, old: str | None) -> None:
-    # A resumed transaction can predate the current volume capability probe.
     require_supported(stage.parent, new, old)
     _move(stage, destination, exchange=old is not None)

@@ -1,19 +1,3 @@
-"""Archives: tar (plain or compressed), zip, and single compressed streams (gzip, bzip2, xz, zstd), nested within a depth budget,
-read without extracting anything to the file system.
-
-What is scanned: every member's path (path rules and text rules) and content (text, binary strings, or a nested
-archive); tar link targets, ``uname``, ``gname`` and pax headers (the tar user name is the login of whoever built it);
-zip archive and member comments; gzip ``FNAME`` and ``FCOMMENT`` headers.
-
-What is refused (loudly, never passed): an encrypted member (``scan.encrypted``), an unsupported method
-(``scan.unsupported``), a corrupt archive or member (``scan.unreadable``), an archive that contains one of its own
-ancestors (``scan.archive_cycle``, zip and gzip quines), and an expansion past the limits (``scan.archive_bomb``).
-
-Nested archives are processed from an explicit work stack (no recursion). Each is materialised once (zip needs random
-access): in memory up to `ArchiveLimits.memory_bytes`, beyond that in a 0600 file inside a 0700 directory made for this
-scan and deleted when it ends. Identical siblings are scanned once. A deeper copy must still meet the depth limit.
-"""
-
 import bz2
 import gzip
 import hashlib
@@ -36,36 +20,20 @@ from harness_core.errors import HarnessError
 from .model import LeakError
 from .text import SEGMENT_BYTES, Reader
 
-# --- limits ----------------------------------------------------------------------------------------------------------
-#
-# Measured in December 2026 on an 18-core Linux host with 94 GiB of memory: 84 real archives of 2 MB or more (npm package tarballs, pip wheels and
-# browser-build zips in the local package caches). Largest expansion 444.6 MB; largest whole-archive ratio 11.7x;
-# median ratio 3.2x. The limits are that measurement times a stated headroom. They are defaults: callers pass their
-# own `ArchiveLimits` from configuration.
-
 MEASURED_MAX_EXPANDED_BYTES: Final = 444_600_000
 MEASURED_MAX_RATIO: Final = 11.7
 HEADROOM: Final = 10
 
 MAX_EXPANDED_BYTES: Final = MEASURED_MAX_EXPANDED_BYTES * HEADROOM
-"""4.4 GB: total bytes one archive (all nesting levels together) may expand to before it is refused as a bomb."""
 
-# A source release tarball inside a distribution zip measured two archive
-# levels (a compressed tar is streamed as one). Use the same 10x headroom
-# to bound ancestor sets and member paths even for tiny nested archives.
 MEASURED_MAX_DEPTH: Final = 2
 MAX_DEPTH: Final = MEASURED_MAX_DEPTH * HEADROOM
 
 MAX_RATIO: Final = MEASURED_MAX_RATIO * HEADROOM
-"""117x: expansion over the archive's own size, judged once the expansion passes `RATIO_FLOOR_BYTES`."""
 
 RATIO_FLOOR_BYTES: Final = 64 << 20
-"""64 MiB: below this an archive is never judged by its ratio. Scanning 64 MiB takes about two seconds here, so a tiny
-archive of highly compressible text, whatever its ratio, costs nothing worth refusing it for."""
 
 MEMORY_BYTES: Final = 64 << 20
-"""64 MiB: a nested archive up to this size is held in memory; a larger one spills to a private file. Ten concurrent
-scans then hold at most 640 MiB, under 1% of that host's 94 GiB, so a scan cannot starve other sessions."""
 
 _COPY_CHUNK: Final = 1 << 20
 _TAR_MAGIC_AT: Final = 257
@@ -73,9 +41,6 @@ _TAR_MAGIC_AT: Final = 257
 
 @dataclass(frozen=True, slots=True)
 class ArchiveLimits:
-    """Configuration for archive scanning. ``spill_dir`` is where a private spill directory is made; None means the
-    system temporary directory (``tempfile.mkdtemp`` makes it 0700). The harness CLI passes its cache directory."""
-
     memory_bytes: int = MEMORY_BYTES
     max_expanded_bytes: int = MAX_EXPANDED_BYTES
     max_ratio: float = MAX_RATIO
@@ -93,8 +58,6 @@ class ArchiveLimits:
             raise LeakError("leak_archive_limits_invalid", rule="G.2")
 
 
-# --- kinds -----------------------------------------------------------------------------------------------------------
-
 _MAGIC: Final = (
     (b"PK\x03\x04", "zip"),
     (b"PK\x05\x06", "zip"),
@@ -106,7 +69,6 @@ _MAGIC: Final = (
 
 
 def archive_kind(head: bytes) -> str | None:
-    """``zip``, ``tar``, ``gzip``, ``bzip2``, ``xz``, ``zstd``, or None, from the first bytes."""
     for magic, kind in _MAGIC:
         if head.startswith(magic):
             return kind
@@ -124,13 +86,12 @@ def _decompressor(kind: str, raw: BinaryIO) -> io.BufferedIOBase:
         return bz2.BZ2File(raw, mode="rb")
     if kind == "xz":
         return lzma.LZMAFile(raw, mode="rb")
-    from compression import zstd  # CPython 3.14+
+    from compression import zstd
 
     return zstd.ZstdFile(raw, mode="rb")
 
 
 def _gzip_header_fields(head: bytes) -> list[tuple[str, bytes]]:
-    """RFC 1952 FNAME and FCOMMENT of the first member, if present and complete in ``head``."""
     if len(head) < 10:
         return []
     flags = head[3]
@@ -150,16 +111,11 @@ def _gzip_header_fields(head: bytes) -> list[tuple[str, bytes]]:
     return out
 
 
-# --- the host the archive code calls back into -----------------------------------------------------------------------
-
-
 class Sink(Protocol):
     def add(self, suffix: str, line: int, col: int, pattern_id: str) -> None: ...
 
 
 class Host(Protocol):
-    """What archive scanning needs from the scanner (`scan.Scanner` implements it)."""
-
     def content(
         self,
         sink: Sink,
@@ -173,21 +129,16 @@ class Host(Protocol):
 
     def binary_allowed(self, path: str) -> bool: ...
 
-    def path_name(
-        self, sink: Sink, suffix: str, name: str, *, substring: bool
-    ) -> None: ...
+    def path_name(self, sink: Sink, suffix: str, name: str, *, substring: bool) -> None: ...
 
-    def field(
-        self, sink: Sink, suffix: str, value: str, *, substring: bool
-    ) -> None: ...
+    def field(self, sink: Sink, suffix: str, value: str, *, substring: bool) -> None: ...
 
 
 class ArchiveBomb(Exception):
-    """Internal: raised from inside a read when the expansion passes a limit; never leaves this module's run."""
+    pass
 
 
 def read_upto(read: Reader, n: int) -> bytes:
-    """Read until ``n`` bytes or the end."""
     parts: list[bytes] = []
     got = 0
     while got < n:
@@ -209,8 +160,6 @@ class _Item:
 
 @final
 class ArchiveRun:
-    """One top-level archive and everything nested in it, under one expansion budget."""
-
     def __init__(self, host: Host, limits: ArchiveLimits, *, substring: bool) -> None:
         self._host = host
         self._limits = limits
@@ -226,15 +175,10 @@ class ArchiveRun:
         self._open: list[BinaryIO] = []
         self._current: frozenset[str] = frozenset()
 
-    # -- budget --
-
     def _take(self, n: int) -> None:
         self.expanded += n
         limits = self._limits
-        if self.expanded > limits.max_expanded_bytes or (
-            self.expanded > limits.ratio_floor_bytes
-            and self.expanded > limits.max_ratio * self._top_size
-        ):
+        if self.expanded > limits.max_expanded_bytes or (self.expanded > limits.ratio_floor_bytes and self.expanded > limits.max_ratio * self._top_size):
             raise ArchiveBomb()
 
     def counted(self, read: Callable[[int], bytes]) -> Reader:
@@ -245,14 +189,10 @@ class ArchiveRun:
 
         return counted_read
 
-    # -- materialising --
-
     def _spill_file(self) -> BinaryIO:
         try:
             if self._spill_dir is None:
-                self._spill_dir = self._spills.enter_context(
-                    fs.temporary_area("leak-spill-", parent=self._limits.spill_dir)
-                )
+                self._spill_dir = self._spills.enter_context(fs.temporary_area("leak-spill-", parent=self._limits.spill_dir))
             area = self._spill_dir
             fd, name = tempfile.mkstemp(dir=str(area.path))
             try:
@@ -267,7 +207,6 @@ class ArchiveRun:
         return handle
 
     def materialise(self, first: bytes, read: Reader) -> tuple[BinaryIO, str, int]:
-        """Copy a stream into memory, or into a spill file past `memory_bytes`; return it rewound, its sha256 and size."""
         digest = hashlib.sha256()
         buffer = io.BytesIO()
         target: BinaryIO = buffer
@@ -303,26 +242,17 @@ class ArchiveRun:
         if sha in ancestors:
             sink.add(suffix, 0, 0, "scan.archive_cycle")
             return
-        # A previous shallower copy cannot certify this copy's descendants.
         if self._seen.get(sha, 0) >= depth:
             return
         self._seen[sha] = depth
-        self._stack.append(
-            _Item(source, suffix, ancestors | {sha}, source.read(SEGMENT_BYTES))
-        )
+        self._stack.append(_Item(source, suffix, ancestors | {sha}, source.read(SEGMENT_BYTES)))
         source.seek(0)
 
-    # -- running --
-
-    def run_file(
-        self, sink: Sink, suffix: str, source: BinaryIO, size: int, sha: str
-    ) -> None:
-        """Scan a seekable top-level archive (at offset 0) and everything nested in it."""
+    def run_file(self, sink: Sink, suffix: str, source: BinaryIO, size: int, sha: str) -> None:
         self._top_size = max(size, 1)
         self._drive(sink, suffix, lambda: (source, sha))
 
     def run_stream(self, sink: Sink, suffix: str, first: bytes, read: Reader) -> None:
-        """Materialise a top-level archive from a stream, then scan it and everything nested in it."""
 
         def start() -> tuple[BinaryIO, str]:
             source, sha, size = self.materialise(first, read)
@@ -331,11 +261,7 @@ class ArchiveRun:
 
         self._drive(sink, suffix, start)
 
-    def _drive(
-        self, sink: Sink, suffix: str, start: Callable[[], tuple[BinaryIO, str]]
-    ) -> None:
-        """Any limit is a `scan.archive_bomb` hit on the top archive; the rest of it is then not scanned, which is a
-        refusal, never a pass. Spill files and the spill directory are removed whatever happens."""
+    def _drive(self, sink: Sink, suffix: str, start: Callable[[], tuple[BinaryIO, str]]) -> None:
         try:
             source, sha = start()
             self._seen[sha] = 1
@@ -355,7 +281,6 @@ class ArchiveRun:
                 try:
                     self._spills.close()
                 except OSError, HarnessError:
-                    # An incomplete cleanup must not change a completed scan's verdict.
                     self.cleanup_failures += 1
                     print(
                         "warning archive_cleanup_failed: retained private spill directory",
@@ -378,9 +303,7 @@ class ArchiveRun:
             raise
         except NotImplementedError, ImportError:
             sink.add(item.suffix, 0, 0, "scan.unsupported")
-        except (
-            Exception
-        ):  # any failure to read is a loud, value-free finding, never a pass
+        except Exception:
             sink.add(item.suffix, 0, 0, "scan.unreadable")
 
     def _member(
@@ -393,16 +316,11 @@ class ArchiveRun:
     ) -> None:
         first = read_upto(read, SEGMENT_BYTES)
         self._current = ancestors
-        kind = self._host.content(
-            sink, suffix, first, read, substring=self._substring, run=self
-        )
-        # Only a real member path can grant an allowance. A wrapper's
-        # name or a gzip metadata label cannot authorize its payload.
+        kind = self._host.content(sink, suffix, first, read, substring=self._substring, run=self)
         if kind == "binary" and (name is None or not self._host.binary_allowed(name)):
             sink.add(suffix, 0, 0, "scan.unsupported")
 
     def nested(self, sink: Sink, suffix: str, first: bytes, read: Reader) -> None:
-        """Called by the host when a member's content is itself an archive: queue it under the current ancestors."""
         self.push(sink, suffix, first, read, self._current)
 
     def _zip(self, sink: Sink, item: _Item) -> None:
@@ -445,9 +363,7 @@ class ArchiveRun:
                     raise
                 except NotImplementedError:
                     sink.add(member, 0, 0, "scan.unsupported")
-                except (
-                    Exception
-                ):  # a member that cannot be read is a finding, never a pass
+                except Exception:
                     sink.add(member, 0, 0, "scan.unreadable")
 
     def _tar(self, sink: Sink, item: _Item, stream: BinaryIO) -> None:
@@ -497,7 +413,6 @@ class ArchiveRun:
 
 
 def _replay(first: bytes, read: Reader) -> Reader:
-    """A reader that yields ``first`` again, then the rest."""
     pending = [first]
 
     def again(n: int) -> bytes:
@@ -515,8 +430,6 @@ def _replay(first: bytes, read: Reader) -> Reader:
 
 
 class _Prefixed(io.RawIOBase):
-    """A read-only stream of ``first`` then ``read``: lets tarfile read what was already sniffed."""
-
     def __init__(self, first: bytes, read: Reader) -> None:
         self._read = _replay(first, read)
 

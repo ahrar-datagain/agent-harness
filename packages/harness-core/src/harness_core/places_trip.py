@@ -1,8 +1,3 @@
-"""Send the files named in a task and prepare its starting commit.
-
-New threads use a temporary ref for a day. T3 chooses the base for helpers, so check it before sending files.
-Never overwrite a different file unless it came from here and nobody has touched it since."""
-
 import io
 import os
 import re
@@ -38,6 +33,7 @@ from harness_core.places_files import (
     LARGEST,
     File,
     Parcel,
+    Skipped,
     Stays,
     has_secret,
     mark,
@@ -50,7 +46,7 @@ type Row = dict[str, Any]
 
 VERSION: Final = 1
 HELPER: Final = 2
-"""Older receivers must refuse a helper. They would take its files without checking where T3 starts it."""
+ROOT: Final = 3
 COMMAND: Final = "places-there"
 START: Final = "refs/harness/start/"
 DAY_S: Final = 86_400
@@ -61,16 +57,18 @@ _CAME: Final = "came.json"
 _KEY: Final = re.compile(r"\d{1,12}-[0-9a-f]{8}")
 
 
+class Busy(No):
+    def __init__(self, load: float) -> None:
+        super().__init__("its processors are busy")
+        self.load = load
+
+
 class Different(No):
-    """T3 would start the helper on a different commit."""
+    pass
 
 
 def key(now: float) -> str:
-    """A new name for a beginning. It says how old it is."""
     return f"{int(now)}-{token_hex(4)}"
-
-
-# --- from here --------------------------------------------------------------------------------------------------------
 
 
 def go(
@@ -82,16 +80,21 @@ def go(
     parcel: Parcel,
     limit: float,
 ) -> Row:
-    """Bring everything there. `asked` has the project there, the branch that is to be made, and by repository the commit to
-    begin from. Returns the home folder there and the name to begin from. Raises `No` with the reason if anything is missing."""
-    goods = [*parcel.files, *parcel.own]
-    said: Row = {
-        **{"v": VERSION, **asked, "folders": parcel.folders},
-        "files": [[one.name, one.mark, one in parcel.own] for one in goods],
-    }
     end = time.monotonic() + limit
-    with _line(way, "take", limit) as line, ThreadPoolExecutor() as some:
-        # Whoever doesn't even answer is given up much sooner than one that is at work.
+    goods = [*parcel.files, *parcel.own]
+    manifest = [[one.name, one.mark, n >= len(parcel.files)] for n, one in enumerate(goods)]
+    said: Row = {"v": VERSION, **asked, "files": manifest, "folders": parcel.folders}
+    if parcel.skipped is not None:
+        said.update(
+            optional=[manifest, parcel.folders],
+            files=[],
+            folders=[],
+            settings=parcel.settings,
+        )
+    with (
+        _line(way, "admit" if "reservation" in asked else "take", end) as line,
+        ThreadPoolExecutor() as some,
+    ):
         silent = threading.Timer(ANSWER_S, finish_group, (line,))
         silent.start()
         try:
@@ -102,6 +105,13 @@ def go(
             if answer.get("checking"):
                 shared.say(sink, {"left": end - time.monotonic()})
                 answer = _heard(name, line)
+            if parcel.skipped is not None and not answer.get("optional"):
+                for path in [*(one.name for one in goods), *parcel.folders]:
+                    parcel.skipped[path] = "older receiver"
+            if answer.get("ready") and (asked.get("v") == ROOT or asked.get("native")):
+                if parcel.skipped is not None:
+                    parcel.skipped.update(answer.get("skipped", {}))
+                return answer
             if asked.get("v") == HELPER and not answer.get("same"):
                 raise No(f"{name}: it could not confirm the helper's starting commit")
             for id_, ref in answer.get("verify", {}).items():
@@ -109,19 +119,18 @@ def go(
                     raise No("it asked for an unknown branch")
                 tip = git(stores[id_], "show-ref", "--verify", "--hash", "--", ref)
                 if tip.decode().strip() != asked["start"][id_]:
-                    raise Different(
-                        f"the helper would start from a different commit in {stores[id_].name}"
-                    )
-            # Before anything is there: with a password in one of them nothing goes.
-            raw = _packed([goods[int(n)] for n in answer["wants"]])
-            bring = partial(_bring, config, name, way, asked, stores, limit)
-            # Each of them is another repository, so they don't meet.
+                    raise Different(f"the helper would start from a different commit in {stores[id_].name}")
+            raw = _packed([goods[int(n)] for n in answer["wants"]], parcel.skipped is not None)
+            bring = partial(_bring, config, name, way, asked, stores, end)
             for came in [some.submit(bring, str(id_)) for id_ in answer["lacks"]]:
                 came.result()
             shared.say(sink, {"size": len(raw)})
             with suppress(BrokenPipeError):
                 files.write_all(sink, raw)
-            return answer | _heard(name, line)
+            result = _heard(name, line)
+            if parcel.skipped is not None and result.get("skipped"):
+                parcel.skipped.update(result["skipped"])
+            return answer | result
         except (OSError, KeyError, IndexError, TypeError) as exc:
             raise No(f"{name}: {shared.broke(line, exc)}") from None
         finally:
@@ -134,12 +143,11 @@ def _bring(
     way: Machine,
     asked: Row,
     stores: Mapping[str, Path],
-    limit: float,
+    end: float,
     id_: str,
 ) -> None:
-    """Hand over the commit of one repository, with all that lies before it and is not there."""
     commit: str = asked["start"][id_]
-    with _line(way, "bring", limit) as line:
+    with _line(way, "bring", end) as line:
         source, sink = _ends(line)
         try:
             shared.say(sink, {"v": VERSION, **asked, "id": id_})
@@ -147,17 +155,20 @@ def _bring(
             with shared_git.offer(config, stores[id_], [commit], source, sink) as git:
                 assert line.stdin
                 line.stdin.close()
-                git.wait()
+                git.wait(timeout=max(0.0, end - time.monotonic()))
             _heard(name, line)
+        except subprocess.TimeoutExpired:
+            raise No(f"{name}: no time left to bring the commit") from None
         except OSError as exc:
             raise No(f"{name}: {shared.broke(line, exc)}") from None
 
 
 @contextmanager
-def _line(way: Machine, word: str, limit: float) -> Generator[subprocess.Popen[bytes]]:
-    """A line to `harness places-there WORD`. After the block, or after so many seconds, nothing of it is left."""
+def _line(way: Machine, word: str, end: float) -> Generator[subprocess.Popen[bytes]]:
+    if time.monotonic() >= end:
+        raise No("no time left for the transfer")
     line = shared.begin(way, word, of=COMMAND)
-    late = threading.Timer(limit, finish_group, (line,))
+    late = threading.Timer(end - time.monotonic(), finish_group, (line,))
     late.start()
     try:
         yield line
@@ -181,37 +192,40 @@ def _heard(name: str, line: subprocess.Popen[bytes]) -> Row:
     except No as exc:
         raise No(f"{name}: {shared.broke(line, exc)}") from None
     if no := shared.refused(name, said):
+        if said.get("kind") == "busy" and isinstance(said.get("load"), int | float):
+            raise Busy(float(said["load"]))
         if said.get("kind") == "different":
             raise Different(str(no))
         raise no
     return said
 
 
-def _packed(some: list[File]) -> bytes:
-    """The files in one piece. Raises `Stays` if a password or a key stands in one of them, and says only in which."""
+def _packed(some: list[File], checked: bool) -> bytes:
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w:gz", compresslevel=1) as tar:
         for n, one in enumerate(some):
-            data = one.at.read_bytes()
-            if has_secret(data):
+            if not checked and has_secret(one.data):
                 raise Stays(f"a password or a key stands in {one.name[-80:]}")
-            about = tar.gettarinfo(one.at, arcname=str(n))
-            about.size = len(data)
-            tar.addfile(about, io.BytesIO(data))
+            about = tarfile.TarInfo(str(n))
+            about.size, about.mode, about.mtime = (
+                len(one.data),
+                one.info.st_mode,
+                one.info.st_mtime,
+            )
+            tar.addfile(about, io.BytesIO(one.data))
     return raw.getvalue()
 
 
-# --- over there -------------------------------------------------------------------------------------------------------
-
-
 def serve(argv: Sequence[str]) -> int:
-    """`harness places-there take`, which another machine starts here."""
     config = paths.resolve()
     try:
-        does = {"take": _take, "bring": _brought}.get(" ".join(argv))
+        does = {"take": _take, "admit": _admit, "bring": _brought}.get(" ".join(argv))
         if not does:
             raise No("its harness asks for something that is not known there")
         shared.say(1, does(config, shared.hear(0)))
+    except Busy as busy:
+        shared.say(1, shared.refusal(busy) | {"load": busy.load})
+        return 1
     except No as no:
         shared.say(1, shared.refusal(no))
         return 1
@@ -222,20 +236,16 @@ def serve(argv: Sequence[str]) -> int:
     return 0
 
 
-def repositories(config: paths.HarnessPaths, folder: Path) -> dict[str, Path]:
-    """The repositories of a project by what they are called on every machine."""
+def repositories(config: paths.HarnessPaths, folder: Path, stores: dict[str, Path] | None = None) -> dict[str, Path]:
     with neighbours.opened(config.state) as db:
-        known: dict[str, str] = (
-            migration_view.kept(db, "offer").get("offer", {}).get("ids", {})
-            if db
-            else {}
-        )
+        known: dict[str, str] = migration_view.kept(db, "offer").get("offer", {}).get("ids", {}) if db else {}
     found: dict[str, Path] = {}
     for repo, store in own_changes.around(folder):
-        # One that can't be read is missing, and whoever needs it hears that.
         with suppress(HarnessError, OSError):
             if id_ := known.get(str(store)) or own_changes.identity(repo):
                 found.setdefault(id_, repo)
+                if stores is not None:
+                    stores.setdefault(id_, store)
     return found
 
 
@@ -244,19 +254,13 @@ def resolve_ref(repo: Path, ref: str) -> str:
     return git(repo, *args, f"{ref}^{{commit}}", missing=True).decode().strip()
 
 
-def for_helper(
-    folder: Path, repos: Mapping[str, Path], checkout: Path, branch: str
-) -> Row:
-    """A local helper starts on its parent's commit. In a plain project folder T3 takes the parent's branch
-    in each selected repository, falling back to its default branch. Stay here if the selection is unclear."""
+def for_helper(folder: Path, repos: Mapping[str, Path], checkout: Path, branch: str) -> Row:
     layout, start = dict[str, str](), dict[str, str]()
     root = folder.resolve()
     for id_, repo in repos.items():
         relative = repo.relative_to(root)
         at = checkout / relative
-        if not (at / ".git").exists() or not parity.store(at).samefile(
-            parity.store(repo)
-        ):
+        if not (at / ".git").exists() or not parity.store(at).samefile(parity.store(repo)):
             raise Stays("the parent has a different selection of repositories")
         head = resolve_ref(at, "HEAD")
         if relative.parts:
@@ -270,7 +274,6 @@ def for_helper(
 
 
 def _sibling(repo: Path, branch: str) -> str:
-    """T3's local choice in a project containing several repositories."""
     wanted = branch.removeprefix("refs/heads/").removeprefix("origin/")
     default = _default(repo, "origin")
     for name in (wanted, default):
@@ -297,7 +300,6 @@ def _default(repo: Path, remote: str) -> str:
 
 
 def _remote_start(repo: Path, sibling: bool, caller: tuple[str, ...] = ()) -> str:
-    """The live tip T3 would fetch, or the exact branch for the caller to verify if it is the remote."""
     remotes = own_changes.ask(repo, "remote").splitlines()
     primary = "origin" if sibling or "origin" in remotes else next(iter(remotes), "")
     branch = _default(repo, primary) if primary else ""
@@ -307,10 +309,7 @@ def _remote_start(repo: Path, sibling: bool, caller: tuple[str, ...] = ()) -> st
         return resolve_ref(repo, "HEAD")
     remote = primary
     if not branch or sibling:
-        # Without a remote default T3 tries the checked-out branch. Local branches may track a different name.
-        branch = (
-            branch or own_changes.ask(repo, "symbolic-ref", "--short", "HEAD").strip()
-        )
+        branch = branch or own_changes.ask(repo, "symbolic-ref", "--short", "HEAD").strip()
         ref = f"refs/heads/{branch}"
         refs = own_changes.ask(
             repo,
@@ -326,27 +325,16 @@ def _remote_start(repo: Path, sibling: bool, caller: tuple[str, ...] = ()) -> st
     if remote not in remotes:
         return _sibling(repo, branch)
     ref = f"refs/heads/{branch}"
-    if (
-        caller
-        and own_changes.ask(repo, "remote", "get-url", remote).removesuffix("\n")
-        in caller
-    ):
+    if caller and own_changes.ask(repo, "remote", "get-url", remote).removesuffix("\n") in caller:
         return ref
     tip = own_changes.ask(repo, "ls-remote", "--refs", "--", remote, ref)
     return next(
-        (
-            oid
-            for oid, name in (line.split("\t") for line in tip.splitlines())
-            if name == ref
-        ),
+        (oid for oid, name in (line.split("\t") for line in tip.splitlines()) if name == ref),
         "",
     )
 
 
-def _check(
-    config: paths.HarnessPaths, asked: Row, repos: Mapping[str, Path]
-) -> dict[str, str]:
-    """When the peer would fetch from the caller's very repository, have the caller verify the branch on the open line."""
+def _check(config: paths.HarnessPaths, asked: Row, repos: Mapping[str, Path]) -> dict[str, str]:
     ssh = ""
     if caller := asked.get("caller"):
         with neighbours.opened(config.state) as db:
@@ -367,17 +355,12 @@ def _check(
         elif not tip:
             raise No("the default branch is missing")
         elif tip != asked["start"][id_]:
-            raise Different(
-                f"the helper would start from a different commit in {repo.name}"
-            )
+            raise Different(f"the helper would start from a different commit in {repo.name}")
     return verify
 
 
-def _asked(
-    config: paths.HarnessPaths, asked: Row
-) -> tuple[dict[str, Path], dict[str, str], str]:
-    """The repositories of the project here, the commit to begin from in each, and what it is to be called."""
-    if asked.get("v") not in (VERSION, HELPER):
+def _asked(config: paths.HarnessPaths, asked: Row) -> tuple[dict[str, Path], dict[str, str], str]:
+    if asked.get("v") not in (VERSION, HELPER, ROOT):
         raise No("its harness has another version")
     folder = dict(threads.for_work()[0]).get(str(asked["project"]))
     if not folder or not os.path.isdir(folder):
@@ -385,15 +368,16 @@ def _asked(
     repos = repositories(config, Path(folder))
     start = {str(id_): str(oid) for id_, oid in cast(Row, asked["start"]).items()}
     name = str(asked["key"])
-    if any(not OID.fullmatch(oid) for oid in start.values()) or not _KEY.fullmatch(
-        name
-    ):
+    if any(not OID.fullmatch(oid) for oid in start.values()) or not _KEY.fullmatch(name):
         raise No("it names no commit")
     if start.keys() - repos.keys():
         raise No("a repository of the project is not there")
-    if asked["v"] == HELPER:
-        if not places_files.rules(config).take:
-            raise No("it takes no agents of others")
+    if not places_files.rules(config).take:
+        raise No("it takes no agents of others")
+    if asked["v"] == ROOT:
+        if start or asked["branch"] or not asked["repos"] or set(asked["repos"]) - repos.keys():
+            raise No("the main folder has a different set of repositories")
+    elif asked["v"] == HELPER:
         root = Path(folder).resolve()
         layout = {id_: str(repo.relative_to(root)) for id_, repo in repos.items()}
         if not start or start.keys() != repos.keys() or layout != asked["layout"]:
@@ -411,6 +395,69 @@ def _brought(config: paths.HarnessPaths, asked: Row) -> Row:
     return {"came": id_}
 
 
+def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
+    from harness_core import places
+
+    key = str(asked["reservation"])
+    native = asked.get("native", "")
+    reading = asked.get("reading") is True
+    research: Row | None = asked.get("research")
+    if research is not None and (
+        type(research) is not dict
+        or asked.get("v") != ROOT
+        or research.get("project") != asked["project"]
+        or research.get("there") != asked["repos"]
+        or any(asked.get(k) for k in ("files", "folders", "settings", "optional", "allow_busy", "allow_full", "physical"))
+    ):
+        raise No("invalid research placement")
+    if native and (
+        asked.get("v") != VERSION or len(asked["start"]) != 1 or any(asked.get(k) for k in ("files", "folders", "settings")) or any(asked.get("optional", ()))
+    ):
+        raise No("native placement needs a clean worktree")
+    try:
+        continuing = False
+        if reading and (prior := asked.get("prior")):
+            from harness_core import fresh_readers, readings
+
+            if not fresh_readers.assigned(config.state, prior, asked["project"], asked["target"]):
+                raise Stays(readings.ORIGINAL)
+            continuing = True
+        target = places.admit(
+            config,
+            asked["target"],
+            time.time(),
+            reservation=key,
+            expected=asked["destination"],
+            native=native,
+            physical=asked.get("physical"),
+            reading=reading,
+            continuing=continuing,
+            pinned=asked.get("pinned") is True,
+            research=research,
+            helper=asked.get("v") == HELPER or (asked.get("v") == ROOT and asked.get("helper") is True),
+            allow_busy=asked.get("allow_busy") is True,
+            allow_full=asked.get("allow_full") is True,
+        )
+    except Busy:
+        raise
+    except (Stays, *neighbours.broken()) as exc:
+        raise No(str(exc) if isinstance(exc, Stays) else "could not reserve processor room") from None
+    try:
+        if native:
+            return {"ready": True, "home": "", "base": next(iter(asked["start"].values()))}
+        result = _take(config, asked)
+        if research is not None:
+            from harness_core import start_roles
+
+            if target == research["target"]:
+                start_roles.record(config, research, time.time())
+            result["research"] = target
+        return result
+    except BaseException:
+        places.release(config, key)
+        raise
+
+
 def _take(config: paths.HarnessPaths, asked: Row) -> Row:
     helper = asked.get("v") == HELPER
     left = ANSWER_S
@@ -421,29 +468,48 @@ def _take(config: paths.HarnessPaths, asked: Row) -> Row:
         repos, start, name = _asked(config, asked)
         verify = _check(config, asked, repos) if helper else {}
     if helper:
-        # T3 makes this checkout from its own default. A temporary ref here would have no effect.
         start = {}
     branch = str(asked["branch"])
     if branch and any(_has(repos[id_], branch) for id_ in start):
         raise No(f"there is a branch {shared.plain(branch)} already")
     home = Path.home()
-    ways = [_way(str(name), home) for name, *_ in asked["files"]]
-    came = shared_state(config)
-    wants = [
-        n
-        for n, (way, (_, sign, own)) in enumerate(
-            zip(ways, asked["files"], strict=True)
-        )
-        if _wants(way, str(sign), bool(own), came)
-    ]
-    lacks = [
-        id_ for id_, oid in start.items() if not own_changes.here(repos[id_], [oid])
-    ]
+    optional = "optional" in asked
+    manifest, folders = asked.get("optional", (asked["files"], asked["folders"]))
+    skipped: Skipped = {} if optional else None
+    if skipped is not None:
+        for item in asked.get("settings", ()):
+            if places_files.setting(item) and not _way(item, home).is_file():
+                skipped[item] = "settings file missing there"
+    if asked["v"] == ROOT and not manifest and not folders:
+        return {
+            "ready": True,
+            "home": str(home),
+            "optional": optional,
+            "skipped": skipped,
+        }
+    came = {} if optional else shared_state(config)
+    wants: list[int] = []
+    ways: dict[int, tuple[str, Path]] = {}
+    for n, (path, sign, own) in enumerate(manifest):
+        try:
+            way = _way(path, home)
+            if skipped is not None and way.is_file() and way.stat().st_size > LARGEST:
+                skipped[path] = "different contents there"
+                continue
+            if _wants(way, sign, own and not optional, came):
+                ways[len(wants)] = path, way
+                wants.append(n)
+        except (No, OSError) as exc:
+            if skipped is None:
+                raise
+            skipped[path] = "different contents there" if isinstance(exc, No) else "cannot read there"
+    lacks = [id_ for id_, oid in start.items() if not own_changes.here(repos[id_], [oid])]
     shared.say(
         1,
         {
             "lacks": lacks,
             "wants": wants,
+            "optional": optional,
             "home": str(home),
             "same": helper,
             "verify": verify,
@@ -452,32 +518,29 @@ def _take(config: paths.HarnessPaths, asked: Row) -> Row:
     size = shared.hear(0).get("size")
     for id_, oid in start.items():
         _begin(repos[id_], name, oid)
-    for one in asked["folders"]:
-        _way(str(one), home).mkdir(0o700, parents=True, exist_ok=True)
-    _unpack(size, {n: ways[n] for n in wants}, came)
-    keep_state(config, came)
-    return {"base": name}
+    for one in folders:
+        try:
+            _way(one, home).mkdir(0o700, parents=True, exist_ok=True)
+        except No, OSError:
+            if skipped is None:
+                raise
+            skipped[one] = "cannot create folder there"
+    _unpack(size, ways, came, skipped)
+    if skipped is None:
+        keep_state(config, came)
+    return {"base": name, "skipped": skipped}
 
 
 LIMIT_S: Final = 60.0
 
 
 def _has(repo: Path, branch: str) -> bool:
-    """Whether a branch of this name can't be made there: it is there, or one that begins with it, or the other way round."""
-    said = own_changes.ask(
-        repo, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/"
-    )
-    return any(
-        one == branch or one.startswith(f"{branch}/") or branch.startswith(f"{one}/")
-        for one in said.splitlines()
-    )
+    said = own_changes.ask(repo, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/")
+    return any(one == branch or one.startswith(f"{branch}/") or branch.startswith(f"{one}/") for one in said.splitlines())
 
 
 def _begin(repo: Path, name: str, oid: str) -> None:
-    """Give the commit its name, and let go of those of yesterday."""
-    said = own_changes.ask(
-        repo, "for-each-ref", "--format=%(refname) %(objectname)", START
-    )
+    said = own_changes.ask(repo, "for-each-ref", "--format=%(refname) %(objectname)", START)
     old = [
         f"delete {ref} {was}"
         for ref, was in (row.split() for row in said.splitlines())
@@ -487,7 +550,6 @@ def _begin(repo: Path, name: str, oid: str) -> None:
 
 
 def _way(name: str, home: Path) -> Path:
-    """Where a file lies here. Only where work lies, never in the settings of this machine."""
     at = os.path.normpath(home / name[2:] if name.startswith("~/") else name)
     if not at.startswith((f"{home}/", *AREAS)):
         raise No("it names a file outside of the folders for work")
@@ -495,7 +557,6 @@ def _way(name: str, home: Path) -> Path:
 
 
 def shared_state(config: paths.HarnessPaths) -> Row:
-    """What came from other machines: by path what was in the file then, and when."""
     said: object = files.read_state(config.state / "places" / _CAME, default={})
     return cast(Row, said) if isinstance(said, dict) else {}
 
@@ -526,7 +587,7 @@ def _wants(way: Path, sign: str, own: bool, came: Row) -> bool:
     return True
 
 
-def _unpack(size: object, ways: Mapping[int, Path], came: Row) -> None:
+def _unpack(size: object, ways: Mapping[int, tuple[str, Path]], came: Row, skipped: Skipped) -> None:
     if type(size) is not int or not 0 <= size <= 2 * LARGEST:
         raise No("the files are too large")
     raw = bytearray()
@@ -536,11 +597,21 @@ def _unpack(size: object, ways: Mapping[int, Path], came: Row) -> None:
         raw += some
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tar:
         for one in tar:
-            way = ways[int(one.name)]
+            path, way = ways[int(one.name)]
             stream = tar.extractfile(one)
             assert stream
             data = stream.read(LARGEST + 1)
-            way.parent.mkdir(0o700, parents=True, exist_ok=True)
-            files.atomic_write(way, data, mode=0o700 if one.mode & 0o100 else 0o600)
-            os.utime(way, (one.mtime, one.mtime))
-            came[str(way)] = [mark(way), time.time()]
+            try:
+                way.parent.mkdir(0o700, parents=True, exist_ok=True)
+                mode = 0o700 if one.mode & 0o100 else 0o600
+                if not files.atomic_write(way, data, mode=mode, replace=skipped is None):
+                    assert skipped is not None
+                    skipped[path] = "a file appeared there"
+                    continue
+                os.utime(way, (one.mtime, one.mtime), follow_symlinks=False)
+                if skipped is None:
+                    came[str(way)] = [mark(way), time.time()]
+            except HarnessError, OSError:
+                if skipped is None:
+                    raise
+                skipped[path] = "cannot write there"

@@ -1,5 +1,3 @@
-"""Review a workload or gate a release using independent policy, revision and evidence pins."""
-
 from __future__ import annotations
 
 import argparse
@@ -16,7 +14,6 @@ if __name__ == "__main__":
 from capacity_budget import calculate
 from workload_analysis import DIGEST, analyze, digest, emit, label, load, obj, require
 
-# Required observations depend on the actual path. New backends may share obligations.
 CHECKS = {
     "database": "actual_plan scoped_access",
     "write": "atomic_commit duplicate_write",
@@ -28,18 +25,15 @@ CHECKS = {
     "stream": "restore skew state_growth",
     "config": "same_build reload rollback unaffected_scope",
 }
-COMMON = {"outcome", "tenant_boundary", "whole_path", "largest_case"}
+COMMON = {"outcome", "access_boundary", "whole_path", "largest_case"}
 REV = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 
 
 def verify_sources(folder: Path, pins: set[str]) -> None:
-    # One streaming read per distinct artifact. Never treat file names in the evidence as paths.
     directory = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         for pin in sorted(pins):
-            fd = os.open(
-                pin, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
-            )
+            fd = os.open(pin, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
             with os.fdopen(fd, "rb") as source:
                 info = os.fstat(fd)
                 require(stat.S_ISREG(info.st_mode) and info.st_size > 0)
@@ -61,9 +55,7 @@ def evaluate(
     if expected_evidence is not None:
         require(digest(raw) == expected_evidence)
     p = obj(load(raw_policy), "operation mode paths cases calls batch_size capacity")
-    run = obj(
-        load(raw), "operation mode samples revision policy_sha256 checks capacity"
-    )
+    run = obj(load(raw), "operation mode samples revision policy_sha256 checks capacity")
     require(run["revision"] == revision and run["policy_sha256"] == expected_policy)
     result = analyze(p, run)
     paths = p["paths"]
@@ -73,7 +65,14 @@ def evaluate(
     if "stream" in paths:
         needs.update(CHECKS["events"].split())
     checks = obj(run["checks"])
-    require(not checks.keys() - needs)
+    unknown = checks.keys() - needs
+    if unknown and (missing := needs - checks.keys()):
+        print(
+            f"Unrecognized check name. The report is missing {', '.join(sorted(missing))}. "
+            "Use the matching checker for historical reports or collect and pin new evidence.",
+            file=sys.stderr,
+        )
+    require(not unknown)
     pins = set()
     gaps, failures = result["gaps"], result["failed"]
     for key in sorted(needs):
@@ -110,15 +109,9 @@ def evaluate(
         result["capacity"] = cap
         gaps.extend(["capacity", k] for k in cap["gaps"])
         failures.extend(["capacity", k] for k in cap["failed"])
-        if (
-            any(s in paths for s in ("stream", "job"))
-            and run["capacity"]["workers"] is None
-        ):
+        if any(s in paths for s in ("stream", "job")) and run["capacity"]["workers"] is None:
             gaps.append(["workers_missing"])
-        if (
-            "stream" in paths
-            and (run["capacity"]["workers"] or {}).get("partitions") is None
-        ):
+        if "stream" in paths and (run["capacity"]["workers"] or {}).get("partitions") is None:
             gaps.append(["partitions_missing"])
     result.update(
         revision=revision,
@@ -131,7 +124,7 @@ def evaluate(
 
 
 def main() -> int:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(description="Review a workload or gate a release using independent policy, revision and evidence pins.")
     cli.add_argument("stage", choices=("review", "release"))
     cli.add_argument("--policy", required=True, type=Path)
     cli.add_argument("--policy-sha256", required=True)

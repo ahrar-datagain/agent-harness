@@ -1,12 +1,3 @@
-"""The exchange of the list with the other machines.
-
-Two machines that meet give each other every part of which the other has an older number or none, also those of third
-machines. So nobody has to be there all the time, and no clock decides what is newer. Times travel as the seconds since
-then. What comes in goes through the one door in `neighbours_list`.
-
-What it costs is bounded for each machine, however many others there are: whoever is visited says how long it is to be
-left alone, for all its visitors together."""
-
 import os
 import resource
 import select
@@ -25,8 +16,15 @@ from pathlib import Path
 from secrets import token_hex
 from typing import IO, Any, Final, cast
 
-from harness_core import files, migration_view, neighbours, paths, threads
-from harness_core.errors import HarnessError
+from harness_core import (
+    files,
+    machine_sample,
+    migration_view,
+    neighbours,
+    paths,
+    threads,
+)
+from harness_core.errors import HarnessError, store_unavailable
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import (
     DOOR,
@@ -44,6 +42,7 @@ from harness_core.neighbours_list import (
     take_in,
     text,
     unpacked,
+    woke,
 )
 from harness_core.stays import LOOKS_S, exchanged, touched
 
@@ -51,21 +50,13 @@ VERSION: Final = 1
 PAUSE: Final = 20
 LINES: Final = 50
 ALONE: Final = 100
-"""The pause after some work, as a multiple of the processor time that it took. The first holds for looking and asking
-others, the second for asking Git whose lines clash, the third for comparing and for answering, each by itself. That is at
-most 9 % of one processor for all of it, as long as a look takes no more than three seconds and Git no more than one: they
-never rest for more than a minute."""
 STALE_S: Final = 60
-"""What this machine says of itself is read again if it is older than this when another one asks."""
 RARELY_S: Final = 600
-"""How often a machine is asked if there is nothing new to tell it."""
+_REFRESH: Final = machine_sample.STALE - 3 * machine_sample.PERIOD
 ONCE_MORE_S: Final = 30
 AGAIN_S: Final = 300
-"""How long a machine is left alone that did not answer: at first shortly, then twice as long each time, up to this."""
 OPEN_S: Final = 120
-"""How long the other end waits for the next meeting before it ends by itself."""
 LIFE_S: Final = 600
-"""How long a process stays that works in the background. A new harness comes to something only with a new one."""
 LIMIT_S: Final = 120
 ANSWER_S: Final = 40.0
 FORGET_S: Final = 30 * 86_400
@@ -81,15 +72,11 @@ _TWICE: Final = "it has the same T3 ID as"
 
 
 def cpu() -> float:
-    used = [
-        resource.getrusage(who)
-        for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)
-    ]
+    used = [resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]
     return sum(one.ru_utime + one.ru_stime for one in used)
 
 
 def quietly(limit: int) -> None:
-    """For a process that nobody waits for: last in line, never for long, and with no Git but the one it looks at."""
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.alarm(limit)
     os.nice(19)
@@ -98,19 +85,17 @@ def quietly(limit: int) -> None:
 
 
 class _Gone(Exception):
-    """There is nothing to be had from the other end. The text says why, in a few plain words."""
-
     def __init__(self, why: str, id_: str = "") -> None:
         super().__init__(why)
         self.id = id_
 
 
 class _Silent(_Gone):
-    """Nothing came. How the other end has ended may say why."""
+    pass
 
 
 class _Myself(Exception):
-    """The other end is this machine itself."""
+    pass
 
 
 def _send(stream: IO[bytes], said: Row) -> None:
@@ -139,27 +124,28 @@ def _here(db: Any) -> str:
 
 
 def my_name(db: Any) -> str:
-    """The name of this machine in the settings of the others, or what it calls itself until somebody has said it."""
     known: str = migration_view.kept(db, "called").get("called", "")
     return known or socket.gethostname()
 
 
 def _called(db: Any, name: str, sure: bool) -> None:
-    """Remember that name. The first one stays, unless this machine has just met itself under another."""
     if name and (sure or not migration_view.kept(db, "called")):
         name = threads.one_line(name, 60)
         keep(db, time.time(), called=name)
         db.execute("UPDATE machines SET name = ? WHERE id = ?", (name, _here(db)))
 
 
+def _comes_from(db: Any, id_: str, now: float) -> None:
+    known = migration_view.kept(db, "comes_from").get("comes_from", {})
+    address = os.environ.get("SSH_CONNECTION", "").partition(" ")[0]
+    if address and known.get(address) not in (id_, ""):
+        keep(db, now, comes_from={**known, address: "" if address in known else id_})
+
+
 def _have(db: Any, now: float) -> Row:
-    """Which parts are here, by the number of each, and who this is. Every meeting begins with it, on both sides."""
     here, gaps = _here(db), dict[str, dict[str, int]]()
     renews(db, here)
-    has: dict[str, Row] = {
-        id_: {"name": name, "heard": now - heard, "parts": {}}
-        for id_, name, heard in db.execute("SELECT id, name, heard FROM machines")
-    }
+    has: dict[str, Row] = {id_: {"name": name, "heard": now - heard, "parts": {}} for id_, name, heard in db.execute("SELECT id, name, heard FROM machines")}
     for machine, name, number in db.execute("SELECT machine, name, number FROM parts"):
         if machine in has:
             has[machine]["parts"][name] = number
@@ -176,27 +162,19 @@ def _have(db: Any, now: float) -> Row:
 
 
 def _goes_on(db: Any, theirs: Row, here: str, now: float) -> None:
-    """If this list was lost here once, the others still know which numbers it has given, and would not believe a lower
-    one. So what this machine says goes on from there. A repository that it does not speak of any more has nobody.
-
-    Until somebody has looked here again, it can say nothing of itself, and the others keep what they know."""
     if not migration_view.kept(db, "mark"):
         return
     given: dict[str, int] = theirs["machines"].get(here, {}).get("parts", {})
     empty = packed({}, now)
     db.executemany(
-        """INSERT INTO parts SELECT ?1, ?2, ?3 + 1, ?4, ?5
+        """INSERT INTO parts(machine, name, number, at, said) SELECT ?1, ?2, ?3 + 1, ?4, ?5
             WHERE ?6 OR EXISTS(SELECT 1 FROM parts WHERE machine = ?1 AND name = ?2)
            ON CONFLICT(machine, name) DO UPDATE SET number = ?3 + 1 WHERE number < ?3""",
-        [
-            (here, name, number, now, empty, name.startswith(REPOSITORY))
-            for name, number in given.items()
-        ],
+        [(here, name, number, now, empty, name.startswith(REPOSITORY)) for name, number in given.items()],
     )
 
 
 def _lacks(db: Any, theirs: Row, now: float) -> list[list[Any]]:
-    """The parts here of which the other one has an older number or none, or the same one with a gap that is none here."""
     has, gaps = theirs["machines"], theirs.get("gaps", {})
     rows = db.execute("SELECT machine, name, number, at, said FROM parts").fetchall()
     return [
@@ -204,15 +182,11 @@ def _lacks(db: Any, theirs: Row, now: float) -> list[list[Any]]:
         for machine, name, number, at, said in rows
         if machine != theirs["id"]
         for known in [has.get(machine, {}).get("parts", {}).get(name, 0)]
-        if number > known
-        or number == known
-        and name in (gap := gaps.get(machine, {}))
-        and door_of(said) > gap[name]
+        if number > known or number == known and name in (gap := gaps.get(machine, {})) and door_of(said) > gap[name]
     ]
 
 
 def _after(theirs: Row, rows: Sequence[Sequence[Any]]) -> Row:
-    """What the other one has once it has got these parts as well."""
     has = {id_: dict(about["parts"]) for id_, about in theirs["machines"].items()}
     for machine, name, number, *_ in rows:
         has.setdefault(machine, {})[name] = number
@@ -221,20 +195,20 @@ def _after(theirs: Row, rows: Sequence[Sequence[Any]]) -> Row:
 
 
 def _take(db: Any, theirs: Row, rows: object, here: str, now: float) -> bool:
-    """Keep what is newer. What this machine says itself nobody else knows better. True if there was anything."""
     known = dict(db.execute("SELECT id, heard FROM machines"))
-    # Here a machine has the name that it has in the settings here, whatever it says itself.
     ask = "SELECT id, name FROM lines WHERE id <> '' AND instr(problem, ?) = 0"
     names = dict(db.execute(ask, (_TWICE,)))
     met = {theirs["id"]: {"name": theirs["name"], "heard": 0.0}}
+    heard = [
+        (id_, names.get(id_) or about["name"], now, when)
+        for id_, about in {**theirs["machines"], **met}.items()
+        for when in [now - about["heard"]]
+        if id_ != here and when > max(known.get(id_, 0.0), now - FORGET_S)
+    ]
+    woke(db, {id_: when for id_, _, _, when in heard}, now)
     db.executemany(
-        "INSERT INTO machines VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET name = ?2, heard = ?4",
-        [
-            (id_, names.get(id_) or about["name"], now, when)
-            for id_, about in {**theirs["machines"], **met}.items()
-            for when in [now - about["heard"]]
-            if id_ != here and when > max(known.get(id_, 0.0), now - FORGET_S)
-        ],
+        "INSERT INTO machines(id, name, first, heard) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET name = ?2, heard = ?4",
+        heard,
     )
     new = take_in(db, rows, theirs["id"], here, now)
     old = "SELECT id FROM machines WHERE heard < ?1 AND id <> ?2"
@@ -244,7 +218,6 @@ def _take(db: Any, theirs: Row, rows: object, here: str, now: float) -> bool:
 
 
 def _why(code: int | None) -> str:
-    """What the end of the line means where no answer came."""
     return {
         2: "its harness is too old, so its threads are missing here",
         126: "its harness cannot be started by the user of this connection",
@@ -254,9 +227,6 @@ def _why(code: int | None) -> str:
 
 
 class _Line:
-    """The way to one machine. It stays open from one meeting to the next: to sign in and to begin there takes far longer
-    than to meet."""
-
     def __init__(self, row: Mapping[str, Any]) -> None:
         from harness_core import machines
 
@@ -275,7 +245,6 @@ class _Line:
             os.killpg(self.proc.pid, signal.SIGKILL)
 
     def close(self) -> None:
-        """Without anything more to read the other end is done. `why` says how it ended, if it did so by itself."""
         assert self.proc.stdin and self.proc.stdout
         with suppress(OSError):
             self.proc.stdin.close()
@@ -286,8 +255,6 @@ class _Line:
         self.proc.stdout.close()
 
     def meet(self, state: Path, name: str, token: str) -> tuple[Row, bool]:
-        """Give this machine what it lacks and take what is lacking here. Returns who it is and how long it is to be left
-        alone, and whether there was anything new."""
         source, sink = self.proc.stdout, self.proc.stdin
         assert source and sink
         late = threading.Timer(ANSWER_S, self._stop)
@@ -305,7 +272,8 @@ class _Line:
                 _only_once(db, name, id_)
                 line = name, now, ANSWER_S, "", "", id_
                 db.execute(
-                    "INSERT OR REPLACE INTO lines VALUES(?, ?, ?, ?, ?, ?)", line
+                    "INSERT OR REPLACE INTO lines(name, tried, rest, sent, problem, id) VALUES(?, ?, ?, ?, ?, ?)",
+                    line,
                 )
                 _goes_on(db, theirs, mine["id"], now)
                 lacks = _lacks(db, theirs, now)
@@ -317,7 +285,6 @@ class _Line:
                     now = time.time()
                     new |= _take(db, theirs, done["rows"], mine["id"], now)
             rest = min(max(0.0, float(done.get("rest", 0))), RARELY_S)
-            # It could still say what it has, but not keep what it was given.
             problem = threads.one_line(done.get("refused"))
             return {"id": id_, "rest": rest, "problem": problem}, new
         finally:
@@ -325,7 +292,6 @@ class _Line:
 
 
 def _met(said: Row, here: str) -> Row:
-    """Who the other end is, if it is somebody to talk to."""
     if said.get("v") != VERSION:
         raise _Gone("another version of the harness")
     if refused := said.get("refused"):
@@ -344,7 +310,6 @@ def _met(said: Row, here: str) -> Row:
 
 
 def _only_once(db: Any, name: str, id_: str) -> None:
-    """A disk that was copied brings T3's ID along. Then nobody could tell the threads of the two apart."""
     ask = "SELECT name FROM lines WHERE id = ? AND name <> ? AND instr(problem, ?) = 0"
     if other := db.execute(ask, (id_, name, _TWICE)).fetchone():
         why = f"{_TWICE} {other[0]}, so its threads are missing here"
@@ -352,15 +317,27 @@ def _only_once(db: Any, name: str, id_: str) -> None:
 
 
 def cannot(db: Any, name: str, why: str) -> None:
-    """Say why this machine meets nobody, where the machines stand that were not reached."""
     line = name, time.time(), 0, "", why, ""
-    db.execute("INSERT OR REPLACE INTO lines VALUES(?, ?, ?, ?, ?, ?)", line)
+    db.execute(
+        "INSERT OR REPLACE INTO lines(name, tried, rest, sent, problem, id) VALUES(?, ?, ?, ?, ?, ?)",
+        line,
+    )
+
+
+def second(state: Path) -> bool:
+    usual = paths.resolve({}).state
+    if usual == state or not (me := threads.machine()):
+        return False
+    with suppress(*neighbours.broken()):
+        file = neighbours.store(usual)
+        logs = [one for one in (file, file.with_name(f"{file.name}-wal")) if one.exists()]
+        if logs and time.time() - max(one.stat().st_mtime for one in logs) < neighbours.HEARS_S:
+            with neighbours.opened(usual) as db:
+                return bool(db) and _here(db) == me
+    return False
 
 
 def _others(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]] | None:
-    """The machines that this one may ask. With wrong settings nobody knows them, and that is said.
-
-    All machines can have the same settings, so one that knows its own name leaves it out."""
     from harness_core import machines
 
     with neighbours.writing(config.state) as db:
@@ -379,39 +356,33 @@ def _lines(db: Any) -> dict[str, list[Any]]:
 
 
 def _due(line: Sequence[Any] | None, news: str, now: float) -> float:
-    """In how many seconds a machine is to be met. Infinite where nothing calls for it now."""
     if not line:
         return 0.0
     tried, rest, sent, problem, _ = line
     ago = max(0.0, now - tried)
     if problem:
-        # The second try is waited for. It may only have been busy, and nobody may work here afterwards.
         soon = ago >= rest or rest <= ONCE_MORE_S
         return max(0.0, rest - ago) if soon else float("inf")
     if sent != news:
         return max(0.0, rest - ago)
-    return 0.0 if ago >= RARELY_S else float("inf")
+    return 0.0 if ago >= max(rest, _REFRESH) else float("inf")
 
 
 class Teller:
-    """Meets the other machines beside the looks, each in a thread of its own, so that a slow one holds up nobody."""
-
     def __init__(self, config: paths.HarnessPaths) -> None:
         self.config, self.state = config, config.state
         self.pool = ThreadPoolExecutor(32)
         self.under_way: dict[str, Future[None]] = {}
         self.open: dict[str, _Line] = {}
-        # Somebody has brought something new, and somebody has come back.
         self.new, self.back = threading.Event(), threading.Event()
-        # When the next one is due, by the clock that is never set.
         self.next = 0.0
-        # Whoever finds this in its own list is this machine itself, and no copy of its disk.
+        self.discovery: Future[None] | None = None
+        self.discover_at = 0.0
         self.token = token_hex(16)
         with neighbours.writing(self.state) as db:
             keep(db, time.time(), token=self.token)
 
     def due(self) -> float:
-        """In how many seconds there is something to do. Infinite if nobody is to be met."""
         if self.back.is_set():
             return 0.0
         if any(not one.done() for one in self.under_way.values()):
@@ -419,7 +390,12 @@ class Teller:
         return max(0.0, self.next - time.monotonic())
 
     def go(self) -> None:
-        """Begin to meet those that are due now."""
+        from harness_core import places_linked
+
+        if time.monotonic() >= self.discover_at and (not self.discovery or self.discovery.done()):
+            self.discovery = self.pool.submit(places_linked.refresh, self.config)
+            self.discover_at = time.monotonic() + _REFRESH
+            neighbours.wakes_at(self.state, time.time() + _REFRESH)
         self.back.clear()
         self.under_way = {n: f for n, f in self.under_way.items() if not f.done()}
         others = _others(self.config)
@@ -431,10 +407,7 @@ class Teller:
                 gone = [(name,) for name in lines.keys() - known.keys()]
                 db.executemany("DELETE FROM lines WHERE name = ?", gone)
         now = time.time()
-        waits = {
-            name: _due(lines.get(name), news, now)
-            for name in known.keys() - self.under_way.keys()
-        }
+        waits = {name: _due(lines.get(name), news, now) for name in known.keys() - self.under_way.keys()}
         for name in [name for name, wait in waits.items() if not wait]:
             visit = self.pool.submit(self._visit, name, known[name], news)
             self.under_way[name] = visit
@@ -448,9 +421,8 @@ class Teller:
                 pool.submit(line.close)
 
     def _visit(self, name: str, row: Mapping[str, Any], news: str) -> None:
-        """Meet one machine and write down how it went."""
         about: Row = {"id": "", "rest": 0.0}
-        problem, began = "", time.time()
+        problem, began, new = "", time.time(), False
         try:
             about, new = self._talk(name, row)
             problem = about["problem"]
@@ -471,13 +443,18 @@ class Teller:
                 about["rest"] = min(AGAIN_S, 2 * last) if before else ONCE_MORE_S
                 about["id"] = about["id"] or id_
             line = name, began, about["rest"], news, problem, about["id"]
-            db.execute("INSERT OR REPLACE INTO lines VALUES(?, ?, ?, ?, ?, ?)", line)
-        # Something may have happened here meanwhile that this machine does not know yet.
+            db.execute(
+                "INSERT OR REPLACE INTO lines(name, tried, rest, sent, problem, id) VALUES(?, ?, ?, ?, ?, ?)",
+                line,
+            )
         self.back.set()
+        if new and not touched():
+            from harness_core import live
+
+            live.hears(self.state, time.time())
 
     def _talk(self, name: str, row: Mapping[str, Any]) -> tuple[Row, bool]:
         if line := self.open.pop(name, None):
-            # It may have ended since. Then this is a new beginning, and no fault of anybody.
             with suppress(_Silent, OSError):
                 return self._meet(name, line)
         line = _Line(row)
@@ -487,14 +464,12 @@ class Teller:
             raise _Gone(_why(line.proc.returncode) or "no answer") from None
 
     def _meet(self, name: str, line: _Line) -> tuple[Row, bool]:
-        """A line stays open only if all went well."""
         try:
             found = line.meet(self.state, name, self.token)
         except BaseException:
             line.close()
             raise
         if found[0]["problem"]:
-            # The other end has said why, and is gone.
             line.close()
         else:
             self.open[name] = line
@@ -507,16 +482,11 @@ def compare_here(state: Path) -> Asked:
 
 
 def _leaves(state: Path, asked: Asked) -> None:
-    """Somebody on another machine waits just now. Git is asked by the one process that looks here."""
     if asked.asks:
         neighbours.leaves_over(state)
 
 
 def _comes(source: IO[bytes]) -> bool:
-    """Wait for the next question. False if nobody comes any more, or if this end is not to answer any more: the harness was
-    exchanged, and whoever asks takes a new line, which begins with the new version.
-
-    Between two meetings nothing is left in `source`: the other end says nothing before it has its answer."""
     until = time.monotonic() + OPEN_S
     while not exchanged() and time.monotonic() < until:
         if select.select([source], [], [], LOOKS_S)[0]:
@@ -525,8 +495,6 @@ def _comes(source: IO[bytes]) -> bool:
 
 
 def _hands_on(state: Path) -> None:
-    """The harness was exchanged while this one still answered. In what it has taken in, all that only the new version knows is
-    missing. So that one looks here once more, and meets everybody."""
     now = time.time()
     with neighbours.writing(state) as db:
         keep(db, now, news=now)
@@ -536,13 +504,14 @@ def _hands_on(state: Path) -> None:
 
 
 def serve(argv: Sequence[str] = ()) -> int:
-    """The other end of a `_Line`, started there over ssh. It answers until nobody comes any more."""
     quietly(LIMIT_S)
     config = paths.resolve()
+    if list(argv) == ["--offer"]:
+        reply = _look_again(config, offer=True)
+        print(text(reply))
+        return os.EX_NOINPUT if "refused" in reply else 0
     source, sink = sys.stdin.buffer, sys.stdout.buffer
-    # To begin is not counted. It happens once in ten minutes for each who comes often, and all others wait longer.
     began, used, late = time.monotonic(), cpu(), False
-    # Whoever has come can leave at any moment.
     with suppress(BrokenPipeError, _Silent):
         while time.monotonic() - began < LIFE_S and _comes(source):
             if not (head := source.read(4)):
@@ -552,10 +521,8 @@ def serve(argv: Sequence[str] = ()) -> int:
                 if not _answer(config, _receive(source, head), source, sink, used):
                     break
             except (HarnessError, OSError, sqlite3.Error) as exc:
-                # On a disk without any room nothing can be written, so no meeting comes about. This much can still be said.
                 from harness_core import disk_said
 
-                # Whoever has left, and a store that is only busy, say nothing of the disk.
                 if isinstance(exc, BrokenPipeError) or "locked" in str(exc):
                     raise
                 if not (why := disk_said.alarm(config, time.time(), alone=True)):
@@ -563,7 +530,6 @@ def serve(argv: Sequence[str] = ()) -> int:
                 _send(sink, {"v": VERSION, "refused": f"{neighbours.FULL} {why}"})
                 break
             finally:
-                # It can happen in the middle of an answer, and before it counts as over some more may come.
                 late |= touched()
             used = cpu()
             signal.alarm(LIMIT_S + OPEN_S)
@@ -579,9 +545,10 @@ def _answer(
     sink: IO[bytes],
     used: float,
 ) -> bool:
-    """One meeting. False if there is nothing to talk about. `used` is what the ones before have cost."""
     state = config.state
-    _look_again(config)
+    if refused := _look_again(config):
+        _send(sink, refused)
+        return False
     with neighbours.writing(state) as db:
         now = time.time()
         mine = _have(db, now)
@@ -592,11 +559,10 @@ def _answer(
         if theirs:
             ask = "SELECT count(*) FROM lines WHERE id = ?"
             if db.execute(ask, (theirs["id"],)).fetchone()[0] > 1:
-                mine["refused"] = (
-                    f"{_TWICE} another machine, so {mine['name']} does not listen to it"
-                )
+                mine["refused"] = f"{_TWICE} another machine, so {mine['name']} does not listen to it"
             else:
                 _called(db, str(said.get("you", "")), False)
+                _comes_from(db, theirs["id"], now)
                 _goes_on(db, theirs, mine["id"], now)
                 rows = _lacks(db, theirs, now)
     _send(sink, {**mine, "same": same, "rows": rows})
@@ -609,39 +575,47 @@ def _answer(
         _leaves(state, compare_here(state))
     with neighbours.writing(state) as db:
         now = time.time()
-        # What was said here meanwhile.
         rows = _lacks(db, _after(theirs, rows), now)
-        # One account for all who come, so the more there are, the longer each of them stays away.
         until: float = migration_view.kept(db, "answers").get("answers", 0.0)
         rest = min(max(0.0, until - now) + ALONE * (cpu() - used), RARELY_S)
         keep(db, now, answers=now + rest)
     _send(sink, {"rest": rest, "rows": rows})
-    # Where nobody works just now, a lead may rest that somebody waits for. Whoever has come waits no longer. In the middle of
-    # an update that is left to the look that comes after it: this process has the old code, and what it loads now is new.
     if not touched():
-        from harness_core import handed, stopped
+        from harness_core import handed, live
 
-        stopped.tells(state, time.time())
         handed.at_look(state)
+        if new:
+            live.hears(state, time.time())
     return True
 
 
-def _look_again(config: paths.HarnessPaths) -> None:
-    """Where nobody works just now, nobody has seen that the last ones have ended."""
+def _look_again(config: paths.HarnessPaths, *, offer: bool = False) -> Row:
+    try:
+        _refresh(config)
+        if offer:
+            from harness_core import places_linked
+
+            return places_linked.answer(config)
+    except (PermissionError, sqlite3.Error) as exc:
+        if not isinstance(exc, PermissionError) and not store_unavailable(exc):
+            raise
+        return {"v": VERSION, "refused": neighbours.why(exc)}
+    return {}
+
+
+def _refresh(config: paths.HarnessPaths) -> None:
     beside = files_beside(config.state)
     with (
         suppress(HarnessError),
         files.exclusive_lock(beside / "look.lock", timeout_s=0),
     ):
         last = None
-        # The look makes a broken one anew.
         with suppress(sqlite3.DatabaseError), neighbours.opened(config.state) as db:
             ask = "SELECT max(at) FROM kept WHERE name = 'here'"
             last = db.execute(ask).fetchone()[0] if db else None
         if last is None or not 0 <= time.time() - last < STALE_S:
             from harness_core import neighbours_look
 
-            # What was noted here is for the one that also tells the other machines.
             memory = neighbours_look.Memory()
             neighbours_look.look(config, asked=(), memory=memory)
             _leaves(config.state, memory.git)

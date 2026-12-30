@@ -1,14 +1,3 @@
-"""Aho-Corasick over bytes: every occurrence of every pattern in one left-to-right pass.
-
-Built as a full DFA over a compact alphabet (only the bytes the patterns use, plus one class for every other byte):
-each input byte costs one table lookup, so a scan is O(len(data) + matches) whatever the number of patterns. Build is
-O(total pattern length × alphabet). Measured on an 18-core Linux host (CPython 3.15, one thread): about 1.0-1.5 s per
-9 MB for 10 to 1,000 patterns.
-
-Standard library only: pyahocorasick has no CPython 3.15 wheels, and ahocorasick-rs (which has them) would put a native
-wheel in the security gate for a ~20x speed-up the gate does not need.
-"""
-
 from collections import deque
 from collections.abc import Sequence
 from typing import final
@@ -16,8 +5,6 @@ from typing import final
 
 @final
 class Automaton:
-    """Finds every (end offset, pattern index) of ``patterns`` in a byte string. Patterns are non-empty."""
-
     __slots__ = ("_classes", "_out", "_table", "_width", "lengths")
 
     def __init__(self, patterns: Sequence[bytes]) -> None:
@@ -58,7 +45,6 @@ class Automaton:
                 fail[s] = g if g != s else 0
                 out[s].extend(out[fail[s]])
 
-        # The DFA: every state's row holds the next state's row offset, so the scan loop needs no multiplication.
         table = [0] * (width * len(goto))
         for c, s in goto[0].items():
             table[c] = s * width
@@ -73,7 +59,6 @@ class Automaton:
         self._out = {s * width: tuple(o) for s, o in enumerate(out) if o}
 
     def find(self, data: bytes) -> list[tuple[int, int]]:
-        """Every match as (end offset, exclusive; pattern index), in order of end offset."""
         hits: list[tuple[int, int]] = []
         if not self._out:
             return hits

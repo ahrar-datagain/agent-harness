@@ -1,5 +1,3 @@
-"""Compare sanitized measurements of one operation. This program never runs SQL."""
-
 import json
 import math
 import sys
@@ -44,16 +42,12 @@ def number(value: Any, *, integer: bool = False) -> int | float:
 
 
 def plan_cost(plan: Any) -> dict[str, Any]:
-    """Use inclusive root buffers once and compare rows at the same per-loop scale."""
     if len(array(plan)) != 1:
         raise ValueError("expected a single PostgreSQL JSON plan")
     root = fields(fields(plan[0]).get("Plan"))
     stats: dict[str, Any] = {"executed_nodes": 0, "skipped_nodes": 0}
     if "Shared Hit Blocks" in root and "Shared Read Blocks" in root:
-        stats["pages"] = sum(
-            number(root[k], integer=True)
-            for k in ("Shared Hit Blocks", "Shared Read Blocks")
-        )
+        stats["pages"] = sum(number(root[k], integer=True) for k in ("Shared Hit Blocks", "Shared Read Blocks"))
     for source, key in (
         ("Temp Read Blocks", "temp_reads"),
         ("Temp Written Blocks", "temp_writes"),
@@ -76,7 +70,6 @@ def plan_cost(plan: Any) -> dict[str, Any]:
         if work > stats.get("peak_rows", -1):
             stats["peak_rows"] = work
             stats["peak_node"] = path
-        # A filter can throw almost everything away even when output is tiny.
         for key in (
             "Rows Removed by Filter",
             "Rows Removed by Join Filter",
@@ -144,9 +137,7 @@ def series(data: Any, limits: dict[str, int | float]) -> dict[str, Any]:
             raise ValueError("call types differ across samples")
         issues: list[str] = []
         if row["correct"] is not True:
-            issues.append(
-                "wrong_result" if row["correct"] is False else "result_unverified"
-            )
+            issues.append("wrong_result" if row["correct"] is False else "result_unverified")
         if "pages" not in row:
             issues.append("pages_unmeasured")
         if "peak_rows" not in row:
@@ -176,13 +167,8 @@ def compare(raw: str) -> dict[str, Any]:
         json.loads(raw, object_pairs_hook=unique),
         "engine operation mode limits before after",
     )
-    limits = {
-        key: number(v)
-        for key, v in fields(doc.get("limits", {}), " ".join(METRICS)).items()
-    }
-    report: dict[str, Any] = {
-        k: label(doc.get(k)) for k in ("engine", "operation", "mode")
-    }
+    limits = {key: number(v) for key, v in fields(doc.get("limits", {}), " ".join(METRICS)).items()}
+    report: dict[str, Any] = {k: label(doc.get(k)) for k in ("engine", "operation", "mode")}
     current = series(doc.get("after"), limits)
     report.update(
         limits=limits,
@@ -198,9 +184,7 @@ def compare(raw: str) -> dict[str, Any]:
             raise ValueError("match sample counts before comparing revisions")
         for a, b in zip(baseline["samples"], current["samples"], strict=True):
             if a["items"] != b["items"] or a["calls"].keys() != b["calls"].keys():
-                raise ValueError(
-                    "match sizes and call types before comparing revisions"
-                )
+                raise ValueError("match sizes and call types before comparing revisions")
             diff: dict[str, Any] = {"items": b["items"]}
             if a["correct"] is True and b["correct"] is True:
                 diff["calls"] = {k: b["calls"][k] - v for k, v in a["calls"].items()}
@@ -210,13 +194,7 @@ def compare(raw: str) -> dict[str, Any]:
                 report["requires_attention"] = True
             deltas.append(diff)
         report["change_from_before"] = deltas
-    report["verdict"] = (
-        "measurement_only"
-        if not limits
-        else "review"
-        if report["requires_attention"]
-        else "within_supplied_limits"
-    )
+    report["verdict"] = "measurement_only" if not limits else "review" if report["requires_attention"] else "within_supplied_limits"
     return report
 
 
@@ -225,11 +203,7 @@ if __name__ == "__main__":
         result = compare(sys.stdin.buffer.read().decode("utf-8"))
         print(json.dumps(result, sort_keys=True, allow_nan=False))
     except (ValueError, TypeError, OverflowError, RecursionError) as err:
-        msg = (
-            str(err)
-            if type(err) is ValueError
-            else "check JSON, matching sizes and measured plan fields"
-        )
+        msg = str(err) if type(err) is ValueError else "check JSON, matching sizes and measured plan fields"
         print(f"Invalid cost report. {msg}", file=sys.stderr)
         raise SystemExit(2) from None
     raise SystemExit(3 if result["requires_attention"] else 0)

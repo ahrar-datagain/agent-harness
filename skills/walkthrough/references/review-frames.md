@@ -7,7 +7,10 @@ Review every recording, including blocked and unsuccessful walks. Use the
 original independent of any streaming preview. Confirm the first action,
 each decision, handoffs, waits, errors, final result and the last frame.
 Keep diagnostic files in approved private storage. Use a deadline on the
-processing machine sized for the footage. Clean up after verification.
+processing machine sized for the footage. Leave every picture and video in
+place, including extracted frames and contact sheets. Keep any folder that
+contains them. After successful verification, clean up only this run's
+disposable non-media files under the approved retention policy.
 
 Use the local timing and pixel scanner alongside the existing frame analysis
 tool and, when available and authorized, native video understanding. Inspect
@@ -69,7 +72,7 @@ scanner's original digest. For example, inspect frame 36 and its neighbors.
 uv run --python 3.12 --script scripts/frame_scan.py extract "$VIDEO" "$PRIVATE/selection" --sha256 "$DIGEST" --frames 35 36 37
 ```
 
-Check one-frame wrong values, stale customer or role labels, disabled
+Check one-frame wrong values, stale account or role labels, disabled
 controls that briefly enable, double submissions, menu jumps, broken
 layouts, unpainted views, misleading success, vanishing warnings, spinners,
 focus loss and errors during handoff or reload. Compare a working control.

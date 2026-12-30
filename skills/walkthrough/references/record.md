@@ -21,9 +21,9 @@ Keep the operator's pace. Allow reading time at decisions, expose the
 selected destination and why a control is unavailable, and show actual
 latency. Keep mistakes, retries and blocked states visible. Test destructive
 or adverse branches only in a permitted venue. Never repeat an uncertain
-submission to improve the video. For a read-only production walk use
-existing records and permitted navigation. Identify any write path shown
-in QA separately. Do not mix environments in one unlabeled video.
+submission to improve the video. For a read-only walk, use existing records
+and permitted navigation. Show writes only where authorized and label that
+environment separately. Do not mix environments in one unlabeled video.
 
 Keep the full original and requested screenshots. Label interrupted
 or blocked work. A take with reading time is no measurement of effort. That
@@ -68,10 +68,10 @@ def walk(browser, recorder):
     context = browser.new_context(no_viewport=True)
     page = context.new_page()
     # Use the approved fixture to open the signed-in start page here.
-    role = page.get_by_text("Processor", exact=True)
+    role = page.get_by_text("Reviewer", exact=True)
     role.wait_for(state="visible")
     with recorder.recording():
-        recorder.role(page, "Processor", role)
+        recorder.role(page, "Reviewer", role)
         recorder.step("Queue", screenshot=True)
         page.get_by_role("button", name="Open item").click()
         page.get_by_role("heading", name="Item details").wait_for()
@@ -89,7 +89,7 @@ and preserve the same business record. Include the final check before
 leaving the recording block. Use one block per walk.
 
 ```sh
-uv run --python 3.12 --script scripts/record.py --scenario "$PRIVATE/approved.py" --out "$PRIVATE/take" --workflow "Core workflow" --environment QA --zone UTC --fps 60 --seconds 900
+uv run --python 3.12 --script scripts/record.py --scenario "$PRIVATE/approved.py" --out "$PRIVATE/take" --workflow "Core workflow" --environment "Example A" --zone UTC --fps 60 --seconds 900
 ```
 
 Check the silent display capture for focus, clipping and outcome. Align

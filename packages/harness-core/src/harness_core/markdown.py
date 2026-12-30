@@ -1,13 +1,3 @@
-"""Small Markdown structure pass for source checks. Offsets index the original str.
-
-Code regions do not overlap one another. Quote spans cover marked lines and may
-contain code and links. Links cover destinations only, so a caller can still
-inspect prose in the label. Reference and definition spans cover the label
-without brackets. For a collapsed reference, use the visible label. Backslash
-escapes are handled during recognition, without modifying the source. Unescape
-an extracted label or destination once, before URL decoding.
-"""
-
 import re
 import string
 from collections.abc import Iterable, Iterator, Sequence, Set
@@ -46,7 +36,6 @@ _DEF = re.compile(r"(?m)^[ \t>]*\[((?:\\.|[^\[\]\\\r\n])+)\]:[ \t]*(?:\r?\n[ \t]
 
 
 def _inline(text: str, start: int, end: int) -> Iterator[Span]:
-    # Index the next equal run once. A missing closer never rescans a paragraph.
     runs = [m for m in _RUN.finditer(text, start, end) if text[m.start()] == "`"]
     following: dict[int, int] = {}
     last: dict[int, int] = {}
@@ -66,10 +55,7 @@ class Fence(NamedTuple):
     width: int
 
 
-def fence_after(
-    line: str, active: Fence | None = None, *, tail: Iterable[str] = ()
-) -> Fence | None:
-    """Track one block fence. A streaming caller can supply remaining line chunks."""
+def fence_after(line: str, active: Fence | None = None, *, tail: Iterable[str] = ()) -> Fence | None:
     match = _FENCE.fullmatch(line)
     if not match:
         return active
@@ -97,7 +83,6 @@ def fence_after(
 
 
 def _list_continuation(line: str, lead: int, indent: int) -> tuple[int, str] | None:
-    """Remove list indentation by column, including partially consumed tabs."""
     column = len(line[:lead].expandtabs(4))
     target = column + indent
     cut = lead
@@ -124,7 +109,6 @@ def _structure(text: str) -> Iterator[Span]:
         level = line.count(">", 0, lead)
         body = line[lead:]
         if fence and level > depth:
-            # Further quote markers are literal content inside an open fence.
             offset = end
             continue
         if level != depth:
@@ -151,16 +135,14 @@ def _structure(text: str) -> Iterator[Span]:
         else:
             marker = _LIST.match(body)
             if marker and paragraph < offset and not indent and marker[1]:
-                # Only a list starting at one can interrupt a paragraph.
+                # To interrupt a paragraph a list has to begin with 1: https://spec.commonmark.org/0.31.2/#list-items
                 if int(marker[1]) != 1:
                     marker = None
             initial_code = False
             if marker:
                 yield from _inline(text, paragraph, offset)
                 paragraph = offset
-                # CommonMark list items, rule 2. At five or more columns,
-                # only one separates the marker. Four belong to the code.
-                # Count tabs in columns but keep source offsets in characters.
+                # From five columns on one belongs to the marker and the rest to the code, as in rule 2: https://spec.commonmark.org/0.31.2/#list-items
                 pad = marker.start(2)
                 col = len(line[: lead + pad].expandtabs(4))
                 width = len(line[: lead + marker.end()].expandtabs(4)) - col
@@ -177,16 +159,10 @@ def _structure(text: str) -> Iterator[Span]:
             if fence:
                 yield from _inline(text, paragraph, offset)
                 paragraph = offset + lead
-            elif initial_code or (
-                paragraph == offset and body.expandtabs(4).startswith("    ")
-            ):
+            elif initial_code or (paragraph == offset and body.expandtabs(4).startswith("    ")):
                 yield Span("indented_code", offset + lead, end)
                 paragraph = end
-            elif re.match(r" {0,3}#{1,6}(?:[ \t]|$)", body) or (
-                paragraph < offset and re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", body)
-            ):
-                # A heading ends the block. The next indented line cannot be
-                # a hanging paragraph continuation. Isolate backticks too.
+            elif re.match(r" {0,3}#{1,6}(?:[ \t]|$)", body) or (paragraph < offset and re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", body)):
                 yield from _inline(text, paragraph, offset)
                 yield from _inline(text, offset, end)
                 paragraph = end
@@ -198,7 +174,6 @@ def _structure(text: str) -> Iterator[Span]:
 
 
 def mask(text: str, regions: Sequence[Span], kinds: Set[Kind]) -> str:
-    """Replace selected regions with spaces, preserving offsets and line endings."""
     parts: list[str] = []
     cursor = 0
     for kind, start, end in regions:
@@ -213,7 +188,6 @@ _HIDDEN: frozenset[Kind] = CODE | frozenset[Kind]({"comment"})
 
 
 def unescape(value: str) -> str:
-    """Decode ASCII punctuation escapes exactly once, after slicing the source."""
     return _ESCAPED.sub(r"\1", value)
 
 
@@ -222,8 +196,6 @@ def _regions(text: str) -> list[Span]:
     if "<!--" not in text:
         return initial
 
-    # Code containing an opener takes precedence. An earlier comment can itself
-    # contain apparent fence markers, so parse code again with comments hidden.
     def outside_code(code: list[Span]) -> list[Span]:
         comments: list[Span] = []
         end = 0
@@ -238,18 +210,14 @@ def _regions(text: str) -> list[Span]:
     comments = outside_code(initial)
     if not comments:
         return initial
-    # Non-space placeholders cannot create an indented block after a comment.
     chars = list(text)
     for region in comments:
-        chars[region.start : region.end] = re.sub(
-            r"[^\r\n]", "x", text[region.start : region.end]
-        )
+        chars[region.start : region.end] = re.sub(r"[^\r\n]", "x", text[region.start : region.end])
     code = sorted(_structure("".join(chars)), key=lambda item: item.start)
     return sorted([*outside_code(code), *code], key=lambda item: item.start)
 
 
 def mask_code(text: str) -> str:
-    """Mask code and HTML comments, retaining original offsets and newlines."""
     return mask(text, _regions(text), _HIDDEN)
 
 
@@ -277,8 +245,6 @@ def _destination(text: str, start: int, end: int) -> Span | None:
 
 
 def _links(text: str) -> Iterator[Span]:
-    # Match brackets with a stack, including parentheses inside destinations.
-    # Mask escaped delimiters without changing their source width.
     plain = _ESCAPED.sub("xx", text)
 
     def label(start: int, end: int) -> str:
@@ -292,7 +258,6 @@ def _links(text: str) -> Iterator[Span]:
             definitions.add(label(*m.span(1)))
             yield Span("definition", m.start(1), m.end(1))
             yield found
-    # Unresolved adjacent brackets are ordinary prose, e.g. matrix[i][j].
     if definitions:
         for m in _REF.finditer(plain):
             start, end = m.span(2 if m[2] else 1)
@@ -318,18 +283,11 @@ def _links(text: str) -> Iterator[Span]:
                 parens.append(start)
                 if start:
                     active = True
-                    # An angle destination can contain literal parentheses.
                     if angle := _ANGLE.match(plain, start):
                         literal_end = angle.end()
             case '"' | "'" if active and parens[-1] and plain[p - 1].isspace():
-                # Escapes are already masked. Only a complete quoted title
-                # at the outer link level shields its delimiters.
                 title = _TITLE.match(plain, p - 1)
-                if (
-                    title
-                    and plain.startswith(")", title.end())
-                    and not re.search(r"\r?\n[ \t]*\r?\n", title[0])
-                ):
+                if title and plain.startswith(")", title.end()) and not re.search(r"\r?\n[ \t]*\r?\n", title[0]):
                     literal_end = title.end()
             case ")" if parens:
                 link_start = parens.pop()
@@ -351,7 +309,6 @@ def _links(text: str) -> Iterator[Span]:
 
 
 def spans(text: str) -> tuple[Span, ...]:
-    """Typed half-open source intervals, sorted in source order."""
     regions = _regions(text)
     regions.extend(_links(mask(text, regions, _HIDDEN)))
     return tuple(sorted(dict.fromkeys(regions), key=lambda item: item.start))

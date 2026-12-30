@@ -1,5 +1,3 @@
-"""Portable evidence for proof decisions. Checkout reuse stays in verify_plan."""
-
 from __future__ import annotations
 
 import contextlib
@@ -14,7 +12,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from harness_core import (
     damaged_names,
@@ -35,7 +33,7 @@ from harness_core.leak.repository import OID
 type Row = dict[str, Any]
 type Key = tuple[str, bool]
 type Batch = tuple[str, list[str], str]
-type Object = tuple[str, str]  # Git mode and blob ID
+type Object = tuple[str, str]
 
 UNBOUND = "proof_inputs_unbound"
 CHANGED = "test_plan_changed"
@@ -45,28 +43,21 @@ _SETTINGS_VERSION = "verify-settings-v1:"
 
 
 def _digest(value: object) -> str:
-    return hashlib.sha256(
-        json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
-    ).hexdigest()
+    return hashlib.sha256(json.dumps(value, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
 
 
-def _parse_settings(
-    body: bytes, repo_name: str
-) -> tuple[verify_policy.VerifyPolicy, str]:
+def _parse_settings(body: bytes, repo_name: str) -> tuple[verify_policy.VerifyPolicy, str]:
     doc = tomllib.loads(body.decode("utf-8"))
     table: object = doc.get("verify", {})
     lines: object = doc.get("parity", {})
     if not isinstance(table, dict) or not isinstance(lines, dict):
         raise ValueError("invalid verification settings")
     parity_settings = parity.validate_parity(cast(Row, lines))
-    return verify_policy.validate_verify(cast(Row, table)), parity.line_override(
-        parity_settings, repo_name
-    )
+    return verify_policy.validate_verify(cast(Row, table)), parity.line_override(parity_settings, repo_name)
 
 
 def settings_digest(policy: verify_policy.VerifyPolicy) -> str:
     policy = policy.original or policy
-    # Idle limits cannot change which tests and command a finished run required.
     return _SETTINGS_VERSION + _digest(
         (
             _SETTINGS_VERSION,
@@ -77,10 +68,7 @@ def settings_digest(policy: verify_policy.VerifyPolicy) -> str:
     )
 
 
-def _committed_settings(
-    repo: Path, path: str, revision: str, ref: str
-) -> tuple[bytes, bytes] | None:
-    """Read the pinned blob and check that its line still names the same commit."""
+def _committed_settings(repo: Path, path: str, revision: str, ref: str) -> tuple[bytes, bytes] | None:
     name = revision.encode("ascii") + b":" + os.fsencode(path)
     response = parity.read(
         repo,
@@ -91,39 +79,21 @@ def _committed_settings(
     )
     entry, sep, guard = response[:-1].rpartition(b"\0")
     tip, mode, kind, size = guard.split(b" ")
-    if not (
-        sep
-        and response.endswith(b"\0")
-        and tip == revision.encode("ascii")
-        and not mode
-        and kind == b"commit"
-        and size.isdigit()
-    ):
+    if not (sep and response.endswith(b"\0") and tip == revision.encode("ascii") and not mode and kind == b"commit" and size.isdigit()):
         raise ValueError("missing or changing settings commit")
     if entry == name + b" missing":
-        # cat-file cannot distinguish an absent entry from an unreadable
-        # object. Ask Git to walk this one path only on a miss.
         if parity.read(repo, "ls-tree", "-z", revision, "--", ":(literal)" + path):
             raise ValueError("unavailable settings object")
         return None
     header, sep, body = entry.partition(b"\0")
     oid, mode, kind, size = header.split(b" ")
-    if not (
-        sep
-        and len(oid) == len(tip)
-        and OID.fullmatch(oid.decode("ascii"))
-        and kind == b"blob"
-        and size.isdigit()
-        and int(size) == len(body)
-    ):
+    if not (sep and len(oid) == len(tip) and OID.fullmatch(oid.decode("ascii")) and kind == b"blob" and size.isdigit() and int(size) == len(body)):
         raise ValueError("invalid settings blob")
     return mode, body
 
 
 @dataclass(frozen=True)
 class ApprovedSettings:
-    """One observation of an owner's commit. No policy means unversioned or unavailable."""
-
     owner: Path | None = None
     revision: str = ""
     policy: verify_policy.VerifyPolicy | None = None
@@ -132,10 +102,6 @@ class ApprovedSettings:
 
 
 def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
-    """Only a fallback or remote default can name the policy's starting point.
-
-    A name that would, and that Git cannot read, approves nothing. What comes after it was never asked about. The same
-    where the branch that is checked out is damaged, because nobody knows what it follows."""
     warned: list[str] = []
     raw = parity.read(
         repo,
@@ -154,11 +120,7 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
             raise ValueError("invalid settings revision")
         if sym:
             remote = ref.removesuffix("/HEAD")
-            if (
-                ref.endswith("/HEAD")
-                and remote.startswith(parity.REMOTE)
-                and sym.startswith(remote + "/")
-            ):
+            if ref.endswith("/HEAD") and remote.startswith(parity.REMOTE) and sym.startswith(remote + "/"):
                 defaults[remote] = sym
         else:
             refs[ref] = sha
@@ -166,11 +128,9 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
                 upstream, head = tracking, sha
     broken = damaged_names.ways(repo, warned, refs, decides=True)
     if damaged_names.REST in broken:
-        # Any name can be missing, also the one that would count.
         raise parity.Damaged(broken[damaged_names.REST])
 
     def default(remote: str) -> str:
-        """What the server calls its line. Git says nothing of that where the line itself is damaged."""
         alias = remote + "/HEAD"
         if alias in broken:
             return alias
@@ -188,14 +148,12 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
         if upstream in (*parity.FALLBACK_LINES, origin):
             line = upstream
         elif origin == parity.REMOTE + "origin/HEAD":
-            # Nobody knows whether that is the one this branch follows.
             line = origin
     if not line and (defaults or broken):
         remotes = os.fsdecode(parity.read(repo, "remote")).splitlines()
         if len(remotes) == 1:
             line = default(parity.REMOTE + remotes[0])
     if line:
-        # One that Git cannot read is not in there. Then nobody knows which settings are approved.
         return refs, line, refs[line]
     if any(ref.startswith(parity.REMOTE) for ref in (*refs, *broken)):
         return None
@@ -203,17 +161,9 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
         if local in (*refs, *broken):
             return refs, local, refs[local]
     if not head:
-        # A new repository has neither a line nor a commit. A detached
-        # HEAD still has a commit, and a failed Git read is not an empty set.
-        if (
-            not raw
-            and not broken
-            and not parity.read(repo, "show-ref", "--head", "HEAD", missing=True)
-        ):
+        if not raw and not broken and not parity.read(repo, "show-ref", "--head", "HEAD", missing=True):
             return refs, "HEAD", ""
-        head = os.fsdecode(
-            parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
-        ).strip()
+        head = os.fsdecode(parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")).strip()
         if not OID.fullmatch(head):
             raise ValueError("invalid settings revision")
     return refs, "HEAD", head
@@ -231,16 +181,13 @@ def _owner_settings(root: Path) -> ApprovedSettings:
         if not revision:
             return ApprovedSettings(root, issue="unborn")
         path = (root / ".harness.toml").relative_to(repo).as_posix()
-        # One redirect, only from the committed policy on that trusted line.
         original = None
         for first in (True, False):
             entry = _committed_settings(repo, path, revision, line)
             if entry is None:
                 if original is not None:
                     return original
-                return ApprovedSettings(
-                    root, revision, line=line.removeprefix(parity.REMOTE)
-                )
+                return ApprovedSettings(root, revision, line=line.removeprefix(parity.REMOTE))
             mode, body = entry
             try:
                 if mode not in (b"100644", b"100755"):
@@ -267,7 +214,6 @@ def _owner_settings(root: Path) -> ApprovedSettings:
 
 
 def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSettings]:
-    """First committed policy in rank order, once per owning folder, never a mirror."""
     if not repos:
         return {}
     if workspace_policy.doubt(ws):
@@ -282,18 +228,10 @@ def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSet
             if root not in seen:
                 seen[root] = _owner_settings(root)
             chosen = seen[root]
-            # A real plain container's live file overrides its member. With
-            # no such file, continue looking for a committed policy.
-            if chosen.issue or (
-                chosen.owner == root
-                and not chosen.revision
-                and location.path == root / ".harness.toml"
-            ):
+            if chosen.issue or (chosen.owner == root and not chosen.revision and location.path == root / ".harness.toml"):
                 result[repo] = chosen
                 break
             if chosen.revision:
-                # A line without a settings file still requires the default command.
-                # A lower-ranked owner can still supply committed settings.
                 result[repo] = chosen
             if chosen.policy:
                 try:
@@ -311,14 +249,11 @@ def _names(python: list[str], node: list[str]) -> set[str]:
     if python:
         names.update((".python-version", "uv.lock"))
     if node:
-        names.update(
-            (".node-version", "package-lock.json", "pnpm-lock.yaml", "yarn.lock")
-        )
+        names.update((".node-version", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"))
     return names.union(python, node)
 
 
 def _live_file(path: Path) -> os.stat_result | None:
-    # hash-object follows links, including links in place of a directory.
     if path.resolve() != path:
         raise ValueError("linked proof input")
     try:
@@ -331,9 +266,7 @@ def _live_file(path: Path) -> os.stat_result | None:
 
 
 def _index_modes(repo: Path, names: set[str]) -> dict[str, str] | None:
-    value = parity.read(
-        repo, "config", "--bool", "--default=true", "--get", "core.fileMode"
-    ).strip()
+    value = parity.read(repo, "config", "--bool", "--default=true", "--get", "core.fileMode").strip()
     if value == b"true":
         return None
     if value != b"false":
@@ -350,13 +283,11 @@ def _index_modes(repo: Path, names: set[str]) -> dict[str, str] | None:
 
 
 def _stdin_path(name: str) -> bytes:
-    # Git's --stdin-paths accepts C-quoted names, but has no NUL mode.
     raw = os.fsencode(name).replace(b"\\", b"\\\\").replace(b'"', b'\\"')
     return b'"' + raw.replace(b"\n", b"\\n").replace(b"\r", b"\\r") + b'"\n'
 
 
 def _live_blobs(repo: Path, names: set[str]) -> dict[str, Object | None]:
-    """Apply Git's clean filters to the whole selection without writing objects."""
     files: dict[str, Object | None] = {}
     present: dict[str, os.stat_result] = {}
     for name in sorted(names):
@@ -409,9 +340,7 @@ def _live_blobs(repo: Path, names: set[str]) -> dict[str, Object | None]:
     return files
 
 
-def _plan_key(
-    owner: str, targets: list[str], choices: dict[str, set[str]], batches: list[Batch]
-) -> str:
+def _plan_key(owner: str, targets: list[str], choices: dict[str, set[str]], batches: list[Batch]) -> str:
     prefix = "" if owner == "." else owner + "/"
     mapping = [(name, sorted(choices[prefix + name])) for name in targets]
     return _digest([owner, mapping, batches])
@@ -429,6 +358,7 @@ LINE_REMEDY = (
 )
 POLICY_DIRTY = "proof_policy_dirty"
 LEGACY = "proof_identity_missing"
+_AGAIN: Final = "harness verify-changed --no-cache"
 
 
 def unread_tree() -> str:
@@ -441,23 +371,16 @@ def _plan(row: Row) -> Row:
     return cast(Row, raw) if isinstance(raw, dict) else {}
 
 
-def settings_unproved(row: Row, *, gap_only: bool = False) -> bool:
-    return bool(_plan(row).get("settings_gap" if gap_only else "settings_issue"))
-
-
 def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> tuple[list[str], int]:
     if reason == POLICY_DIRTY:
         return [".harness.toml"], 1
     plan = _plan(receipt)
     if reason == LOCAL and plan.get("scope") == "plain" and plan.get("settings_issue"):
-        # Its files have no Git, so none of them is what the settings of a repository beside them are about.
         return [".harness.toml"], 1
     if reason == LOCAL or (reason in (UNBOUND, GIT_UNAVAILABLE) and "reason" in plan):
         sample = plan.get("paths")
         if isinstance(sample, list):
-            names = [
-                name for name in cast(list[object], sample) if isinstance(name, str)
-            ]
+            names = [name for name in cast(list[object], sample) if isinstance(name, str)]
             if names or reason == LOCAL:
                 total = plan.get("path_count")
                 if type(total) is int and total >= len(names):
@@ -468,8 +391,6 @@ def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> tuple[list[str]
 
 
 class _PolicyDifference(str):
-    """Keep local advice beside a stable refusal code without changing a receipt."""
-
     gap: str
 
     def __new__(cls, gap: str) -> _PolicyDifference:
@@ -479,7 +400,6 @@ class _PolicyDifference(str):
 
 
 def requirement_advice(reason: str, receipt: Row) -> str:
-    """Return file names only for a local diagnostic, never a stored decision."""
     if isinstance(reason, _PolicyDifference):
         return reason.gap
     return str(_plan(receipt).get("settings_gap") or "")
@@ -490,9 +410,7 @@ def explain(
     receipt: Row | None = None,
     *,
     targets: Sequence[str] = (),
-    command: str = "harness work verify --no-cache",
 ) -> str:
-    """One local explanation for verification, landing and certification."""
     if not reason:
         return ""
     row = receipt or {}
@@ -502,18 +420,13 @@ def explain(
     if paths and count > len(paths):
         names += f" and {count - len(paths)} more"
     detail = str(plan.get("detail", "")) if "reason" in plan else ""
-    rerun = f"In the source checkout, run {command}" if targets else f"Run {command}"
+    rerun = f"In the source checkout, run {_AGAIN}" if targets else f"Run {_AGAIN}"
     if targets:
-        if command.startswith("harness work verify"):
-            rerun += " " + shlex.join(f"--files={p}" for p in targets)
-        else:
-            rerun += " -- " + shlex.join(targets)
+        rerun += " -- " + shlex.join(targets)
     rerun += "."
     gap = requirement_advice(reason, row)
     need = f" {gap}" if gap else ""
-    if reason == NO_LINE or (
-        reason == LOCAL and plan.get("settings_issue") == "no_line"
-    ):
+    if reason == NO_LINE or (reason == LOCAL and plan.get("settings_issue") == "no_line"):
         return f"{LINE_REMEDY} {rerun}"
     if reason == LOCAL:
         settings = plan.get("settings_issue")
@@ -531,8 +444,7 @@ def explain(
             )
         if settings == "invalid":
             return (
-                "The committed .harness.toml could not be validated for this run. "
-                f"Check the owning workspace's committed settings file and its format. {rerun}"
+                f"The committed .harness.toml could not be validated for this run. Check the owning workspace's committed settings file and its format. {rerun}"
             )
         if settings == "unknown":
             return (
@@ -540,21 +452,11 @@ def explain(
                 f"This run cannot prove the exact tree. Affected paths include {names}. "
                 f"Check repository access, the landing line and the nearest .git in or above the settings folder. {rerun}"
             )
-        return (
-            "The tests ran with uncommitted files or incomplete information about them. "
-            "There is no run on the exact tree in this proof."
-            + (
-                f" Affected paths include {names}."
-                if names
-                else f" The run recorded {count} other path{'s' if count != 1 else ''}."
-                if count
-                else ""
-            )
+        return "The tests ran with uncommitted files or incomplete information about them. There is no run on the exact tree in this proof." + (
+            f" Affected paths include {names}." if names else f" The run recorded {count} other path{'s' if count != 1 else ''}." if count else ""
         )
     if reason == LEGACY:
-        return (
-            f"This proof was recorded before portable test identities existed. {rerun}"
-        )
+        return f"This proof was recorded before portable test identities existed. {rerun}"
     if reason == GIT_UNAVAILABLE:
         return f"{detail or unread_tree()} Affected paths include {names}. {rerun}"
     if reason == POLICY_DIRTY:
@@ -566,20 +468,12 @@ def explain(
         if plan.get("scope") == "plain":
             told = f"No Git tree covers {names}. Verify these paths in a Git checkout."
             if plan.get("settings_issue"):
-                # The repositories checked with them have settings of their own to answer for.
-                told += " " + explain(LOCAL, row, targets=targets, command=command)
+                told += " " + explain(LOCAL, row, targets=targets)
             return told
         if plan.get("scope") == "unbound":
             if plan.get("batch_failed"):
-                return (
-                    f"Git could not hash the input batch containing {names}. "
-                    "The failing file is unknown. Check file access and clean filters. "
-                    + rerun
-                )
-            return (
-                f"The run could not match {names} to the tree.{need} "
-                f"Check that they are readable regular files and commit or revert changes. {rerun}"
-            )
+                return f"Git could not hash the input batch containing {names}. The failing file is unknown. Check file access and clean filters. " + rerun
+            return f"The run could not match {names} to the tree.{need} Check that they are readable regular files and commit or revert changes. {rerun}"
         return f"{detail or 'The proof identity is missing or incomplete.'} Check {names}. {rerun}"
     if reason == "failed_later":
         failed = row.get("failed_later") or row.get("receipt_id")
@@ -607,9 +501,7 @@ def describe(
     receipt: Row | None = None,
     *,
     targets: Sequence[str] = (),
-    command: str = "harness work verify --no-cache",
 ) -> Row:
-    """Local only. Never include these paths in a ticket or a sync payload."""
     grade = None
     if receipt and receipt.get("run_tests"):
         grade = {"": "exact_tree", LOCAL: "surroundings", LEGACY: "legacy"}.get(reason)
@@ -618,19 +510,18 @@ def describe(
         "code": reason,
         "paths": paths,
         "path_count": count,
-        "message": explain(reason, receipt, targets=targets, command=command),
+        "message": explain(reason, receipt, targets=targets),
         "grade": grade,
     }
 
 
 def recorded(row: Row, targets: Sequence[str]) -> Row | None:
-    """Report the original run's grade without doing another proof lookup."""
     if not row.get("ok") or not row.get("run_tests"):
         return None
     reason = _precheck(row, True)
     if reason is None:
         reason = "" if row["proof_plan"]["scope"] == "tree" else LOCAL
-    return describe(reason, row, targets=targets, command="harness verify --no-cache")
+    return describe(reason, row, targets=targets)
 
 
 def observe(
@@ -639,25 +530,18 @@ def observe(
     fingerprint: receipts.TreeFingerprint,
     ws: Path,
 ) -> Observation:
-    """Observe the explicit inputs independently of the wider status scan."""
     observations: Observation = {}
     for repo, targets in grouped.items():
         batch = plans.get(repo, [])
         by_kind = {p.name: p.tests for p in batch}
-        names = _names(
-            by_kind.get(verify_plan.PYTEST, []), by_kind.get(verify_plan.NODE, [])
-        )
+        names = _names(by_kind.get(verify_plan.PYTEST, []), by_kind.get(verify_plan.NODE, []))
         names.update(targets)
         if batch:
-            # Bind runner sources if this repository supplies the runner itself.
             for path in (
                 Path(verify_plan.__file__),
                 Path(mapped_runner.__file__),
                 mapped_runner.NODE_REPORTER if verify_plan.NODE in by_kind else None,
-                Path(mapped_runner.__file__).parent
-                / "_verify_plugins/harness_mapped_pytest.py"
-                if verify_plan.PYTEST in by_kind
-                else None,
+                Path(mapped_runner.__file__).parent / "_verify_plugins/harness_mapped_pytest.py" if verify_plan.PYTEST in by_kind else None,
             ):
                 if path and path.is_relative_to(repo):
                     names.add(path.relative_to(repo).as_posix())
@@ -672,21 +556,13 @@ def _local_key(
     approvals: dict[Path, ApprovedSettings],
     inputs: Observation,
 ) -> str:
-    """Bind local steps to explicit files and the requirements checked at recording."""
     members: Row = {}
     for repo, approval in approvals.items():
         files = inputs[repo]
-        if approval.issue not in ("", "unborn") or any(
-            value in (_UNREADABLE, _BATCH_FAILED) for value in files.values()
-        ):
+        if approval.issue not in ("", "unborn") or any(value in (_UNREADABLE, _BATCH_FAILED) for value in files.values()):
             return ""
         owner = repo.relative_to(ws).as_posix()
-        # A committed line without a settings file still requires the default runner.
-        requirements = (
-            _effective_digest(approval.policy, owner, grouped[repo])
-            if approval.policy
-            else bool(approval.revision)
-        )
+        requirements = _effective_digest(approval.policy, owner, grouped[repo]) if approval.policy else bool(approval.revision)
         members[owner] = (files, requirements)
     return _digest(members)
 
@@ -709,15 +585,9 @@ def local_steps_match(
     return key == _local_key(ws, grouped, approved_settings(ws, list(grouped)), inputs)
 
 
-def _effective_digest(
-    policy: verify_policy.VerifyPolicy, owner: str, targets: list[str]
-) -> str:
-    """Compare only declarations for this member and these paths."""
+def _effective_digest(policy: verify_policy.VerifyPolicy, owner: str, targets: list[str]) -> str:
     prefix = "" if owner == "." else owner + "/"
-    mapping = {
-        source: sorted(set(policy.mappings.get(prefix + source, ())))
-        for source in targets
-    }
+    mapping = {source: sorted(set(policy.mappings.get(prefix + source, ()))) for source in targets}
     return _digest([mapping, policy.commands.get(owner, {})])
 
 
@@ -729,7 +599,6 @@ def _requirement_gap(
     choices: dict[str, set[str]],
     batches: list[Batch],
 ) -> str:
-    """Extra checks are welcome. Each required file must cover its own source."""
     policy = approved.policy
     if not policy:
         if approved.revision and not approved.issue:
@@ -739,11 +608,7 @@ def _requirement_gap(
         return ""
     owner = member["owner"]
     deleted = set(member["targets"]) - files.keys()
-    targets = [
-        name
-        for name in member["targets"]
-        if member.get("check_deletions") or name not in deleted
-    ]
+    targets = [name for name in member["targets"] if member.get("check_deletions") or name not in deleted]
     required: dict[str, set[str]] = {}
     prefix = "" if owner == "." else owner + "/"
     for source in targets:
@@ -774,9 +639,7 @@ def _requirement_gap(
             return f"{approved.line} asks for {min(missing)!r} for {source!r}."
     actual = {kind: declaration for kind, _, declaration in batches}
     for kind, tests in zip(_RUNNERS, (selected.python, selected.node), strict=True):
-        if tests and actual.get(kind) != verify_plan.portable_runner(
-            owner, kind, policy
-        ):
+        if tests and actual.get(kind) != verify_plan.portable_runner(owner, kind, policy):
             return f"{approved.line} requires a different {kind} command for {owner!r}."
     return ""
 
@@ -799,7 +662,6 @@ def record(
     *,
     check_deletions: bool,
 ) -> Row:
-    """Keep local diagnostics separate from the inputs compared at close."""
     outside: set[str] = set()
     unbound: set[str] = set()
     without_tree: set[str] = set()
@@ -814,25 +676,17 @@ def record(
         owner = repo.relative_to(ws).as_posix()
         key = receipts.canonical_repo_key(repo, ws)
         tree = fingerprint.repo_trees.get(key)
-        if verify_inputs.without_git(repo) and all(
-            p.inputs.scope == "plain" for p in batch
-        ):
-            # There is nothing to compare these with. The repositories inside still have a tree.
+        if verify_inputs.without_git(repo) and all(p.inputs.scope == "plain" for p in batch):
             without_tree.update((Path(owner) / name).as_posix() for name in targets)
             continue
         if tree is None:
             return {"version": 1, "scope": "plain", "reason": "plain"}
         files = before[repo]
         deleted = {name for name in targets if files[name] is None}
-        selected_targets = [
-            name for name in targets if check_deletions or name not in deleted
-        ]
+        selected_targets = [name for name in targets if check_deletions or name not in deleted]
         if batch:
             start, end = batch[0].inputs, final[repo][0].inputs
-            outside.update(
-                (Path(owner) / n).as_posix()
-                for n in (start.files.keys() | end.files.keys()).difference(targets)
-            )
+            outside.update((Path(owner) / n).as_posix() for n in (start.files.keys() | end.files.keys()).difference(targets))
             for state in (start, end):
                 if state.issue:
                     detail = state.issue
@@ -860,8 +714,6 @@ def record(
             content=_digest(files),
             settings=_effective_digest(policy, owner, targets),
         )
-        # Keep the association needed to prove that a branch ran additional
-        # tests for these sources. The plan key binds both lists.
         member["selected"] = {name: sorted(tests) for name, tests in choices.items()}
         member["runners"] = {kind: declaration for kind, _, declaration in batches}
         approval = approvals[repo]
@@ -879,11 +731,7 @@ def record(
         for path, observed in files.items():
             if _BATCH_FAILED in (observed, after[repo][path]):
                 batch_failed = True
-            if (
-                observed in (_UNREADABLE, _BATCH_FAILED)
-                or observed != after[repo][path]
-                or observed != objects.get(path)
-            ):
+            if observed in (_UNREADABLE, _BATCH_FAILED) or observed != after[repo][path] or observed != objects.get(path):
                 unbound.add((Path(owner) / path).as_posix())
         members.append(member)
         if settings in ("", "unborn"):
@@ -894,16 +742,13 @@ def record(
             "version": 1,
             "scope": "unbound",
             "reason": "mismatch",
-            "local_key": _local_key(ws, grouped, approvals, before)
-            if not gap and not reuse_error and before == after
-            else "",
+            "local_key": _local_key(ws, grouped, approvals, before) if not gap and not reuse_error and before == after else "",
             "settings_issue": settings,
             "settings_gap": gap,
             "batch_failed": batch_failed,
             **_sample(unbound),
         }
     if without_tree:
-        # The paths also show that every repository of the run was compared before this was written.
         return {
             "version": 1,
             "scope": "plain",
@@ -919,18 +764,10 @@ def record(
         scope = "unknown"
     elif reuse_error:
         scope = "moved"
-        detail = (
-            "uncommitted files changed during the run"
-            if movement
-            else "repository head changed during the run"
-        )
+        detail = "uncommitted files changed during the run" if movement else "repository head changed during the run"
     elif outside:
         scope = "local"
-        detail = (
-            "settings comparison did not establish a match"
-            if settings
-            else "uncommitted files present during the run"
-        )
+        detail = "settings comparison did not establish a match" if settings else "uncommitted files present during the run"
     sample = _sample(outside | movement)
     if settings and ".harness.toml" not in sample["paths"]:
         sample["paths"][-1] = ".harness.toml"
@@ -942,13 +779,7 @@ def record(
         "settings_gap": gap,
         "members": members,
         "detail": detail,
-        "surroundings": _digest(
-            [
-                (p.inputs.scope, p.inputs.digest)
-                for batch in plans.values()
-                for p in batch
-            ]
-        ),
+        "surroundings": _digest([(p.inputs.scope, p.inputs.digest) for batch in plans.values() for p in batch]),
         **sample,
     }
 
@@ -960,32 +791,15 @@ def _array(value: object) -> list[Any]:
 
 
 def _precheck(row: Row, need: bool) -> str | None:
-    """Only historical rows with no current execution or scope may close as legacy."""
     raw: object = row.get("steps")
-    if (
-        not row.get("ok")
-        or not isinstance(raw, list)
-        or not all(isinstance(s, dict) for s in cast(list[object], raw))
-    ):
+    if not row.get("ok") or not isinstance(raw, list) or not all(isinstance(s, dict) for s in cast(list[object], raw)):
         return NO_TESTS
     steps = cast(list[Row], raw)
     plan = row.get("proof_plan")
     if plan is None:
-        if any(
-            "execution" in s
-            or "reuse_error" in s
-            or "input_note" in s
-            or str(s.get("plan_hash", "")).startswith("mapped-")
-            for s in steps
-        ):
+        if any("execution" in s or "reuse_error" in s or "input_note" in s or str(s.get("plan_hash", "")).startswith("mapped-") for s in steps):
             return UNBOUND
-        if need and not (
-            row.get("run_tests")
-            and any(
-                s.get("ok") is True and "test" in str(s.get("name", "")).lower()
-                for s in steps
-            )
-        ):
+        if need and not (row.get("run_tests") and any(s.get("ok") is True and "test" in str(s.get("name", "")).lower() for s in steps)):
             return NO_TESTS
         return LEGACY
     if isinstance(plan, dict) and cast(Row, plan).get("reason") == GIT_UNAVAILABLE:
@@ -1001,7 +815,6 @@ def _precheck(row: Row, need: bool) -> str | None:
         return "" if cast(Row, plan).get("scope") == "untested" else UNBOUND
     if cast(Row, plan).get("scope") not in ("tree", "local", "moved", "unknown"):
         return UNBOUND
-    # Without them nothing was compared, whatever the rest of the plan says.
     return None if cast(Row, plan).get("members") else UNBOUND
 
 
@@ -1024,13 +837,7 @@ def _members(row: Row, keys: dict[str, str]) -> list[Row]:
             raise ValueError
         for path in [*paths, *bound]:
             p = Path(path)
-            if (
-                p.is_absolute()
-                or not p.parts
-                or p.as_posix() != path
-                or ".." in p.parts
-                or "\0" in path
-            ):
+            if p.is_absolute() or not p.parts or p.as_posix() != path or ".." in p.parts or "\0" in path:
                 raise ValueError
         names.extend((Path(owner) / path).as_posix() for path in paths)
     if (
@@ -1047,10 +854,7 @@ def _candidates(member: Row, policy: verify_policy.VerifyPolicy) -> set[str]:
     tests: set[str] = set()
     for source in member["targets"]:
         tests.update(verify.test_candidates(source))
-        tests.update(
-            path.removeprefix(prefix)
-            for path in policy.mappings.get(prefix + source, ())
-        )
+        tests.update(path.removeprefix(prefix) for path in policy.mappings.get(prefix + source, ()))
     return (
         set(member["targets"])
         | set(member["inputs"])
@@ -1061,19 +865,9 @@ def _candidates(member: Row, policy: verify_policy.VerifyPolicy) -> set[str]:
     )
 
 
-def _inventory(
-    repo: Path, requests: dict[str, set[str]]
-) -> dict[str, dict[str, Object]]:
-    """One NUL-framed request per object store, including all requested trees."""
-    pairs = [
-        (tree, name)
-        for tree, paths in requests.items()
-        for name in ("", *sorted(paths))
-    ]
-    keys = [
-        tree.encode() + (b":" + os.fsencode(name) if name else b"")
-        for tree, name in pairs
-    ]
+def _inventory(repo: Path, requests: dict[str, set[str]]) -> dict[str, dict[str, Object]]:
+    pairs = [(tree, name) for tree, paths in requests.items() for name in ("", *sorted(paths))]
+    keys = [tree.encode() + (b":" + os.fsencode(name) if name else b"") for tree, name in pairs]
     response = parity.read(
         repo,
         "cat-file",
@@ -1092,12 +886,7 @@ def _inventory(
         if not name:
             if oid == tree and kind == "tree":
                 result[tree] = {}
-        elif (
-            tree in result
-            and kind == "blob"
-            and mode in ("100644", "100755")
-            and OID.fullmatch(oid)
-        ):
+        elif tree in result and kind == "blob" and mode in ("100644", "100755") and OID.fullmatch(oid):
             result[tree][name] = (mode, oid)
     return result
 
@@ -1107,7 +896,6 @@ def _with_extras(
     choices: dict[str, set[str]],
     batches: list[Batch],
 ) -> tuple[dict[str, set[str]], list[Batch]]:
-    """Replay the recorded assignment only if it includes every live obligation."""
     stored: dict[str, list[str]] = member.get("selected", {})
     runners: dict[str, str] = member.get("runners", {})
     if (
@@ -1118,16 +906,10 @@ def _with_extras(
         return choices, batches
     owner = member["owner"]
     prefix = "" if owner == "." else owner + "/"
-    names = sorted(
-        {test.removeprefix(prefix) for group in stored.values() for test in group}
-    )
+    names = sorted({test.removeprefix(prefix) for group in stored.values() for test in group})
     actual: list[Batch] = []
     for kind in _RUNNERS:
-        tests = [
-            name
-            for name in names
-            if name.endswith(".py") == (kind == verify_plan.PYTEST)
-        ]
+        tests = [name for name in names if name.endswith(".py") == (kind == verify_plan.PYTEST)]
         if tests:
             actual.append((kind, tests, runners[kind]))
     return {name: set(tests) for name, tests in stored.items()}, actual
@@ -1145,14 +927,8 @@ def _check(
     for member in members:
         owner, tree = member["owner"], member["tree"]
         files = inventory[owner, tree]
-        # A deletion is an observed absence in the tree. It remains in the
-        # input digest, but must not be reintroduced into test selection.
         deleted = set(member["targets"]) - files.keys()
-        targets = [
-            name
-            for name in member["targets"]
-            if member.get("check_deletions") or name not in deleted
-        ]
+        targets = [name for name in member["targets"] if member.get("check_deletions") or name not in deleted]
         choices: dict[str, set[str]] = {}
         try:
             selected = verify.select_tests(
@@ -1170,16 +946,11 @@ def _check(
             raise
         batches = [
             (kind, tests, verify_plan.portable_runner(owner, kind, policy))
-            for kind, tests in zip(
-                _RUNNERS, (selected.python, selected.node), strict=True
-            )
+            for kind, tests in zip(_RUNNERS, (selected.python, selected.node), strict=True)
             if tests
         ]
         authority = approved[ws / owner]
-        if (
-            authority.policy
-            and _plan_key(owner, targets, choices, batches) != member["plan"]
-        ):
+        if authority.policy and _plan_key(owner, targets, choices, batches) != member["plan"]:
             choices, batches = _with_extras(member, choices, batches)
         if _plan_key(owner, targets, choices, batches) != member["plan"]:
             return CHANGED
@@ -1191,12 +962,8 @@ def _check(
         if gap:
             return _PolicyDifference(gap)
         if authority.policy is None and not authority.issue:
-            # Older receipts predate path-scoped digests. Accept an unchanged
-            # canonical digest but do not infer equality from a missing one.
             if "settings" in member:
-                if member["settings"] != _effective_digest(
-                    policy, owner, member["targets"]
-                ):
+                if member["settings"] != _effective_digest(policy, owner, member["targets"]):
                     return CHANGED
             elif row["proof_plan"].get("settings_digest") != settings_digest(policy):
                 return CHANGED
@@ -1240,9 +1007,7 @@ def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
         return {}
     ws = ws.resolve()
     roots = {p.relative_to(ws).as_posix(): p for p in radar.discover_repos(ws)}
-    keys = {
-        owner: receipts.canonical_repo_key(repo, ws) for owner, repo in roots.items()
-    }
+    keys = {owner: receipts.canonical_repo_key(repo, ws) for owner, repo in roots.items()}
     results: dict[Key, str] = {}
     pending: dict[Key, tuple[Row, list[Row]]] = {}
     for row, need in asks:
@@ -1279,7 +1044,6 @@ def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
             unavailable.add(owner)
             continue
         except ValueError:
-            # Missing or incomplete object data cannot be replaced by working files.
             objects = {}
         inventory.update({(owner, tree): files for tree, files in objects.items()})
     for key, (row, members) in pending.items():
@@ -1302,11 +1066,7 @@ def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
             and OID.fullmatch(previous.removeprefix(_SETTINGS_VERSION))
             and previous != current
         ]
-        different = {
-            repo
-            for repo, choice in approved.items()
-            if choice.policy and settings_digest(choice.policy) != current
-        }
+        different = {repo for repo, choice in approved.items() if choice.policy and settings_digest(choice.policy) != current}
         for key in changed:
             if any(roots[m["owner"]] in different for m in pending[key][1]):
                 results[key] = POLICY_DIRTY

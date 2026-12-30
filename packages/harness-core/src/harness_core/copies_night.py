@@ -1,0 +1,58 @@
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Final, Literal
+
+from harness_core import copies, copies_text, history_state, paths
+from harness_core.errors import HarnessError
+from harness_core.installation import runs_from_installed
+from harness_core.user_timer import Timer, environment, quoted
+
+__all__ = ["apply", "failed", "last", "timer", "units"]
+
+_NIGHTLY: Final = Timer("copies", "# Written by the harness. A change here is overwritten.")
+_AFTER: Final = timedelta(minutes=5)
+
+
+def failed(state: dict[str, Any]) -> bool:
+    tried = state["repos"].values()
+    return bool(tried) and all(one["trouble"] for one in tried)
+
+
+def units() -> dict[str, str]:
+    config, chosen = paths.resolve(), history_state.settings()
+    harness = config.home / ".local/bin/harness"
+    at = datetime.combine(datetime.min, chosen.nightly) + _AFTER
+    service = (
+        f"{_NIGHTLY.mark}\n[Unit]\nDescription=Harness: copy the unfinished work\nAfter=harness-history.service\n"
+        "# A held machine ends the run with 75: again after 20 minutes, three times.\n"
+        "StartLimitIntervalSec=12h\nStartLimitBurst=4\n\n[Service]\nType=oneshot\n"
+        f"ExecStart={quoted(str(harness))} copies write --gives-way\n{environment()}"
+        "Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax=4G\n"
+        "TimeoutStartSec=6h\n"
+        "Restart=on-failure\nRestartSec=20min\nRestartPreventExitStatus=1 2\n"
+    )
+    timer = (
+        f"{_NIGHTLY.mark}\n[Unit]\nDescription=Harness: copy the unfinished work every night\n\n"
+        f"[Timer]\nOnCalendar=*-*-* {at:%H:%M}:00 {chosen.zone.key}\nPersistent=true\n\n"
+        "[Install]\nWantedBy=timers.target\n"
+    )
+    return {_NIGHTLY.service: service, _NIGHTLY.timer: timer}
+
+
+def timer() -> Literal["none", "old", "elsewhere", "off", "ok"]:
+    return _NIGHTLY.state(units())
+
+
+def apply() -> None:
+    if not runs_from_installed(paths.resolve(), Path(__file__)):
+        raise HarnessError("copies_not_installed")
+    _NIGHTLY.apply(units())
+
+
+def last(config: paths.HarnessPaths) -> str:
+    try:
+        with (copies.folder(config) / copies_text.LIST).open() as text:
+            when, what = text.readline().strip(), text.readline().strip()
+    except OSError, ValueError:
+        return ""
+    return f"{when}. {what}" if when and what else ""

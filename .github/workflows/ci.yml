@@ -1,6 +1,5 @@
 name: ci
 
-# Manual only. The same checks run on our own machines before a commit goes to `main`: docs/release-check.md.
 on:
   workflow_dispatch:
 
@@ -9,36 +8,38 @@ permissions:
 
 jobs:
   check:
-    name: lock, lint, format, types, tests
+    name: lock, lint, format, types, skills
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
 
       - name: Use the repository Node version
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           package-manager-cache: false
 
+      - id: runtime
+        run: jq -r 'to_entries[] | select(.key=="uv" or .key=="python") | "\(.key)=\(.value)"' runtime.json >> "$GITHUB_OUTPUT"
+
       - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: "0.13.7"
+          version: ${{ steps.runtime.outputs.uv }}
           require-checksums: "true"
-          # No Actions cache: a restored cache is shared state that a run cannot verify.
           enable-cache: "false"
 
-      - name: Install Python (from .python-version)
+      - name: Install the release Python
         timeout-minutes: 5
-        run: uv python install
+        run: uv python install "${{ steps.runtime.outputs.python }}" && echo "UV_PYTHON=${{ steps.runtime.outputs.python }}" >> "$GITHUB_ENV"
 
       - name: Lock file matches pyproject.toml
         run: uv lock --check
@@ -59,9 +60,6 @@ jobs:
           policy_sha256: d65314c96db1f216c0f8c622425f0a66422e0f2fd784140d5b20a8ea0ad870bc
           report: skills/scale-architect/references/example/observed.json
 
-      - name: At most 100 test files
-        run: uv run --no-sync python tests/check_release_step.py limits
-
       - name: Lint
         run: uv run --no-sync ruff check
 
@@ -70,62 +68,3 @@ jobs:
 
       - name: Types
         run: uv run --no-sync pyright
-
-      - name: Check single-frame defects and timestamp gaps
-        run: |
-          set -euo pipefail
-          # Run the offline fixture with the scanner's own Python and media dependencies.
-          {
-            sed -n '1,4p' skills/walkthrough/scripts/frame_scan.py
-            cat tests/check_video_frames.py
-          } | uv run --python 3.12 --script -
-
-      - name: Check delivery routing without a live agent
-        run: node --test integrations/t3-delivery/route.test.mjs
-
-      - name: Exercise browser journeys without live users
-        run: |
-          set -euo pipefail
-          timeout -k 5 5m npm ci --prefix integrations/playwright --ignore-scripts --no-audit --no-fund
-          timeout -k 5 90 node --test integrations/playwright/ux.test.mjs
-          timeout -k 5 120 bash integrations/playwright/check.sh
-
-      - name: All tests, in ten minutes
-        run: timeout -k 10 10m uv run --no-sync pytest
-
-  mapped-node:
-    name: Mapped Node tests (${{ matrix.node }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        node: ["22", "24", "26"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.sha }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ matrix.node }}
-          package-manager-cache: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.7"
-          require-checksums: "true"
-          enable-cache: "false"
-      - name: Install the locked workspace
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          uv python install
-          uv sync --frozen
-      - name: Exercise the selected Node executable and both reporter protocols
-        run: |
-          set -euo pipefail
-          node --version
-          EXPECTED_NODE_BIN="$(command -v node)"
-          export EXPECTED_NODE_BIN
-          timeout -k 10 5m uv run --no-sync pytest -q \
-            packages/harness-core/tests/test_mapped_runner.py

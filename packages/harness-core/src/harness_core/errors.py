@@ -1,21 +1,3 @@
-"""Value-free errors: one error type, one errno mapping and one renderer that never prints a value.
-
-Every log line, hook error, `doctor --json` field and tool result made from an error carries only:
-
-- a code, ``<area>_<what>`` (for example ``journal_write_short``);
-- an optional rule id (for example ``R04``);
-- paths, shown only relative to known roots: ``<project>:rel``, ``$STATE/rel``, ``$HOME/rel``;
-- enum-like detail tokens (errno names, reasons, counts).
-
-It never carries raw exception text, which can hold a value. A path under no known root is shown as
-``<path:xxxxxxxx>``: an HMAC-SHA256 of the path, keyed by a random per-install salt, so the token is stable on one
-machine for correlation but cannot be dictionary-checked anywhere else. Without the salt it is ``<path:redacted>``,
-never an unkeyed hash.
-
-`render`, `to_dict` and `value_free_main` never raise, whatever the state of the process or the exception. They never
-read an exception's message, ``args``, notes, cause or context.
-"""
-
 import errno as _errno
 import hashlib
 import hmac
@@ -41,20 +23,16 @@ __all__ = [
     "Roots",
     "os_error",
     "path_key",
-    "path_key_status",
     "relativise",
     "render",
-    "to_dict",
+    "store_unavailable",
     "value_free_main",
 ]
 
 type Detail = int | float | bool | str
-"""A detail value: a number, a flag, or an enum-like token matching ``[A-Za-z0-9_.:-]{1,64}``."""
 
 
 class Root(NamedTuple):
-    """A known root for value-free paths. ``token`` is ``$NAME`` (shown as ``$NAME/rel``) or a project id (``id:rel``)."""
-
     token: str
     path: str
 
@@ -78,12 +56,10 @@ _FALLBACK_LINE: Final = "error code=internal_error"
 
 
 def _ok(value: object, pattern: re.Pattern[str]) -> TypeGuard[str]:
-    """True only for an exact ``str`` (not a subclass) that fully matches ``pattern``."""
     return type(value) is str and pattern.fullmatch(value) is not None
 
 
 def _detail_value(value: object) -> Detail:
-    """Keep a detail value only if it cannot carry free text; anything else becomes ``redacted``."""
     kind = type(value)
     if kind is bool:
         return cast(bool, value)
@@ -98,7 +74,6 @@ def _detail_value(value: object) -> Detail:
 
 
 def _clean_detail(detail: object) -> dict[str, Detail]:
-    """Validate detail keys and values. Bad keys are dropped and counted, so a value can never hide in a key."""
     clean: dict[str, Detail] = {}
     if not isinstance(detail, Mapping):
         return clean
@@ -114,7 +89,6 @@ def _clean_detail(detail: object) -> dict[str, Detail]:
 
 
 def _fspath(value: object) -> str | None:
-    """A path object as text, or ``None``. Never raises."""
     try:
         if isinstance(value, str):
             return value
@@ -131,17 +105,6 @@ def _fspath(value: object) -> str | None:
 
 
 class HarnessError(Exception):
-    """The one harness error. Its text is always value-free: ``str()`` and ``repr()`` are `render`.
-
-    ``code`` matches ``[a-z][a-z0-9_]{2,63}`` and is ``<area>_<what>``. ``rule`` is a rule id such as ``R04`` or
-    ``R12``. ``paths`` are kept raw (`raw_paths`) and only ever shown relativised. ``detail`` keys match
-    ``[a-z][a-z0-9_]{0,31}``; values are numbers, flags or enum-like tokens. Any other string becomes ``redacted``,
-    so detail must never be used for names or messages.
-
-    Raise it ``from None`` when wrapping another exception: Python's own traceback printer shows the cause's text.
-    Entry points run under `value_free_main`, which prints only `render`.
-    """
-
     code: str
     rule: str | None
     detail: dict[str, Detail]
@@ -170,7 +133,6 @@ class HarnessError(Exception):
 
     @property
     def raw_paths(self) -> tuple[str, ...]:
-        """The paths as given. For programs only (a fix hint, a test); never print them: use `render`."""
         return self._raw_paths
 
     def __str__(self) -> str:
@@ -226,7 +188,7 @@ def _errno_name(number: int | None) -> str | None:
         return None
     try:
         name = _errno.errorcode.get(number, f"E{number}")
-    except ValueError:  # over the decimal digit limit
+    except ValueError:
         return _REDACTED
     return name if _ok(name, _TOKEN_RE) else _REDACTED
 
@@ -247,8 +209,6 @@ def os_error(
     rule: str | None = None,
     detail: Mapping[str, object] | None = None,
 ) -> HarnessError:
-    """Map an `OSError` (or any exception) to ``<area>_no_space``, ``_permission_denied``, ``_not_found``,
-    ``_unsafe`` or ``_io_error``. Keeps only the errno name and the class name, never ``strerror`` or a filename."""
     safe_area = area if _ok(area, _AREA_RE) else "unknown"
     number = _errno_number(exc)
     errno_name = _errno_name(number)
@@ -265,17 +225,10 @@ def os_error(
 
 
 class KeyStatus(NamedTuple):
-    """Why path tokens look the way they do, for ``doctor``. ``state`` is one of ``ok``, ``not_created`` (nothing
-    tried yet in this process), ``unreadable``, ``unsafe``, ``create_failed`` or ``paths_unavailable``; ``errno`` is the
-    errno name when there is one."""
-
     state: str
     errno: str | None = None
 
 
-# The key is cached for the process once loaded. A failure is cached for KEY_RETRY_S, so a permanent failure costs
-# one attempt a minute instead of an import and a salt creation on every render. No lock: concurrent first loads agree,
-# because the salt is created by an exclusive link and then read back.
 KEY_RETRY_S: Final = 60.0
 _monotonic: Callable[[], float] = time.monotonic
 _key_cache: bytes | None = None
@@ -288,29 +241,16 @@ def _errno_status(state: str, exc: OSError) -> KeyStatus:
 
 
 def _read_salt(path: str) -> tuple[bytes | None, KeyStatus]:
-    """Read the salt only if it is a 32-byte regular file, owned by us, mode 0600, not a symlink."""
-    flags = (
-        os.O_RDONLY
-        | os.O_NOFOLLOW
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-    )
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:
         return None, KeyStatus("not_created")
     except OSError as exc:
-        return None, _errno_status(
-            "unsafe" if exc.errno == _errno.ELOOP else "unreadable", exc
-        )
+        return None, _errno_status("unsafe" if exc.errno == _errno.ELOOP else "unreadable", exc)
     try:
         info = os.fstat(fd)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) != 0o600
-            or info.st_size != SALT_BYTES
-        ):
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size != SALT_BYTES:
             return None, KeyStatus("unsafe")
         data = os.read(fd, SALT_BYTES + 1)
     except OSError as exc:
@@ -323,7 +263,7 @@ def _read_salt(path: str) -> tuple[bytes | None, KeyStatus]:
 
 
 def _harness_paths() -> HarnessPaths:
-    from harness_core import paths  # lazy: paths imports this module
+    from harness_core import paths
 
     return paths.resolve()
 
@@ -338,7 +278,7 @@ def _load_key() -> tuple[bytes | None, KeyStatus]:
     if status.state != "not_created":
         return key, status
     try:
-        from harness_core import files  # lazy: files imports this module
+        from harness_core import files
 
         files.ensure_private_dir(harness.salt_file.parent, base=harness.state)
         files.atomic_write(salt, os.urandom(SALT_BYTES), mode=0o600, replace=False)
@@ -351,10 +291,6 @@ def _load_key() -> tuple[bytes | None, KeyStatus]:
 
 
 def path_key() -> bytes | None:
-    """The per-install HMAC key for path tokens, created lazily as ``<state>/salt`` (32 random bytes, 0600).
-
-    Created with an exclusive link, so concurrent first users agree on one salt. Returns ``None`` (paths then show as
-    ``<path:redacted>``) if the salt cannot be read or created; `path_key_status` says why. Never raises."""
     global _key_cache, _key_status, _key_failed_at
     if _key_cache is not None:
         return _key_cache
@@ -371,13 +307,6 @@ def path_key() -> bytes | None:
         return key
     except Exception:
         return None
-
-
-def path_key_status(*, load: bool = True) -> KeyStatus:
-    """The last outcome of loading the path key (loading it first unless ``load=False``). Never raises."""
-    if load:
-        path_key()
-    return _key_status
 
 
 def _default_roots() -> Roots:
@@ -402,7 +331,6 @@ def _join(token: str, rel: str) -> str:
 
 
 def _under(path: str, root: str) -> str | None:
-    """The path relative to root, ``""`` for the root itself, or ``None``. Compares whole components."""
     if not root or not os.path.isabs(root):
         return None
     root = os.path.normpath(root)
@@ -412,18 +340,12 @@ def _under(path: str, root: str) -> str | None:
     return path[len(prefix) :] if path.startswith(prefix) else None
 
 
-def relativise(
-    path: str | os.PathLike[str], roots: Roots, *, key: bytes | None = None
-) -> str:
-    """Show a path relative to the longest matching root: ``id:rel``, ``$NAME/rel``. Under no root, an HMAC token
-    ``<path:xxxxxxxx>`` when ``key`` is given, else ``<path:redacted>``. Never raises."""
+def relativise(path: str | os.PathLike[str], roots: Roots, *, key: bytes | None = None) -> str:
     try:
         text = _fspath(path)
         if not text:
             return "<path:redacted>"
-        absolute = os.path.normpath(
-            text if os.path.isabs(text) else os.path.join(os.getcwd(), text)
-        )
+        absolute = os.path.normpath(text if os.path.isabs(text) else os.path.join(os.getcwd(), text))
         candidates = [absolute]
         real = os.path.realpath(absolute)
         if real != absolute:
@@ -431,9 +353,7 @@ def relativise(
         valid: list[Root] = []
         for root in roots:
             token, root_path = cast(tuple[object, object], root)
-            if (_ok(token, _DOLLAR_TOKEN_RE) or _ok(token, _PROJECT_TOKEN_RE)) and type(
-                root_path
-            ) is str:
+            if (_ok(token, _DOLLAR_TOKEN_RE) or _ok(token, _PROJECT_TOKEN_RE)) and type(root_path) is str:
                 valid.append(Root(token, root_path))
         valid.sort(key=lambda root: len(root.path), reverse=True)
         for candidate in candidates:
@@ -443,20 +363,15 @@ def relativise(
                     return _join(root.token, rel)
         if key is None:
             return "<path:redacted>"
-        digest = hmac.new(
-            key, absolute.encode("utf-8", "surrogateescape"), hashlib.sha256
-        ).hexdigest()
+        digest = hmac.new(key, absolute.encode("utf-8", "surrogateescape"), hashlib.sha256).hexdigest()
         return f"<path:{digest[:8]}>"
     except Exception:
         return "<path:redacted>"
 
 
 def _harness_fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, str]]:
-    # Every attribute is re-validated here: they are public and may have been changed after construction.
     code: object = getattr(exc, "code", None)
-    fields: list[tuple[str, str]] = [
-        ("code", code if _ok(code, _CODE_RE) else "invalid_error_code")
-    ]
+    fields: list[tuple[str, str]] = [("code", code if _ok(code, _CODE_RE) else "invalid_error_code")]
     rule: object = getattr(exc, "rule", None)
     if rule is not None:
         fields.append(("rule", rule if _ok(rule, _RULE_RE) else _REDACTED))
@@ -468,9 +383,7 @@ def _harness_fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, 
             fields.append(
                 (
                     "path",
-                    relativise(item, known, key=key)
-                    if type(item) is str
-                    else "<path:redacted>",
+                    relativise(item, known, key=key) if type(item) is str else "<path:redacted>",
                 )
             )
     for name, value in _clean_detail(getattr(exc, "detail", None)).items():
@@ -486,21 +399,27 @@ def _value_text(value: Detail) -> str:
     if type(value) is int:
         try:
             return str(value)
-        except ValueError:  # over the int-to-str digit limit
+        except ValueError:
             return _REDACTED
     if type(value) is float:
         return f"{value:.6g}"
     return value if _ok(value, _TOKEN_RE) else _REDACTED
 
 
+def store_unavailable(exc: BaseException) -> bool:
+    import sqlite3
+
+    return issubclass(type(exc), sqlite3.Error) and getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_CANTOPEN
+
+
 def _fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, str]]:
-    kind = type(
-        exc
-    )  # never `isinstance`: it reads `__class__`, which an exception may override to raise
+    kind = type(exc)
     if issubclass(kind, HarnessError):
         return _harness_fields(exc, roots)
     if issubclass(kind, KeyboardInterrupt):
         return [("code", "interrupted")]
+    if store_unavailable(exc):
+        return [("code", "store_unavailable"), ("action", "check_file_access")]
     fields: list[tuple[str, str]] = [
         ("code", "internal_error"),
         ("class", _class_name(exc)),
@@ -520,34 +439,10 @@ def _fields(exc: BaseException, roots: Roots | None) -> list[tuple[str, str]]:
 
 
 def render(exc: BaseException, *, roots: Roots | None = None) -> str:
-    """One value-free line for any exception: ``error code=<code>[ rule=..][ path=..][ key=value..]``.
-
-    `HarnessError` gives its fields. Any other exception gives ``code=internal_error class=<Class>``, plus
-    ``errno=<NAME>`` for an `OSError` and ``count=N`` for an exception group. ``roots`` default to the harness's own
-    (`paths.HarnessPaths.roots`); pass project roots to show ``<project>:rel``. Never raises."""
     try:
-        return "error " + " ".join(
-            f"{name}={value}" for name, value in _fields(exc, roots)
-        )
+        return "error " + " ".join(f"{name}={value}" for name, value in _fields(exc, roots))
     except BaseException:
         return _FALLBACK_LINE
-
-
-def to_dict(exc: BaseException, *, roots: Roots | None = None) -> dict[str, object]:
-    """The same fields as `render`, as a dict for ``doctor --json``. Paths are a list. Never raises."""
-    try:
-        result: dict[str, object] = {}
-        found_paths: list[str] = []
-        for name, value in _fields(exc, roots):
-            if name == "path":
-                found_paths.append(value)
-            else:
-                result[name] = value
-        if found_paths:
-            result["paths"] = found_paths
-        return result
-    except BaseException:
-        return {"code": "internal_error"}
 
 
 def _write(stream: TextIO | None, line: str) -> None:
@@ -559,14 +454,7 @@ def _write(stream: TextIO | None, line: str) -> None:
         pass
 
 
-def value_free_main(
-    main: Callable[[], int | None], *, stream: TextIO | None = None
-) -> int:
-    """Run an entry point so that only `render` output can reach the terminal.
-
-    Returns ``main()``'s exit status (``None`` is 0). Any exception prints one `render` line to ``stream`` (default
-    stderr) and returns 1. Ctrl-C returns 130. A return or SystemExit status outside 0 through 255
-    (including a message) gives 1, so a failure can never wrap to success. Never raises."""
+def value_free_main(main: Callable[[], int | None], *, stream: TextIO | None = None) -> int:
     try:
         status: object = main()
     except SystemExit as stop:

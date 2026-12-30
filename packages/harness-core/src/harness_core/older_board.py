@@ -1,0 +1,706 @@
+import json
+import re
+import time
+import uuid
+from collections import Counter, defaultdict
+from collections.abc import Collection, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from dataclasses import dataclass, field
+from functools import partial
+from itertools import batched, chain, count, islice, zip_longest
+from typing import Any, Final
+
+from harness_core import (
+    colophon_tickets,
+    desk,
+    neighbours,
+    neighbours_list,
+    older,
+    older_told,
+    pieces,
+    ticket_marks,
+    ticket_of,
+    ticket_shows,
+    ticket_writer,
+    who_hears,
+)
+from harness_core.colophon_tickets import TicketCallError
+from harness_core.neighbours import Row
+from harness_core.neighbours_list import digest
+from harness_core.older import (
+    FOUND,
+    GROUP,
+    LIVE,
+    NO,
+    NONE,
+    OLD,
+    WEIGHTS,
+    Fault,
+    Word,
+)
+from harness_core.threads import Address
+from harness_core.ticket_writer import BROKEN, FAULTS
+
+LABEL: Final = "older-faults"
+REST: Final = "Known faults that nobody has sorted yet"
+_REST: Final = re.compile(r"^(?:Older|Known) faults\b.*\bnobody has sorted yet(?:, part \d+)?$")
+MOST: Final = 25
+_GONE: Final = "was removed"
+_SUBJECT: Final = "Known faults that were there before the work in which somebody saw them"
+_OUTCOME: Final = "Every line is ticked, each because its repair is live or because it was no fault."
+_ABOUT: Final = (
+    "Each line below is one known fault, with its place and the day on which it happens. Whoever works here repairs the cause once. A line is "
+    "ticked by itself when a commit that names its number is live, or when somebody has said why it is no fault."
+)
+_LOOSE: Final = "These faults belong to no group yet. Whoever takes one looks here first for others with the same cause, and puts them into one ticket."
+_TITLE: Final = re.compile(rf"^(?:{'|'.join(WEIGHTS)}) (?:· |from a reading of )")
+_HOUR, _DAY = 3600, 86_400
+TRIES: Final = 4
+_KEEPS: Final = ("id", "kind", "title", "note", "state", "human_required", "proof_required", "evidence")
+
+
+@dataclass
+class Ticket:
+    key: str
+    row: Row
+    items: dict[str, Row]
+    was: dict[str, Fault]
+    now: dict[str, Fault]
+    after: set[str] = field(default_factory=set[str])
+
+    @classmethod
+    def of(cls, key: str, row: Row, items: Sequence[Row], open_: Mapping[str, Sequence[Any]]) -> Ticket:
+        its = [one for item in items if item["kind"] == "todo" and (one := older.read(item))]
+        was = {one.id: one._replace(weight=one.weight or "MEDIUM") for one in its}
+        now = was | {one.id: one._replace(weight=open_[one.id][0]) for one in its if not one.weight and one.id in open_}
+        now |= {id_: one._replace(how="", of="") for id_, one in now.items() if one.how == OLD and not one.done}
+        return cls(key, row, {one["id"]: one for one in items}, {**now} if row["category"] == "done" else was, now)
+
+    @property
+    def project(self) -> str:
+        return self.row.get("project") or self.key.rpartition("-")[0]
+
+    @property
+    def shut(self) -> bool:
+        return self.row["category"] == "done"
+
+    @property
+    def newest(self) -> tuple[bool, str, int]:
+        number = self.key.rpartition("-")[2]
+        return not self.shut, self.row.get("ended", ""), int(number) if number.isdecimal() else 0
+
+    def open(self) -> list[Fault]:
+        return [one for one in self.now.values() if not one.done]
+
+
+def bring(run: ticket_writer.Run, who: Mapping[str, Sequence[Address]]) -> None:
+    _Board(run, who).all()
+
+
+class _Board:
+    def __init__(self, run: ticket_writer.Run, who: Mapping[str, Sequence[Address]]) -> None:
+        self.run, self.state, self.now, self.who = run, run.state, run.now, who
+        self.row: Row = run.kept.setdefault(FAULTS, {})
+        for name in ("had", "tickets", "names", "called", "off", "bad", "ended", "named", "open", "who", "past"):
+            self.row.setdefault(name, {})
+        self.parts = older.parts(run.state, run.world)
+        self.projects: list[str] = run.place.get("projects", [])
+        self.there: dict[str, Ticket] = {}
+        self.on: dict[str, tuple[Ticket, str]] = {}
+        self.new: dict[str, tuple[Fault, Word]] = {}
+        self.last = digest(self.row)
+        self.setups: dict[str, Row] = {}
+        self.labels: dict[str, str] = {}
+        self.names: Sequence[Mapping[str, str]] = ()
+
+    def all(self) -> None:
+        words = [(key, word) for part in self.parts.values() for key, word in older.told(part).items() if key not in self.row["had"]]
+        words.sort(key=lambda one: (one[1].at, one[0]))
+        self.asks([word for _, word in words])
+        for _ in range(TRIES):
+            if self.round(words):
+                break
+        if any(one.now != one.was for one in self.there.values()):
+            self.begins()
+        self.ends()
+        self.tells()
+        self.row.pop("trouble", None)
+        self.notes()
+        self.nobody()
+        self.saves()
+
+    def asks(self, words: Sequence[Word]) -> None:
+        known: Row = self.row["tickets"]
+        if not 0 <= self.now - self.row.get("asked", 0) < _HOUR:
+            self.row["called"] = {}
+            for repo, root in self.run.repos.items():
+                self.label(repo, root.name, older.project(root) or self.called(root.name))
+            rows = self.lists(f"labels = {LABEL}")
+            rows |= self.named(({*known} or self.finds()) - rows.keys())
+            self.reads(rows)
+            self.row["tickets"], self.row["asked"] = rows, self.now
+        elif touched := self.run.touched & known.keys():
+            self.reads(self.named(touched))
+        wanted = {key for word in words for key in (word.ticket, self.piece(word)) if key}
+        if more := {key for key in wanted - self.row["tickets"].keys() if key.rpartition("-")[0] in self.projects}:
+            self.reads(self.named(more))
+
+    def finds(self) -> set[str]:
+        found: set[str] = set()
+        for project in self.projects:
+            lines = pieces._pages("delivery", "todos", "--project", project, of="todos")[0]  # pyright: ignore[reportPrivateUsage]
+            found |= {one["key"] for one in lines if _TITLE.match(one["title"])}
+        return found
+
+    def lists(self, asked: str) -> dict[str, Row]:
+        rows: list[Row] = colophon_tickets.call(["issue", "list", asked, "--all", "--limit", "200", "--json"], timeout=90)
+        return {
+            row["key"]: {
+                "version": row["version"],
+                "category": row["status_category"],
+                "summary": row["summary"],
+                "ref": row.get("client_ref") or "",
+                "group": LABEL in (row.get("labels") or ()),
+                "parent": row.get("parent") or "",
+                "ended": row.get("resolved_at") or "",
+            }
+            for row in rows
+        }
+
+    def named(self, keys: Collection[str]) -> dict[str, Row]:
+        found: dict[str, Row] = {}
+        for some in batched(sorted(keys), 100):
+            found |= self.lists(f"key in ({', '.join(some)})")
+        return found
+
+    def reads(self, rows: Mapping[str, Row]) -> None:
+
+        def items(key: str) -> tuple[list[Row], int]:
+            for n in range(TRIES):
+                try:
+                    return pieces._pages("work", "list", key, of="items")  # pyright: ignore[reportPrivateUsage]
+                except TicketCallError as exc:
+                    if "busy" not in exc.reason or n == TRIES - 1:
+                        raise
+                    time.sleep(1 + n)
+            raise AssertionError
+
+        asks = [key for key, row in rows.items() if self.lines(key).get("version") != row["version"]]
+        with ThreadPoolExecutor(2) as pool:
+            for some in batched(asks, 10):
+                for key, (its, version) in zip(some, pool.map(items, some), strict=True):
+                    there = {one["id"] for one in its}
+                    self.off(key, [one["id"] for one in self.lines(key).get("items", ()) if one["id"] not in there])
+                    self.run.kept[_name(key)] = {
+                        **self.lines(key),
+                        "version": version,
+                        "items": [{name: one[name] for name in _KEEPS if one.get(name)} for one in its],
+                    }
+                self.run.save(*map(_name, some))
+        self.row["tickets"] |= rows
+        self.saves()
+
+    def saves(self) -> None:
+        if (now := digest(self.row)) != self.last:
+            self.last = now
+            self.run.save(FAULTS)
+
+    def lines(self, key: str) -> Row:
+        return self.run.kept.get(_name(key), {})
+
+    def off(self, key: str, ids: Collection[str]) -> None:
+        if ids:
+            self.row["off"][key] = sorted({*self.row["off"].get(key, ()), *ids})
+
+    def begins(self) -> None:
+        self.there = {key: Ticket.of(key, row, self.lines(key).get("items", ()), self.row["open"]) for key, row in self.row["tickets"].items()}
+        names: dict[str, list[str]] = self.row["names"]
+        used = {old.repo for one in self.there.values() for old in one.now.values()}
+        labels = {name: self.label(names[name][0], name) for name in used & names.keys()}
+        for one in self.there.values():
+            for id_, old in one.now.items():
+                if (label := labels.get(old.repo, old.repo)) != old.repo:
+                    one.now[id_] = old._replace(repo=label)
+                    if one.shut:
+                        one.was[id_] = one.was[id_]._replace(repo=label)
+        lines = [(ticket, one) for ticket in self.there.values() for one in ticket.now.values()]
+        lines.sort(key=lambda at: (not (at[0].shut or at[1].done), at[0].newest))
+        self.on = {id_: (ticket, one.id) for ticket, one in lines for id_ in one.numbers}
+
+    def round(self, words: Sequence[tuple[str, Word]]) -> bool:
+        self.begins()
+        had: dict[str, float] = self.row["had"]
+        took = {key: self.takes(word) for key, word in words if key not in had}
+        later: set[str] = set()
+        self.mends()
+        bad: set[str] = set()
+        again = False
+        away = ""
+        for one in sorted(self.there.values(), key=lambda one: (bool(one.after), one.key)):
+            if one.now == one.was:
+                continue
+            name = one.project if one.row.get("new") else one.key
+            mine: Row = self.row["bad"].get(name, {})
+            if away or one.after & bad or self.now < mine.get("next", 0):
+                bad.add(one.key)
+                continue
+            try:
+                if one.row.get("new"):
+                    later |= {one.key} if any(its.done for its in one.now.values()) else set()
+                    self.opens(one)
+                    again = True
+                else:
+                    self.puts(one)
+                self.row["bad"].pop(name, None)
+            except BROKEN as exc:
+                bad.add(one.key)
+                if isinstance(exc, TicketCallError) and self.moved(one):
+                    again = True
+                    continue
+                self.run.fails(self.row["bad"].setdefault(name, {}), why := ticket_writer.reason(exc))
+                away = why if ticket_writer.unreachable(exc) else ""
+        had |= {
+            key: self.now
+            for key, word in words
+            if (its := took.get(key)) is not None and bad.isdisjoint(its) and (later.isdisjoint(its) or word.kind in (FOUND, GROUP))
+        }
+        separate = self.row.setdefault("separate", {})
+        for key, word in words:
+            if key in had and word.kind == FOUND:
+                repo = word.repo if older.separate(word) else ""
+                separate[word.id] = repo if separate.get(word.id, repo) == repo else ""
+        self.saves()
+        return not again
+
+    def moved(self, one: Ticket) -> bool:
+        if one.row.get("new"):
+            return False
+        before = self.lines(one.key).get("version")
+        try:
+            rows = self.named([one.key])
+            self.reads(rows)
+        except BROKEN:
+            return False
+        if not rows:
+            del self.row["tickets"][one.key]
+            return True
+        return rows[one.key]["version"] != before or rows[one.key]["category"] != one.row["category"]
+
+    def fault(self, word: Word) -> Fault:
+
+        def clean(text: str) -> str:
+            return self.run.clean({"repos": [word.repo]}, text)
+
+        its = (word.what, word.path, word.place, word.also, word.day, word.came)
+        what, path, place, also, day, came = map(clean, its)
+        return Fault(
+            word.id,
+            word.weight,
+            what,
+            self.label(word.repo, word.name),
+            path,
+            word.line,
+            place,
+            also,
+            day,
+            came,
+            self.piece(word),
+            clean(word.known),
+            word.base[:12],
+            by=self.by(word),
+        )
+
+    def by(self, word: Word) -> str:
+        hides = partial(self.run.private, {"repos": [word.repo]})
+        if not hides(word.by):
+            return word.by
+        name, *rest = word.by.rsplit(", ", 2)
+        nobody = "a reader with a private name"
+        said = ", ".join([nobody if hides(name) else name, *(part for part in rest if not hides(part))])
+        return nobody if hides(said) else said
+
+    def label(self, repo: str, name: str, project: str = "") -> str:
+        names: dict[str, list[str]] = self.row["names"]
+        name = " ".join(re.split(r"[\s,:]+", name))
+        if not repo or not name:
+            return ""
+        if repo not in self.labels:
+            hides, private = f"a repository {repo[:6]}", partial(self.run.private, {"repos": [repo]})
+            given = [label for label, (id_, _) in names.items() if id_ == repo] or [name if name not in names else f"{name} {repo[:6]}"]
+            self.labels[repo] = hides if hides in given or private(given[0]) else given[0]
+        label = self.labels[repo]
+        names[label] = [repo, project or (names[label][1] if label in names else "")]
+        return label
+
+    def project(self, word: Word) -> str:
+        if word.project in self.projects:
+            return word.project
+        if found := next((its[1] for its in self.row["names"].values() if its[0] == word.repo), ""):
+            return found
+        return self.called(word.project)
+
+    def called(self, name: str) -> str:
+        known: dict[str, str] = self.row["called"]
+        if name and name not in known:
+            self.names = self.names or colophon_tickets.list_projects()
+            known[name] = colophon_tickets.project_named([name], self.names)
+        return known.get(name, "")
+
+    def piece(self, word: Word) -> str:
+        if word.piece.isdigit() and (project := self.project(word)):
+            return f"{project}-{word.piece}"
+        return word.piece if ticket_of.KEY.fullmatch(word.piece) else ""
+
+    def takes(self, word: Word) -> set[str] | None:
+        if word.kind == FOUND:
+            return self.found(word)
+        if word.kind not in (NO, GROUP):
+            return None
+        if word.id not in self.on:
+            return set() if self.now - word.at > _DAY else None
+        ticket, id_ = self.on[word.id]
+        old = ticket.now[id_]
+        if ticket.shut or old.done:
+            return set()
+        if word.kind == NO:
+            ticket.now[id_] = old._replace(done=True, how=NONE, of=self.fault(word).what)
+            return {ticket.key}
+        to = self.group(ticket.project, word.group, word.cause) if word.group else self.there.get(word.ticket)
+        if not to or to.shut:
+            return set()
+        if all(one.id != id_ for one in to.open()):
+            to.now[id_] = old._replace(item="")
+        its = [one for one in self.there.values() if id_ in one.now and one is not to and not one.shut]
+        for one in its:
+            del one.now[id_]
+            one.after.add(to.key)
+        self.on |= dict.fromkeys(old.numbers, (to, id_))
+        return {to.key, *(one.key for one in its)}
+
+    def found(self, word: Word) -> set[str] | None:
+        if not (project := self.project(word)):
+            return None
+        one = self.fault(word)
+        for n in count():
+            one = one._replace(id=digest([word.id, n])[:8] if n else word.id)
+            if one.id not in self.on:
+                break
+            ticket, id_ = self.on[one.id]
+            old = ticket.now[id_]
+            if ticket.project != project and (not old.repo or old.repo != one.repo):
+                continue
+            if not old.done and not ticket.shut:
+                return self.again(ticket, old, one)
+            if old.how == NONE or one.base in ("", old.base):
+                return set()
+        for ticket in self.there.values():
+            if ticket.project == project and not ticket.shut and (old := next((old for old in ticket.open() if older.same(old, one)), None)):
+                return self.again(ticket, old, one)
+        ticket = self.there.get(word.ticket) or self.there.get(one.piece)
+        if not ticket or ticket.shut:
+            ticket = self.group(project, word.group, word.cause) if word.group else self.like(project, one)
+        ticket.now[one.id] = one
+        self.on[one.id] = ticket, one.id
+        if not word.told:
+            self.new[one.id] = one, word
+        return {ticket.key}
+
+    def again(self, ticket: Ticket, old: Fault, one: Fault) -> set[str]:
+        ids = ", ".join(dict.fromkeys((*old.numbers[1:], *({one.id} - {old.id}))))
+        ticket.now[old.id] = old._replace(ids=ids, weight=min(old.weight, one.weight, key=WEIGHTS.index))
+        self.on[one.id] = ticket, old.id
+        return {ticket.key}
+
+    def like(self, project: str, one: Fault) -> Ticket:
+        mine = [ticket for ticket in self.there.values() if ticket.row["group"] and ticket.project == project]
+        rest = {ticket.key for ticket in mine if _REST.match(ticket.row["summary"])}
+        its = sorted((ticket for ticket in mine if not ticket.shut), key=lambda ticket: (ticket.key in rest, ticket.key))
+        at = one.repo, one.path, one.place
+        near = (ticket for ticket in its if one.place and any((old.repo, old.path, old.place) == at for old in ticket.open()))
+        room = (ticket for ticket in its if ticket.key in rest and len(ticket.open()) < MOST)
+        return next(chain(near, room), None) or self.group(project, f"{REST}, part {len(rest) + 1}" if rest else REST, "")
+
+    def group(self, project: str, name: str, cause: str) -> Ticket:
+        name = older.cut(name, 200)
+        for n in count():
+            ref = older.line_id(f"{project}\n{name.casefold()}", n)
+            its = (one for one in self.there.values() if one.project == project and not one.shut)
+            if found := next((one for one in its if one.row["ref"] == ref or one.row["summary"].casefold() == name.casefold()), None):
+                return found
+            if all(one.row["ref"] != ref for one in self.there.values()):
+                row = {"new": True, "project": project, "summary": name, "cause": cause, "ref": ref, "group": True, "category": "todo"}
+                self.there[ref] = Ticket(ref, row, {}, {}, {})
+                return self.there[ref]
+        raise AssertionError
+
+    def mends(self) -> None:
+        live: Row = {id_: commit[:12] for part in reversed(self.parts.values()) for id_, commit in part.get("live", {}).items()}
+        for ticket in self.there.values():
+            for one in () if ticket.shut else ticket.open():
+                commit = next((live[id_] for id_ in one.numbers if id_ in live), one.of)
+                if commit != one.of:
+                    ticket.now[one.id] = one._replace(done=True, how=LIVE, of=commit)
+
+    def ops(self, one: Ticket) -> list[Row]:
+        found: list[Row] = []
+        for id_, new in one.now.items():
+            old = one.was.get(id_)
+            if new == old:
+                continue
+            title, note = older.said(new)
+            row = {"title": title, "note": note, "state": "done" if new.done else "open"}
+            off = self.row["off"].get(one.key, ())
+            number = new.item or next(x for n in count() if (x := older.line_id(id_, n)) not in off)
+            item = one.items.get(number, {})
+            if differs := {name: value for name, value in row.items() if item.get(name) != value}:
+                found.append({"id": number, "kind": "todo", **differs})
+        gone = (old for id_, old in one.was.items() if id_ not in one.now)
+        return [*found, *({"id": old.item or older.line_id(old.id), "remove": True} for old in gone)]
+
+    def puts(self, one: Ticket) -> None:
+        mine = self.lines(one.key)
+        for ops in batched(self.ops(one), 50):
+            fresh = [op["id"] for op in ops if "title" in op and op["id"] not in one.items]
+            try:
+                row = self.call(["work", "update", one.key, "--if-version", str(mine["version"]), "--file", "-"], ops)
+            except TicketCallError as exc:
+                if _GONE in exc.reason:
+                    self.off(one.key, fresh)
+                raise
+            items = {**one.items}
+            for op in ops:
+                items[op["id"]] = {**items.get(op["id"], {}), **op}
+            one.items = {id_: item for id_, item in items.items() if "remove" not in item}
+            self.off(one.key, [op["id"] for op in ops if "remove" in op])
+            mine |= {"version": int(row.get("issue_version") or row["version"]), "items": [*one.items.values()]}
+            self.row["tickets"][one.key]["version"] = mine["version"]
+            self.run.save(FAULTS, _name(one.key))
+        self.run.wrote[one.key] = f"{self.run.wrote.get(one.key, '')} faults".strip()
+
+    def call(self, args: Sequence[str], said: object = None) -> Row:
+        return colophon_tickets.call(args, stdin="" if said is None else json.dumps(said))
+
+    def opens(self, one: Ticket) -> None:
+        kind, assignee, parent = self.kind(one.project)
+        cause = self.run.clean({}, one.row["cause"])
+        first = _LOOSE if _REST.match(one.row["summary"]) else cause and f"What they have in common, and what is repaired once: {cause}"
+        one.now = {id_: its._replace(done=False, how="", of="") if its.done else its for id_, its in one.now.items()}
+        lines = self.ops(one)
+        asks = {"id": str(uuid.uuid4()), "kind": "criterion", "title": _OUTCOME, "proof_required": False, "human_required": False}
+        self.make(
+            one.row["ref"],
+            [
+                "--project",
+                one.project,
+                "--type",
+                kind,
+                f"--summary={self.run.clean({}, one.row['summary'])}",
+                f"--description={f'{first}\n\n' * bool(first)}{_ABOUT}",
+                f"--labels={LABEL}",
+                *([f"--parent={parent}"] if parent else []),
+                *["--assignee", "me"] * assignee,
+                "--work-file",
+                "-",
+            ],
+            [*lines, asks],
+        )
+
+    def make(self, ref: str, args: Sequence[str], said: object = None) -> str:
+        try:
+            row = self.call(["issue", "create", *args, "--client-ref", ref, "--json"], said)
+        except TicketCallError:
+            try:
+                row = self.call(["issue", "view", f"ref:{ref}", "--json"])
+            except TicketCallError:
+                row = {}
+            if not row:
+                raise
+        self.reads(self.named([row["key"]]))
+        return row["key"]
+
+    def kind(self, project: str) -> tuple[str, bool, str]:
+        if project not in self.setups:
+            self.setups[project] = self.call(["project", "export", project])
+        needs = colophon_tickets.parse_project_requirements(self.setups[project])
+
+        def fits(above: bool) -> list[tuple[bool, bool, int, str, bool]]:
+            its = [
+                (n, one, {*(needs.missing(colophon_tickets.CreateFields(issue_type=one.id, labels=(LABEL,)), has_description=True) or ())})
+                for n, one in enumerate(needs.types)
+                if not one.subtask and (one.level > 0) == above
+            ]
+            return sorted(
+                ("parent" in lacks, one.name.casefold() != "bug", n, one.id, "assignee" in lacks) for n, one, lacks in its if lacks <= {"assignee", "parent"}
+            )
+
+        if not (its := fits(False)):
+            raise pieces.No("older_no_type", f"{project} has no type of ticket that can be opened without fields of its own.")
+        below, _, _, type_, assignee = its[0]
+        if not below:
+            return type_, assignee, ""
+        parent = next((one.row["parent"] for one in self.there.values() if one.project == project and one.row["group"] and one.row.get("parent")), "")
+        if not parent:
+            _, _, _, above, me = fits(True)[0]
+            parent = self.make(
+                older.line_id(f"subject:{project}"),
+                ["--project", project, "--type", above, f"--summary={_SUBJECT}", f"--description={_LOOSE}", *["--assignee", "me"] * me],
+            )
+        return type_, assignee, parent
+
+    def ends(self) -> None:
+        for one in self.there.values():
+            lines = [item for item in one.items.values() if item["kind"] == "todo"]
+            asks = [item for item in one.items.values() if item["kind"] == "criterion" and item["state"] != "met"]
+            if not one.row["group"] or one.shut or not one.now or one.key in self.row["bad"] or any(item["state"] != "done" for item in lines):
+                continue
+            if self.row["ended"].get(one.key) == len(lines) or any(
+                item["state"] == "failed" or item.get("human_required") or (item.get("proof_required") and not item.get("evidence")) for item in asks
+            ):
+                continue
+            none = sum(old.how == NONE for old in one.now.values())
+            why = f"Its {len(one.now)} faults are gone{f', and {none} of them never was one' * bool(none)}." if len(one.now) > 1 else "Its one fault is gone."
+            note = f"{why} The repairs came live with other pieces, and each of those has a reading of its own."
+            try:
+                there = ticket_writer.There(one.key)
+                want = ticket_shows.Want(ticket_shows.LIVE, self.now, {}, [], None, why)
+                mine: Row = self.run.kept.setdefault(one.key, {})
+                if asks:
+                    self.run.sends(
+                        one.key,
+                        mine,
+                        {},
+                        ["work", "update", one.key, "--file", "-"],
+                        there,
+                        [{"id": item["id"], "state": "met", "note": note} for item in asks],
+                    )
+                if step := ticket_writer.target(there.row, ticket_shows.LIVE, True):
+                    self.run.moves(one.key, mine, want, there, step)
+                self.row["ended"][one.key] = len(lines)
+                self.reads(self.named([one.key]))
+            except BROKEN as exc:
+                self.run.fails(self.row["bad"].setdefault(one.key, {}), ticket_writer.reason(exc))
+
+    def tells(self) -> None:
+        by = defaultdict[tuple[str, Address, bool], list[Fault]](list)
+        reports = defaultdict[tuple[str, str, str], list[tuple[Fault, Word]]](list)
+        changes: Mapping[tuple[str, str], Mapping[Address, Mapping[str, float]]] = {}
+        if self.new:
+            with suppress(*neighbours.broken()), neighbours.opened(self.state) as db:
+                changes = neighbours_list.active(db).changes if db else {}
+        for id_, (one, word) in self.new.items():
+            key = next((x.key for x in self.there.values() if id_ in x.now and not x.shut), "")
+            if key:
+                reports[key, one.came, "\t".join([*word.who, word.by])].append((one, word))
+        for (key, came, _), rows in reports.items():
+            all_ = self.who.get(key) or self.who.get(came) or ()
+            many, last, now_ = Counter[Address](), dict[Address, float](), self.run.world.now
+            for _, word in rows:
+                its = [(now_(who), max(at.values(), default=0)) for who, at in changes.get((word.repo, word.path), {}).items()]
+                many.update({who for who, _ in its})
+                last |= {who: max(last.get(who, 0), at) for who, at in sorted(its, key=lambda one: one[1])}
+            mine = [who for who in all_ if 2 * many[now_(who)] >= len(rows)]
+            mine.sort(key=lambda who: (many[now_(who)], last[now_(who)]))
+            for who in mine[-1:] or all_:
+                if [*who] != [*rows[0][1].who]:
+                    by[key, who, len(all_) > 1 and not mine] += [one for one, _ in rows]
+        for (key, who, several), its in by.items():
+            text = older_told.given(key, its, any(one.piece for one in its), several)
+            older_told.sends(self.state, self.run.world, who, f"{key} {' '.join(one.id for one in its)}", text, self.now)
+
+    def nobody(self) -> None:
+        late = defaultdict[str, dict[str, str]](dict)
+        open_ = (older.Open(id_, *said) for id_, said in self.row["open"].items())
+        graves = older.alone(open_, self.row["who"].keys())
+        for key, grave in graves.items():
+            late[self.there[key].project][key] = older.many(grave)
+        named: Row = self.row["named"]
+        for project in {*late, *named}:
+            its, was = late.get(project, {}), named.get(project, {"at": {}, "text": ""})
+            why = _idle_tickets(its)
+            if its and why == was["text"]:
+                continue
+            repos = sorted({repo for repo, name in self.row["names"].values() if name == project})
+            folder = next((self.run.repos[repo] for repo in repos if repo in self.run.repos), None)
+            led = {repo: lead for repo in repos if (lead := who_hears.whose(self.run.world, (desk.PART, repo)))[0] != desk.PART}
+            most = Counter(lead for key in its for lead in {led.get(one.repo) for one in graves[key]})
+            to = (desk.PART, max(led, key=lambda repo: most[led[repo]])) if led else None
+            at = {key: self.now if key in its else when for key, when in was["at"].items() if key in its or self.now - when < _DAY}
+            news = its.keys() - at.keys()
+            if who_hears.matter(self.state, f"faults:{project}", f"FAULTS {project}", why, folder=folder, to=to, quiet=not news):
+                named[project] = {"at": at | dict.fromkeys(news, self.now), "text": why}
+            if not its:
+                del named[project]
+
+    def notes(self) -> None:
+        out = {key for part in self.parts.values() for key in part.get("out", {})}
+        row = self.row
+        row["had"] = {key: at for key, at in row["had"].items() if key in out or self.now - at < _DAY}
+        for word in (word for part in self.parts.values() for word in older.told(part).values()):
+            if word.name and word.repo:
+                self.label(word.repo, word.name, self.project(word))
+        open_ = [(ticket, one) for ticket in self.there.values() if not ticket.shut for one in ticket.open()]
+        row["past"] = self.over()
+        row["open"] = {
+            one.id: [one.weight, older.cut(one.what, 120), row["names"].get(one.repo, ("",))[0], one.path, one.line, one.place, ticket.key, "", one.ids]
+            for ticket, one in open_
+        }
+        row["who"] = {key: [*who[-1]] for key in {ticket.key for ticket, _ in open_} if (who := self.who.get(key))}
+        current = {number for _, one in open_ for number in one.numbers}
+        row["separate"] = {number: repo for number, repo in row.get("separate", {}).items() if number in current}
+        for _, one in open_:
+            if (repo := row["names"].get(one.repo, ("",))[0]) and older.separate(one._replace(repo=repo)):
+                row["separate"].setdefault(one.id, repo)
+        alone: Collection[str] = self.run.place.get("alone", ())
+        for key, who in row["who"].items():
+            if key.rpartition("-")[0] in alone and self.row["tickets"][key]["group"]:
+                self.holds(key, (who[0], who[1]))
+
+    def over(self) -> Row:
+        told = {id_: n for n, id_ in enumerate([*self.row["open"], *self.row.get("order", ())])}
+        by = defaultdict[str, Row](dict)
+        for ticket in sorted(self.there.values(), key=lambda one: one.newest, reverse=True):
+            for one in ticket.now.values():
+                if one.done:
+                    by[ticket.project].setdefault(one.id, [ticket.key, one.how, older.cut(one.of, 120), one.ids])
+        turns = [sorted(its.items(), key=lambda one: told.get(one[0], len(told))) for its in by.values()]
+        in_turn = (one for each in zip_longest(*turns) for one in each if one)
+        past = dict(islice(in_turn, older.MOST_PAST))
+        self.row["order"] = [*past]
+        return past
+
+    def holds(self, key: str, who: Address) -> None:
+        talk = self.run.talk(who)
+        mine = self.lines(key)
+        if not talk or mine.get("worker") == talk:
+            return
+        try:
+            there = ticket_writer.There(key)
+            if ticket_marks.holder(there.row) != talk:
+                want = ticket_shows.Want("", self.now, {}, [], who, "", desk.unit_of(self.run.world.titles.get(who, ("",))[0]))
+                self.run.worker(key, self.run.kept.setdefault(key, {}), want, there)
+            mine["worker"] = talk
+            self.run.save(_name(key))
+        except BROKEN:
+            return
+
+
+def _idle_tickets(its: Mapping[str, str]) -> str:
+    if not its:
+        return ""
+    head = (
+        f"Grave faults on {len(its)} idle ticket{'s' if len(its) > 1 else ''} (`harness older`). Send each to its captain. If none, assign a visible one first."
+    )
+    first = sorted(its, key=lambda key: ("CRITICAL" not in its[key], key))
+    shown = [f"{key} {its[key]}" for key in first[:8]]
+    while shown:
+        more = len(its) - len(shown)
+        text = f"{head} {'; '.join(shown)}" + (f" and {more} more" if more else "")
+        if len(text) <= desk.LETTERS:
+            return text
+        shown.pop()
+    return head
+
+
+def _name(key: str) -> str:
+    return f"{FAULTS} {key}"

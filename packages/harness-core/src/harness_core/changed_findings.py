@@ -1,5 +1,3 @@
-"""Read-only, occurrence-based comparison for path checks, independent of release scans."""
-
 import ast
 import difflib
 import hashlib
@@ -9,15 +7,27 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import warnings
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Final, cast
 
-from harness_core import clash_left, parity, radar, receipts, sensors
+from harness_core import (
+    clash_left,
+    code_rules,
+    comments,
+    needs,
+    parity,
+    radar,
+    receipts,
+    rules_source,
+    sensors,
+    shared_prose,
+)
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch, scan_git
 from harness_core.leak.model import BlobRef, Match
@@ -40,18 +50,16 @@ class Comparison:
     bases: list[str] = field(default_factory=list[str])
     errors: list[str] = field(default_factory=list[str])
     notes: list[str] = field(default_factory=list[str])
-    # What stands in these files now and may not go out by the rules of their own repository, whoever has put it there and
-    # when. What somebody has accepted there is not in it.
     leaks_now: list[Row] = field(default_factory=list[Row])
-    # The repositories in which nobody could look for that.
     unscanned: list[str] = field(default_factory=list[str])
+    candidate: receipts.TreeFingerprint | None = None
 
     def add(self, before: Iterable[Occurrence], after: Iterable[Occurrence]) -> None:
-        # Never serialize identity keys. An earlier occurrence can cover only one
-        # current occurrence, even if a duplicate appeared on the very same line.
         available = Counter(key for key, _ in before)
         for key, row in after:
-            if available[key]:
+            if row.get("severity") == "warn":
+                self.notes.append(f"{row['path']}: {row['message']} {row['fix']}")
+            elif available[key]:
                 available[key] -= 1
                 self.older.append(row)
             else:
@@ -74,19 +82,11 @@ class Comparison:
         }
 
     def fingerprint(self, fp: receipts.TreeFingerprint) -> receipts.TreeFingerprint:
-        # Domain separation in both directions. A differential pass is never a
-        # whole-tree pass, including for readers predating the comparison.
-        payload = json.dumps(
-            [fp.policy_hash, self.bases, self.new, self.older], sort_keys=True
-        )
-        return replace(
-            fp, policy_hash="quick-v2-" + hashlib.sha256(payload.encode()).hexdigest()
-        )
+        payload = json.dumps([fp.policy_hash, self.bases, self.new, self.older], sort_keys=True)
+        return replace(fp, policy_hash="quick-v2-" + hashlib.sha256(payload.encode()).hexdigest())
 
 
 class CutHistory(ValueError):
-    """The history here was fetched in part, and ends before the common commit."""
-
     def __str__(self) -> str:
         return (
             "its history is cut (a shallow clone), so the commit it shares with the"
@@ -96,8 +96,6 @@ class CutHistory(ValueError):
 
 
 class Unreadable(ValueError):
-    """A program of this machine gave no answer that can be read here."""
-
     def __init__(self, tool: Sequence[str], root: Path, code: int) -> None:
         said = "answered something that this check cannot read"
         if code not in (0, 1):
@@ -118,7 +116,6 @@ def _run(root: Path, cmd: Sequence[str], limit: int = 60) -> tuple[int, bytes]:
     with subprocess.Popen(
         cmd,
         cwd=root,
-        # Somebody may force colors, for example in a pipeline. This one goes first.
         env=os.environ | {"NO_COLOR": "1"},
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -133,28 +130,19 @@ def _run(root: Path, cmd: Sequence[str], limit: int = 60) -> tuple[int, bytes]:
 
 
 def base_of(repo: Path) -> str:
-    """The commit that counts as before: where the branch began, or in the main checkout its newest."""
     if not (repo / ".git").exists():
         return ""
-    head = git(
-        repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", missing=True
-    ).strip()
+    head = git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", missing=True).strip()
     if not head:
-        # A genuinely unborn branch has no baseline. Missing history is an error.
         ref = git(repo, "symbolic-ref", "HEAD").decode().strip()
         if git(repo, "for-each-ref", "--format=%(refname)", ref):
             raise ValueError("unreadable HEAD")
         return ""
     canonical = radar.canonical_workspace(repo)
     if canonical != repo:
-        target = oid(
-            git(canonical, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
-        )
-        # Match landing's choice of one best ancestor. Unrelated histories
-        # have no old findings to subtract. Other Git failures still raise.
+        target = oid(git(canonical, "rev-parse", "--verify", "HEAD^{commit}").decode().strip())
         base = git(repo, "merge-base", target, head.decode(), missing=True)
         if not base:
-            # Git answers the same where the history ends before the common commit.
             if parity.history_cut(repo):
                 raise CutHistory
             return ""
@@ -165,8 +153,6 @@ def base_of(repo: Path) -> str:
 def _prior(repo: Path, base: str, selected: list[str]) -> dict[str, BlobRef]:
     if not base or not selected:
         return {}
-    # Use a private index for identifying unstaged renames. A copy with its
-    # original still present must not inherit the original's allowance.
     deleted = git(
         repo,
         "diff",
@@ -183,9 +169,7 @@ def _prior(repo: Path, base: str, selected: list[str]) -> dict[str, BlobRef]:
     missing = [os.fsdecode(p) for p in deleted.split(b"\0") if p]
     names = {p: p for p in selected}
     if missing:
-        tree = receipts.compute_tree_fingerprint(
-            repo, sorted(set(selected + missing))
-        ).tree_sha
+        tree = receipts.compute_tree_fingerprint(repo, sorted(set(selected + missing))).tree_sha
         if not tree:
             raise ValueError("missing candidate tree")
         raw = git(
@@ -254,10 +238,9 @@ def _sensor_rows(
     marked: dict[str, dict[int, bytes]] = {}
     for finding in sensors.scan_paths(root, files, config=cfg):
         path = finding.path
-        if finding.rule.startswith("arch.alembic"):
+        if finding.rule.startswith(("arch.alembic", sensors.STUMBLED)):
             signature = finding.message
         elif finding.rule == sensors.CLASH:
-            # Such a file need not be Python, nor text that can be read.
             if path not in marked:
                 marked[path] = dict(clash_left.clashes((root / path).read_bytes()))
             signature = marked[path][finding.line].decode("latin-1")
@@ -270,27 +253,108 @@ def _sensor_rows(
                     stack: list[tuple[ast.AST, str]] = [(ast.parse(source), "")]
                     while stack:
                         node, scope = stack.pop()
-                        if isinstance(
-                            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-                        ):
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                             scope += "." + node.name
-                        if isinstance(
-                            node, (ast.Call, ast.ExceptHandler, ast.If, ast.Compare)
-                        ):
+                        if isinstance(node, (ast.Call, ast.ExceptHandler, ast.If, ast.Compare)):
                             body = node.test if isinstance(node, ast.If) else node
-                            nodes[path].setdefault(node.lineno, []).append(
-                                scope + ":" + ast.dump(body)
-                            )
-                        stack.extend(
-                            (child, scope) for child in ast.iter_child_nodes(node)
-                        )
-            signature = json.dumps(
-                nodes[path].get(finding.line) or sources[path][finding.line - 1].strip()
-            )
+                            nodes[path].setdefault(node.lineno, []).append(scope + ":" + ast.dump(body))
+                        stack.extend((child, scope) for child in ast.iter_child_nodes(node))
+            signature = json.dumps(nodes[path].get(finding.line) or sources[path][finding.line - 1].strip())
         yield (
             ((aliases or {}).get(path, path), finding.rule, signature),
             {**finding.to_dict(), "path": prefix + path, "category": "sensor"},
         )
+
+
+def _bare(text: str) -> str:
+    return "\n".join(line.strip() for line in text.split("\n"))
+
+
+def _previous_comments(root: Path, refs: dict[str, BlobRef], ours: bool) -> dict[str, Counter[str]]:
+    files = [ref.path for ref in refs.values()]
+    found = code_rules.scan(root, files, [code_rules.RULES / "parts.yml"])
+    found = comments.unhidden(root, files, found)
+    previous: dict[str, Counter[str]] = {}
+    for path, ref in refs.items():
+        if ref.path in found:
+            data = (root / ref.path).read_bytes()
+            notes = comments.faults(ref.path, data, found[ref.path], ours)
+            previous[path] = Counter(_bare(hit.text) for hit in notes)
+    return previous
+
+
+def _rule_rows(
+    result: Comparison,
+    repo: Path,
+    prefix: str,
+    found: dict[str, list[code_rules.Hit]],
+    parent: Path,
+    prior: dict[str, BlobRef],
+    cfg: sensors.SensorConfig,
+    notice: list[Row] | None = None,
+) -> None:
+    if not found:
+        return
+    project = Repository.at(repo) if (repo / ".git").exists() else None
+    ours = bool(project and project.strict())
+    merge = project.gitdir / "MERGE_HEAD" if project else None
+    merging = bool(merge and merge.is_file())
+    if merge and merging:
+        parents = [oid(line) for line in merge.read_text("ascii").splitlines()]
+        previous: dict[str, Counter[str]] = {}
+        for commit in ("HEAD", *parents):
+            refs = _prior(repo, commit, list(found))
+            with tempfile.TemporaryDirectory(prefix="merge-") as folder:
+                _stage(Path(folder), refs, repo)
+                for path, notes in _previous_comments(Path(folder), refs, ours).items():
+                    previous.setdefault(path, Counter()).update(notes)
+    else:
+        previous = _previous_comments(parent, {p: r for p, r in prior.items() if p in found}, ours)
+    for path, hits in sorted(found.items()):
+        if cfg.ignores(path):
+            continue
+        data = (repo / path).read_bytes()
+        text = data.decode("utf-8", "replace")
+        was = (parent / prior[path].path).read_bytes().decode("utf-8", "replace") if path in prior else None
+        where = code_rules.change(was, text)
+        said = [(one.first, one.text) for one in hits if one.rule == code_rules.PART + "comment"]
+        for row in sensors.idle_marks(path, text, said, cfg):
+            if where.at & {row.line, row.line + 1}:
+                result.new.append({**row.to_dict(), "path": prefix + path, "category": "sensor"})
+        near = ["", *text.split("\n"), ""] if notice is not None else []
+        old = previous.get(path, Counter[str]())
+        notes = comments.faults(path, data, hits, ours)
+
+        def touched(h: code_rules.Hit) -> bool:
+            return not where.lines.isdisjoint(range(h.first, h.last + 1)) or not where.gone.keys().isdisjoint(range(h.first, h.last))
+
+        for hit in (*code_rules.faults(hits, where), *sorted(notes, key=touched)):
+            if hit.rule in cfg.disabled_rules:
+                continue
+            if hit.rule == comments.RULE:
+                bare = _bare(hit.text)
+                if old[bare]:
+                    old[bare] -= 1
+                    continue
+                if not merging and not touched(hit):
+                    continue
+                if notice is not None:
+                    around = comments.flat(near[hit.first - 1 : hit.last + 2])
+                    notice.append(
+                        dict(
+                            path=path,
+                            line=hit.first,
+                            column=1,
+                            rule=hit.rule,
+                            message=hit.text,
+                            around=around,
+                        )
+                    )
+            row = sensors.SensorFinding(hit.rule, prefix + path, hit.first, hit.says, hit.fix)
+            result.new.append({**row.to_dict(), "category": "sensor"})
+
+
+REAL: Final = ("--select=E9,F63,F7,F82",)
 
 
 def _ruff[T](
@@ -300,11 +364,6 @@ def _ruff[T](
     ask: Sequence[str],
     read: Callable[[str], T],
 ) -> T:
-    """What `read` makes of the answer to one call for all files.
-
-    The program is the one of this machine, of any age. So nothing is asked for that it calls
-    unstable, and an answer that is not understood is never taken for a good one.
-    """
     code, answer = _run(root, [*tool, *ask, "--no-cache", "--", *files])
     try:
         if code not in (0, 1):
@@ -323,6 +382,7 @@ def _lint_rows(
     tool: list[str],
     prefix: str,
     aliases: dict[str, str] | None = None,
+    only: Sequence[str] = (),
 ) -> Iterable[Occurrence]:
     if not files:
         return
@@ -340,7 +400,7 @@ def _lint_rows(
         return found
 
     sources: dict[str, list[str]] = {}
-    ask = ("check", "--output-format=json")
+    ask = ("check", "--output-format=json", *only)
     for rel, code, message, start, stop, col in _ruff(root, files, tool, ask, read):
         if rel not in sources:
             sources[rel] = (root / rel).read_text().splitlines()
@@ -361,17 +421,10 @@ _HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@\n")
 
 
 def _lines(text: str) -> list[str]:
-    """With their ends, and split only there. `splitlines` splits at a form feed too."""
     return list(io.StringIO(text, newline=""))
 
 
-def _formatted(
-    root: Path, files: set[str], answer: str
-) -> dict[str, tuple[list[str], list[str]]]:
-    """Each file that a diff of `ruff format --diff` changes: its lines now, and formatted.
-
-    What the diff says of the lines now has to be what they are, or it was misread.
-    """
+def _formatted(root: Path, files: set[str], answer: str) -> dict[str, tuple[list[str], list[str]]]:
     rows, at = _lines(answer), 0
     found: dict[str, tuple[list[str], list[str]]] = {}
     while at < len(rows):
@@ -388,13 +441,12 @@ def _formatted(
                 mark, text = rows[at][0], rows[at][1:]
                 at += 1
                 if at < len(rows) and rows[at].startswith("\\"):
-                    text = text.removesuffix("\n")  # "No newline at end of file"
+                    text = text.removesuffix("\n")
                     at += 1
                 part.append([mark, text])
                 old, new = old - (mark in " -"), new - (mark in " +")
                 if mark not in " -+" or old < 0 or new < 0:
                     raise ValueError("not a line of a diff")
-        # An empty line ends each file. After a bare carriage return it looks like a part of it.
         if at < len(rows) and rows[at] == "\n":
             at += 1
         elif hunks and hunks[-1][1][-1][1].endswith("\r\n"):
@@ -439,13 +491,9 @@ def _format_rows(
     def read(answer: str) -> dict[str, tuple[list[str], list[str]]]:
         return _formatted(root, set(files), answer)
 
-    # A diff, for one replacement of `--output-format=json` may span many separate edits, and
-    # that form is an unstable one: older versions answer it in plain text.
     changed = _ruff(root, files, tool, ("format", "--diff"), read)
     for rel, (lines, target) in changed.items():
-        for tag, i, j, k, end in difflib.SequenceMatcher(
-            None, lines, target
-        ).get_opcodes():
+        for tag, i, j, k, end in difflib.SequenceMatcher(None, lines, target).get_opcodes():
             if tag != "equal":
                 key = (
                     (aliases or {}).get(rel, rel),
@@ -464,7 +512,6 @@ def _format_rows(
 
 
 def _configure(parent: Path, repo: Path, files: list[str]) -> None:
-    # Preserve the selected files' configuration hierarchy on the prior side.
     directories = {d for f in files for d in Path(f).parents}
     for directory in directories:
         for config in ("pyproject.toml", "ruff.toml", ".ruff.toml"):
@@ -487,11 +534,7 @@ def _leaks(
         return
     if prior:
         scan_git(review.rules, repo, blobs=list(prior.values()), evidence=before)
-    rename = {
-        after.token("path", path): before.token("path", ref.path)
-        for path, ref in prior.items()
-        if path != ref.path
-    }
+    rename = {after.token("path", path): before.token("path", ref.path) for path, ref in prior.items() if path != ref.path}
 
     def rows(matches: Sequence[Match], *, old: bool) -> Iterable[Occurrence]:
         for match in review.filter(matches):
@@ -501,7 +544,6 @@ def _leaks(
             path = match.path
             if not old and hit.line:
                 path = rename.get(path, path)
-            # A missing comparison token is never evidence for suppression.
             value = match.value or ("before" if old else "after")
             yield (
                 (path, hit.pattern_id, value),
@@ -524,29 +566,38 @@ def compare(
     tools: Tools,
     review_for: Callable[[Repository], Review],
     *,
+    targets: Sequence[str],
     include_sensors: bool = True,
     ruleset: Ruleset | None = None,
     local_rules: Callable[[Path], Ruleset] | None = None,
 ) -> Comparison:
     result = Comparison()
-    cfg = sensors.load_config(ws)
+    defaults = sensors.load_config(ws)
     for repo, files in sorted(grouped.items()):
+        cfg = defaults
         prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
         scanned = False
         try:
             base = base_of(repo)
             result.bases.append(base)
-            selected = [
-                p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()
-            ]
+            selected = [p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()]
             prior = _prior(repo, base, selected)
             if (repo / ".git").exists():
                 review = review_for(Repository.at(repo))
+                if shared_prose.RULE not in cfg.disabled_rules and review.repo.strict():
+                    cfg = replace(cfg, check_shared_prose=True)
                 own = Comparison()
                 _leaks(own, repo, prefix, files, prior, review)
                 result.new += own.new
                 result.older += own.older
                 result.leaks_now += [*own.new, *own.older]
+                if base and review.state.strict and any(map(rules_source.budget, files)) and review.repo.strict():
+                    result.candidate = result.candidate or receipts.compute_tree_fingerprint(ws, targets)
+                    tree = result.candidate.repo_trees[receipts.canonical_repo_key(repo, ws)]
+                    for hit in rules_source.growth(repo, base, tree):
+                        path = next((p for p in files if rules_source.budget(p) == hit["path"]), hit["path"])
+                        row = sensors.SensorFinding("arch.guide_growth", prefix + path, 1, hit["message"], hit["next"])
+                        result.new.append({**row.to_dict(), "category": "sensor"})
                 if ruleset and ruleset.hash != review.rules.hash:
                     extra = Comparison()
                     _leaks(
@@ -557,18 +608,12 @@ def compare(
                         prior,
                         Review(review.repo, ruleset, State(strict=True), {}, None),
                     )
-                    # An explicitly stricter caller may add observations without
-                    # duplicating the repository's existing findings.
                     for dest, observations in (
                         (result.new, extra.new),
                         (result.older, extra.older),
                     ):
                         seen = {json.dumps(r, sort_keys=True) for r in dest}
-                        dest.extend(
-                            r
-                            for r in observations
-                            if json.dumps(r, sort_keys=True) not in seen
-                        )
+                        dest.extend(r for r in observations if json.dumps(r, sort_keys=True) not in seen)
             else:
                 scan = scan_tree(
                     ruleset or (local_rules(repo) if local_rules else Ruleset.local()),
@@ -587,54 +632,43 @@ def compare(
                         }
                     )
             scanned = True
+            found = code_rules.scan(repo, selected) if include_sensors else {}
+            if include_sensors:
+                found = comments.unhidden(repo, selected, found)
             with tempfile.TemporaryDirectory(prefix="verify-parent-") as folder:
                 parent = Path(folder).resolve()
-                marked = {
-                    p for p in selected if clash_left.clashes((repo / p).read_bytes())
-                }
+                marked = {p for p in selected if clash_left.clashes((repo / p).read_bytes())}
                 source_prior = {
                     name: ref
                     for name, ref in prior.items()
-                    if name in marked
-                    or name.endswith(
-                        (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash")
-                    )
+                    if name in marked or name in found or cfg.shared_text(name) or name.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"))
                 }
                 _stage(parent, source_prior, repo)
                 aliases = {ref.path: name for name, ref in source_prior.items()}
-                broken = {
-                    path
-                    for path in aliases
-                    if path.endswith(".py") and not _parses(parent / path)
-                }
+                broken = {path for path in aliases if path.endswith(".py") and not _parses(parent / path)}
                 if include_sensors:
                     result.add(
                         _sensor_rows(parent, list(aliases), cfg, prefix, aliases),
                         _sensor_rows(repo, selected, cfg, prefix),
                     )
+                    _rule_rows(result, repo, prefix, found, parent, source_prior, cfg)
                 py = [p for p in selected if p.endswith(".py")]
                 tool = tools(repo, "ruff") if py else None
                 if tool:
-                    # One file that ruff cannot parse would leave it without an answer for all of them.
-                    old = [
-                        prior[p].path
-                        for p in py
-                        if p in prior
-                        and prior[p].path.endswith(".py")
-                        and prior[p].path not in broken
-                    ]
+                    old = [prior[p].path for p in py if p in prior and prior[p].path.endswith(".py") and prior[p].path not in broken]
                     _configure(parent, repo, old)
+                    only = () if needs.fits("ruff", repo) else REAL
+                    if not only:
+                        result.add(
+                            _format_rows(parent, old, tool, prefix, aliases),
+                            _format_rows(repo, py, tool, prefix),
+                        )
                     result.add(
-                        _format_rows(parent, old, tool, prefix, aliases),
-                        _format_rows(repo, py, tool, prefix),
-                    )
-                    result.add(
-                        _lint_rows(parent, old, tool, prefix, aliases),
-                        _lint_rows(repo, py, tool, prefix),
+                        _lint_rows(parent, old, tool, prefix, aliases, only),
+                        _lint_rows(repo, py, tool, prefix, only=only),
                     )
                 result.notes += [
-                    f"{prefix}{aliases[path]} could not be parsed before this change, "
-                    "so what ruff and the code sensors find in it counts as new"
+                    f"{prefix}{aliases[path]} could not be parsed before this change, so what ruff and the code sensors find in it counts as new"
                     for path in sorted(broken)
                 ]
             if base_of(repo) != base:
@@ -645,15 +679,32 @@ def compare(
             TypeError,
             KeyError,
             IndexError,
+            RecursionError,
             HarnessError,
             subprocess.SubprocessError,
         ) as exc:
-            why = f": {exc}." if isinstance(exc, (CutHistory, Unreadable)) else ""
+            why = f": {exc}." if isinstance(exc, (CutHistory, Unreadable, code_rules.BrokenRule)) else ""
             if isinstance(exc, HarnessError) and exc.code == "leak_git_failed":
                 why = f": {parity.unreadable(repo)}"
             if not scanned:
                 result.unscanned.append(prefix or repo.name)
-            result.errors.append(
-                f"Could not compare {prefix or repo.name} ({type(exc).__name__}){why}"
-            )
+            result.errors.append(f"Could not compare {prefix or repo.name} ({type(exc).__name__}){why}")
     return result
+
+
+def tell_comments() -> None:
+    repo = Path.cwd()
+    files = [one.removeprefix("./") for one in sys.argv[1:]]
+    files = [p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()]
+    head = git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", missing=True)
+    prior = _prior(repo, head.decode().strip(), files)
+    found = code_rules.scan(repo, files, [code_rules.RULES / "parts.yml"])
+    result = Comparison()
+    rows: list[Row] = []
+    with tempfile.TemporaryDirectory(prefix="comments-") as folder:
+        _stage(Path(folder), prior, repo)
+        cfg = sensors.load_config(radar.resolve_workspace(repo))
+        found = comments.unhidden(repo, files, found)
+        _rule_rows(result, repo, "", found, Path(folder), prior, cfg, rows)
+    print(json.dumps({"tools": ["comments"], "findings": rows}))
+    sys.exit(bool(rows))

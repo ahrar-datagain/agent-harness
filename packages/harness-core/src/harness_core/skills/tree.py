@@ -1,5 +1,3 @@
-"""Shared file walk for release generation, validation and installed skill comparisons."""
-
 import hashlib
 import os
 import stat
@@ -18,10 +16,6 @@ from harness_core._directories import key as key
 from harness_core._directories import steps as steps
 from harness_core.errors import HarnessError
 
-# The ignored leftovers a bounded walk accepts in one skill's tree before it
-# stops: a cache folder, an editor's swap file, a finder file per folder.
-# Measured on 22 Dec in this repository's working copy: none in any skill, and
-# the largest skill holds 23 entries in all.
 LEFTOVERS = 64
 
 
@@ -36,17 +30,12 @@ def valid_path(rel: str) -> bool:
 
 
 def leftover(name: str, mode: int) -> bool:
-    """Only these ordinary checkout artifacts are outside the skill inventory."""
     if stat.S_ISDIR(mode):
         return name == "__pycache__"
-    return stat.S_ISREG(mode) and (
-        name in {".DS_Store", "Thumbs.db", "desktop.ini"}
-        or name.endswith((".swp", "~", ".pyc", ".pyo", ".pyd"))
-    )
+    return stat.S_ISREG(mode) and (name in {".DS_Store", "Thumbs.db", "desktop.ini"} or name.endswith((".swp", "~", ".pyc", ".pyo", ".pyd")))
 
 
 def allowance(paths: Iterable[str]) -> int:
-    """The entries of a tree that holds exactly these files: each file and each folder above one."""
     folders: set[str] = set()
     count = 0
     for rel in paths:
@@ -57,7 +46,6 @@ def allowance(paths: Iterable[str]) -> int:
 
 
 def _listed_type(entry: os.DirEntry[str]) -> int:
-    """An entry's type as the listing gives it, in the form `leftover` reads."""
     if entry.is_dir(follow_symlinks=False):
         return stat.S_IFDIR
     if entry.is_file(follow_symlinks=False):
@@ -65,16 +53,7 @@ def _listed_type(entry: os.DirEntry[str]) -> int:
     return 0
 
 
-def children(
-    fd: int, *, checkout: bool, lazy: bool = False, spare: list[int] | None = None
-) -> Generator[tuple[str, os.stat_result]]:
-    """``lazy`` reads the folder as it goes, so a walk can stop inside a huge one.
-
-    A lazy walk judges a leftover by its name and listed type before it looks
-    at the entry, and ``spare`` holds how many more leftovers the caller
-    accepts in all. Beyond that it stops (``skill_tree_leftovers``), so its work
-    follows what the caller expects and never what happens to lie in a folder.
-    """
+def children(fd: int, *, checkout: bool, lazy: bool = False, spare: list[int] | None = None) -> Generator[tuple[str, os.stat_result]]:
     if not lazy:
         for name, info in _directories.children(fd):
             if not checkout or not leftover(name, info.st_mode):
@@ -100,13 +79,6 @@ def inventory(
     limit: int | None = None,
     at: int | None = None,
 ) -> dict[str, os.stat_result]:
-    """Include dotfiles, refuse links/special files and ambiguous portable names.
-
-    With a limit the walk stops at the first entry beyond it, however large the
-    tree is, and at the first ignored leftover beyond `LEFTOVERS`. Without one
-    it visits every entry. With ``at`` the tree is the folder that is already
-    open there, and ``folder`` is not looked up.
-    """
     result: dict[str, os.stat_result] = {}
     remaining = limit
     spare = [LEFTOVERS] if limit is not None else None
@@ -115,9 +87,7 @@ def inventory(
         nonlocal remaining
         before = os.fstat(fd)
         names: set[str] = set()
-        for name, info in children(
-            fd, checkout=checkout, lazy=limit is not None, spare=spare
-        ):
+        for name, info in children(fd, checkout=checkout, lazy=limit is not None, spare=spare):
             if remaining is not None:
                 remaining -= 1
                 if remaining < 0:
@@ -126,8 +96,6 @@ def inventory(
                 raise HarnessError("skill_tree_path")
             names.add(name.casefold())
             if checkout and name.casefold() == ".git":
-                # Never open Git objects. Review still checks the other files,
-                # while a manifest build must stop before writing anything.
                 if nested_git is None:
                     raise HarnessError("skill_nested_git")
                 nested_git.append(prefix + name)
@@ -162,11 +130,6 @@ def read(
     digest: bool = False,
     at: int | None = None,
 ) -> bytes:
-    """Hash in a stream on the presence path, without opening a pipe or chasing a link.
-
-    With ``at``, ``path`` is read below the folder that is already open there
-    and nothing is looked up from the root.
-    """
     if at is None:
         with directory(path.parent) as parent:
             return _read(parent, path.name, expected, digest)
@@ -177,9 +140,7 @@ def read(
         raise refusal.plain() from None
 
 
-def _read(
-    parent: int, name: str, expected: os.stat_result | None, digest: bool
-) -> bytes:
+def _read(parent: int, name: str, expected: os.stat_result | None, digest: bool) -> bytes:
     fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent)
     with os.fdopen(fd, "rb") as source:
         info = os.fstat(fd)
@@ -188,12 +149,7 @@ def _read(
         before = key(expected if expected is not None else info)
         if key(info) != before:
             raise HarnessError("skill_tree_changed")
-        data = (
-            hashlib.file_digest(source, "sha256").digest() if digest else source.read()
-        )
-        if (
-            key(os.fstat(fd)) != before
-            or key(os.stat(name, dir_fd=parent, follow_symlinks=False)) != before
-        ):
+        data = hashlib.file_digest(source, "sha256").digest() if digest else source.read()
+        if key(os.fstat(fd)) != before or key(os.stat(name, dir_fd=parent, follow_symlinks=False)) != before:
             raise HarnessError("skill_tree_changed")
         return data

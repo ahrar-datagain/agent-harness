@@ -1,20 +1,3 @@
-"""Fast architectural AST/static sensors with actionable remediation hints.
-
-Turns recurring engineering prose rules into <100ms mechanical backpressure:
-- arch.n_plus_one_loop: DB/HTTP/ORM/LLM/cache I/O inside for/while loops.
-- arch.silent_except: bare or broad except blocks that swallow failures silently.
-- arch.raw_thread_equality: comparing one actor ID where an alias may own the work.
-- arch.alembic_multi_head: multiple migration heads in touched Alembic directories.
-- arch.alembic_untracked_parent: migration chaining onto an untracked parent revision.
-- arch.hardcoded_customer_branch: customer/tenant name hardcoding in conditionals.
-- arch.hardcoded_model_version: versioned model literals in harness packages.
-- arch.broad_git_stage: shared-checkout-destroying git add -A / reset --hard in scripts.
-- arch.conflict_marks: the marks of a clash that nobody has solved, in a file of any kind.
-
-Configurable per workspace via `.harness-sensors.json` (disable specific rules or add
-path ignore globs without code edits). Strictly advisory/pre-landing — never a PreToolUse block.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -23,12 +6,14 @@ import fnmatch
 import json
 import re
 import subprocess
-from collections.abc import Callable, Collection, Mapping, Sequence
+import traceback
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import clash_left, workspace_policy
+from harness_core import clash_left, loops, shared_prose, workspace_policy
+from harness_core.loops import last_name
 
 ALL_RULES: Final[tuple[str, ...]] = (
     "arch.n_plus_one_loop",
@@ -36,11 +21,24 @@ ALL_RULES: Final[tuple[str, ...]] = (
     "arch.raw_thread_equality",
     "arch.alembic_multi_head",
     "arch.alembic_untracked_parent",
-    "arch.hardcoded_customer_branch",
     "arch.hardcoded_model_version",
     "arch.broad_git_stage",
     "arch.conflict_marks",
+    "arch.comment",
+    "arch.idle_mark",
+    "arch.travels_without",
+    shared_prose.RULE,
 )
+
+IDLE: Final = "arch.idle_mark"
+STUMBLED: Final = "arch.stumbled"
+_MARK: Final = re.compile(r"\bharness: allow-([\w-]+)")
+_ALLOWS: Final[Mapping[str, str]] = {
+    "loop-io": "arch.n_plus_one_loop",
+    "raw-thread-equality": "arch.raw_thread_equality",
+    "silent-except": "arch.silent_except",
+    "broad-git": "arch.broad_git_stage",
+}
 
 _MODEL_VERSION = re.compile(
     r"(?<![a-z0-9_])(?:(?:chatgpt|gpt|gemini|grok|mai-code|claude(?:-(?!code-)[a-z]+)?)-[0-9]"
@@ -72,9 +70,7 @@ _IO_ATTRS: Final[frozenset[str]] = frozenset(
         "urlopen",
     }
 )
-_IO_HTTP_RECEIVERS: Final[frozenset[str]] = frozenset(
-    {"requests", "httpx", "client", "http", "session", "redis", "cache", "s3", "sqs"}
-)
+_IO_HTTP_RECEIVERS: Final[frozenset[str]] = frozenset({"requests", "httpx", "client", "http", "session", "redis", "cache", "s3", "sqs"})
 _IO_HTTP_METHODS: Final[frozenset[str]] = frozenset(
     {
         "get",
@@ -90,32 +86,7 @@ _IO_HTTP_METHODS: Final[frozenset[str]] = frozenset(
         "hset",
     }
 )
-_TENANT_VAR_RE: Final = re.compile(
-    r"(?:^|_)(?:tenant|customer|client|subclient|org|organization|company|account)(?:_?(?:id|name|slug|code|key))?$",
-    re.I,
-)
-_IGNORE_TENANT_LITERALS: Final[frozenset[str]] = frozenset(
-    {
-        "",
-        "default",
-        "global",
-        "system",
-        "admin",
-        "internal",
-        "public",
-        "none",
-        "null",
-        "unknown",
-        "test",
-    }
-)
-_BROAD_GIT_RE: Final = re.compile(
-    r"\bgit\s+(?:add\s+(?:-A|--all|\.(?:\s|$))|reset\s+--hard|checkout\s+--\s+\.|restore\s+\.(?:\s|$)|clean\s+-[a-zA-Z]*f)"
-)
-_TS_LOOP_RE: Final = re.compile(r"\b(?:for|while)\s*\(")
-_TS_IO_RE: Final = re.compile(
-    r"\bawait\s+(?:fetch|axios\.\w+|prisma\.\w+\.\w+|db\.\w+|client\.\w+|redis\.\w+)\s*\("
-)
+_BROAD_GIT_RE: Final = re.compile(r"\bgit\s+(?:add\s+(?:-A|--all|\.(?:\s|$))|reset\s+--hard|checkout\s+--\s+\.|restore\s+\.(?:\s|$)|clean\s+-[a-zA-Z]*f)")
 
 
 @dataclass(frozen=True)
@@ -143,7 +114,7 @@ class SensorFinding:
     line: int
     message: str
     fix: str
-    severity: str = "error"  # "error" | "warn"
+    severity: str = "error"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -157,6 +128,10 @@ class SensorConfig:
     disabled_rules: frozenset[str] = frozenset()
     ignore_globs: tuple[str, ...] = ()
     check_tests: bool = False
+    check_shared_prose: bool = False
+
+    def shared_text(self, path: str) -> bool:
+        return self.check_shared_prose and (path == "team/rules.md" or path.startswith("skills/") and path.lower().endswith((".md", ".txt")))
 
     def without(self, rule: str) -> SensorConfig:
         return replace(self, disabled_rules=self.disabled_rules | {rule})
@@ -166,6 +141,7 @@ class SensorConfig:
 
 
 CLASH: Final = "arch.conflict_marks"
+TRAVELS: Final = "arch.travels_without"
 
 
 def clash_finding(path: str, line: int) -> SensorFinding:
@@ -178,28 +154,11 @@ def clash_finding(path: str, line: int) -> SensorFinding:
     )
 
 
-def clashes_brought(
-    workspace: Path, repo: Path, before: str, after: str
-) -> list[SensorFinding]:
-    """The rule for what a commit brings, in files of every kind. What was there before is not its doing.
-
-    The folder around several repositories can have settings too, and names a file from there.
-    """
-    said = [("", load_config(repo))]
-    if workspace != repo and repo.is_relative_to(workspace):
-        prefix = repo.relative_to(workspace).as_posix() + "/"
-        said.append((prefix, load_config(workspace)))
-    if any(CLASH in cfg.disabled_rules for _, cfg in said):
-        return []
-    return [
-        clash_finding(path, line)
-        for path, line in clash_left.brought(repo, before, after)
-        if not any(cfg.ignores(prefix + path) for prefix, cfg in said)
-    ]
+def _policy(path: str, line: int) -> SensorFinding:
+    return SensorFinding(shared_prose.RULE, path, line, shared_prose.MESSAGE, shared_prose.FIX)
 
 
 def load_config(workspace: Path) -> SensorConfig:
-    """Load optional per-workspace `.harness-sensors.json` config. Without one that counts, all rules hold."""
     said = workspace_policy.beside(workspace.resolve(), CONFIG)
     if said is None:
         return SensorConfig()
@@ -211,17 +170,9 @@ def load_config(workspace: Path) -> SensorConfig:
         return SensorConfig()
     typed = cast(dict[str, Any], raw)
     disabled_raw = typed.get("disabled_rules", [])
-    disabled: frozenset[str] = (
-        frozenset(str(r) for r in cast(list[Any], disabled_raw) if isinstance(r, str))
-        if isinstance(disabled_raw, list)
-        else frozenset()
-    )
+    disabled: frozenset[str] = frozenset(str(r) for r in cast(list[Any], disabled_raw) if isinstance(r, str)) if isinstance(disabled_raw, list) else frozenset()
     ignore_raw = typed.get("ignore_globs", [])
-    ignores: tuple[str, ...] = (
-        tuple(str(g) for g in cast(list[Any], ignore_raw) if isinstance(g, str))
-        if isinstance(ignore_raw, list)
-        else ()
-    )
+    ignores: tuple[str, ...] = tuple(str(g) for g in cast(list[Any], ignore_raw) if isinstance(g, str)) if isinstance(ignore_raw, list) else ()
     check_tests = bool(typed.get("check_tests", False))
     return SensorConfig(
         disabled_rules=disabled,
@@ -251,14 +202,10 @@ def _is_test_path(rel: str) -> bool:
     )
 
 
-def _has_inline_allow(
-    lines: Sequence[str], lineno: int, marker: str, *, require_reason: bool = False
-) -> bool:
+def _has_inline_allow(lines: Sequence[str], lineno: int, marker: str, *, require_reason: bool = False) -> bool:
     for idx in (lineno - 1, lineno - 2):
         if 0 <= idx < len(lines) and marker in lines[idx]:
-            if not require_reason or re.search(
-                r"#\s*" + re.escape(marker) + r"\s+\S", lines[idx]
-            ):
+            if not require_reason or re.search(r"#\s*" + re.escape(marker) + r"\s+\S", lines[idx]):
                 return True
     return False
 
@@ -284,10 +231,7 @@ def _is_silent_body(body: Sequence[ast.stmt]) -> bool:
         if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
             if stmt.value.value is Ellipsis or isinstance(stmt.value.value, str):
                 continue
-        if isinstance(stmt, ast.Return) and (
-            stmt.value is None
-            or (isinstance(stmt.value, ast.Constant) and stmt.value.value is None)
-        ):
+        if isinstance(stmt, ast.Return) and (stmt.value is None or (isinstance(stmt.value, ast.Constant) and stmt.value.value is None)):
             continue
         return False
     return True
@@ -302,19 +246,8 @@ def _is_broad_handler(handler: ast.ExceptHandler) -> bool:
     ):
         return True
     if isinstance(handler.type, ast.Tuple):
-        return any(
-            isinstance(elt, ast.Name) and elt.id in ("Exception", "BaseException")
-            for elt in handler.type.elts
-        )
+        return any(isinstance(elt, ast.Name) and elt.id in ("Exception", "BaseException") for elt in handler.type.elts)
     return False
-
-
-def _compare_names(expr: ast.expr) -> str | None:
-    if isinstance(expr, ast.Name):
-        return expr.id
-    if isinstance(expr, ast.Attribute):
-        return expr.attr
-    return None
 
 
 def _raw_actor_id(expr: ast.expr) -> bool:
@@ -324,8 +257,8 @@ def _raw_actor_id(expr: ast.expr) -> bool:
         return False
     receiver = expr.value
     if isinstance(receiver, ast.Call):
-        return _compare_names(receiver.func) == "current_actor"
-    return _compare_names(receiver) == "actor"
+        return last_name(receiver.func) == "current_actor"
+    return last_name(receiver) == "actor"
 
 
 def _scan_python(
@@ -341,45 +274,36 @@ def _scan_python(
         return findings
 
     in_test = _is_test_path(rel)
+    check_prose = cfg.check_shared_prose and not in_test and (rel.startswith("skills/") or rel.startswith("packages/") and "/src/" in rel)
     check_model = (
         "arch.hardcoded_model_version" not in cfg.disabled_rules
         and not in_test
         and not {"docs", "evals", ".harness-evals"}.intersection(rel.lower().split("/"))
         and re.search(r"(?:^|/)src/harness_[a-z0-9_]+/", rel) is not None
     )
-    check_n1 = "arch.n_plus_one_loop" not in cfg.disabled_rules and (
-        cfg.check_tests or not in_test
-    )
-    check_silent = "arch.silent_except" not in cfg.disabled_rules and (
-        cfg.check_tests or not in_test
-    )
-    check_tenant = "arch.hardcoded_customer_branch" not in cfg.disabled_rules and (
-        cfg.check_tests or not in_test
-    )
-    check_thread = "arch.raw_thread_equality" not in cfg.disabled_rules and (
-        cfg.check_tests or not in_test
-    )
+    check_n1 = "arch.n_plus_one_loop" not in cfg.disabled_rules and (cfg.check_tests or not in_test)
+    check_silent = "arch.silent_except" not in cfg.disabled_rules and (cfg.check_tests or not in_test)
+    check_thread = "arch.raw_thread_equality" not in cfg.disabled_rules and (cfg.check_tests or not in_test)
 
     class Visitor(ast.NodeVisitor):
         diagnostic = False
 
         def __init__(self) -> None:
-            self.loop_depth = 0
+            self.loops: list[loops.Loop] = []
+            self.scope: ast.AST = tree
             self.reported_loop_lines: set[int] = set()
             self.reported_model_lines: set[int] = set()
 
         def visit_Expr(self, node: ast.Expr) -> None:
-            # A bare constant is a docstring or a no-op, never an input to code.
             if not isinstance(node.value, ast.Constant):
                 self.generic_visit(node)
 
         def visit_Constant(self, node: ast.Constant) -> None:
-            if (
-                check_model
-                and isinstance(node.value, str)
-                and node.lineno not in self.reported_model_lines
-                and _MODEL_VERSION.search(node.value)
-            ):
+            if check_prose and isinstance(node.value, str):
+                for offset in set(shared_prose.lines(node.value)):
+                    line = min(node.lineno + offset - 1, node.end_lineno or node.lineno)
+                    findings.append(_policy(rel, line))
+            if check_model and isinstance(node.value, str) and node.lineno not in self.reported_model_lines and _MODEL_VERSION.search(node.value):
                 self.reported_model_lines.add(node.lineno)
                 findings.append(
                     SensorFinding(
@@ -391,34 +315,20 @@ def _scan_python(
                     )
                 )
 
-        def _visit_loop(self, node: ast.AST) -> None:
-            self.loop_depth += 1
-            self.generic_visit(node)
-            self.loop_depth -= 1
+        def _visit_loop(self, node: ast.For | ast.AsyncFor | ast.While) -> None:
+            if not isinstance(node, ast.While):
+                self.visit(node.iter)
+                self.visit(node.target)
+            self.loops.append(node)
+            if isinstance(node, ast.While):
+                self.visit(node.test)
+            for part in node.body:
+                self.visit(part)
+            self.loops.pop()
+            for part in node.orelse:
+                self.visit(part)
 
-        def visit_For(self, node: ast.For) -> None:
-            # The iterable expression executes once before looping; only body/orelse repeat.
-            self.visit(node.iter)
-            self.visit(node.target)
-            self.loop_depth += 1
-            for stmt in node.body:
-                self.visit(stmt)
-            for stmt in node.orelse:
-                self.visit(stmt)
-            self.loop_depth -= 1
-
-        def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-            self.visit(node.iter)
-            self.visit(node.target)
-            self.loop_depth += 1
-            for stmt in node.body:
-                self.visit(stmt)
-            for stmt in node.orelse:
-                self.visit(stmt)
-            self.loop_depth -= 1
-
-        def visit_While(self, node: ast.While) -> None:
-            self._visit_loop(node)
+        visit_For = visit_AsyncFor = visit_While = _visit_loop
 
         def _visit_comp(
             self,
@@ -428,13 +338,13 @@ def _scan_python(
             for gen in generators:
                 self.visit(gen.iter)
                 self.visit(gen.target)
-                self.loop_depth += 1
+                self.loops.append(gen)
                 for cond in gen.ifs:
                     self.visit(cond)
             for node in inner:
                 if node is not None:
                     self.visit(node)
-            self.loop_depth -= len(generators)
+            del self.loops[len(self.loops) - len(generators) :]
 
         def visit_ListComp(self, node: ast.ListComp) -> None:
             self._visit_comp(node.generators, (node.elt,))
@@ -449,27 +359,23 @@ def _scan_python(
             self._visit_comp(node.generators, (node.elt,))
 
         def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-            # Nested function definitions do not execute per iteration unless called.
-            prev = self.loop_depth
-            self.loop_depth = 0
+            prev, self.loops, self.scope = (self.loops, self.scope), [], node
             self.generic_visit(node)
-            self.loop_depth = prev
+            self.loops, self.scope = prev
 
         def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-            prev = self.loop_depth
-            self.loop_depth = 0
+            prev, self.loops, self.scope = (self.loops, self.scope), [], node
             self.generic_visit(node)
-            self.loop_depth = prev
+            self.loops, self.scope = prev
 
         def visit_Call(self, node: ast.Call) -> None:
-            if check_n1 and self.loop_depth > 0:
+            if check_n1 and self.loops:
                 io_name = _is_io_call(node)
                 if (
                     io_name is not None
                     and node.lineno not in self.reported_loop_lines
-                    and not _has_inline_allow(
-                        lines, node.lineno, "harness: allow-loop-io"
-                    )
+                    and not _has_inline_allow(lines, node.lineno, "harness: allow-loop-io")
+                    and any(loops.per_row(one, node, self.scope) for one in self.loops)
                 ):
                     self.reported_loop_lines.add(node.lineno)
                     findings.append(
@@ -489,9 +395,8 @@ def _scan_python(
             func = node.func
             if (isinstance(func, ast.Name) and func.id == "print") or (
                 isinstance(func, ast.Attribute)
-                and _compare_names(func.value) in {"logger", "logging", "log"}
-                and func.attr
-                in {"debug", "info", "warning", "error", "exception", "critical"}
+                and last_name(func.value) in {"logger", "logging", "log"}
+                and func.attr in {"debug", "info", "warning", "error", "exception", "critical"}
             ):
                 self.diagnostic = True
             self.generic_visit(node)
@@ -501,9 +406,7 @@ def _scan_python(
             if check_thread and not self.diagnostic:
                 left = node.left
                 for op, right in zip(node.ops, node.comparators, strict=True):
-                    if isinstance(op, (ast.Eq, ast.NotEq)) and (
-                        _raw_actor_id(left) or _raw_actor_id(right)
-                    ):
+                    if isinstance(op, (ast.Eq, ast.NotEq)) and (_raw_actor_id(left) or _raw_actor_id(right)):
                         line = left.lineno
                         if not _has_inline_allow(
                             lines,
@@ -530,9 +433,7 @@ def _scan_python(
                 check_silent
                 and _is_broad_handler(node)
                 and _is_silent_body(node.body)
-                and not _has_inline_allow(
-                    lines, node.lineno, "harness: allow-silent-except"
-                )
+                and not _has_inline_allow(lines, node.lineno, "harness: allow-silent-except")
             ):
                 findings.append(
                     SensorFinding(
@@ -549,90 +450,12 @@ def _scan_python(
                 )
             self.generic_visit(node)
 
-        def visit_If(self, node: ast.If) -> None:
-            if check_tenant and isinstance(node.test, ast.Compare):
-                cmp = node.test
-                if len(cmp.ops) == 1 and isinstance(
-                    cmp.ops[0], (ast.Eq, ast.NotEq, ast.In)
-                ):
-                    lhs_name = _compare_names(cmp.left)
-                    if lhs_name and _TENANT_VAR_RE.search(lhs_name):
-                        rhs = cmp.comparators[0]
-                        literals: list[str] = []
-                        if isinstance(rhs, ast.Constant) and isinstance(rhs.value, str):
-                            literals.append(rhs.value)
-                        elif isinstance(rhs, (ast.Tuple, ast.List, ast.Set)):
-                            for elt in rhs.elts:
-                                if isinstance(elt, ast.Constant) and isinstance(
-                                    elt.value, str
-                                ):
-                                    literals.append(elt.value)
-                        suspicious = [
-                            lit
-                            for lit in literals
-                            if lit.strip().lower() not in _IGNORE_TENANT_LITERALS
-                        ]
-                        if suspicious and not _has_inline_allow(
-                            lines, node.lineno, "harness: allow-tenant-branch"
-                        ):
-                            findings.append(
-                                SensorFinding(
-                                    rule="arch.hardcoded_customer_branch",
-                                    path=rel,
-                                    line=node.lineno,
-                                    message=f"Hardcoded customer/tenant comparison on '{lhs_name}'.",
-                                    fix=(
-                                        "Replace customer-specific branches with a validated, "
-                                        "database-backed setting applied through shared code in its scope."
-                                    ),
-                                )
-                            )
-            self.generic_visit(node)
-
     Visitor().visit(tree)
     return findings
 
 
-def _scan_ts_js(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
-    findings: list[SensorFinding] = []
-    if "arch.n_plus_one_loop" in cfg.disabled_rules or (
-        not cfg.check_tests and _is_test_path(rel)
-    ):
-        return findings
-    lines = text.splitlines()
-    # Track simple brace-scoped loop nesting for awaited I/O calls.
-    loop_braces: list[int] = []
-    depth = 0
-    for idx, line in enumerate(lines, start=1):
-        stripped = line.strip()
-        if stripped.startswith("//"):
-            continue
-        if _TS_LOOP_RE.search(line):
-            loop_braces.append(depth)
-        if loop_braces and _TS_IO_RE.search(line):
-            if not _has_inline_allow(lines, idx, "harness: allow-loop-io"):
-                findings.append(
-                    SensorFinding(
-                        rule="arch.n_plus_one_loop",
-                        path=rel,
-                        line=idx,
-                        message="Awaited network/DB I/O call inside a loop.",
-                        fix=(
-                            "Batch the operation (bulk endpoint / Promise.all with bounded concurrency / "
-                            "set-based query), or annotate with '// harness: allow-loop-io <reason>'."
-                        ),
-                    )
-                )
-        depth += line.count("{") - line.count("}")
-        while loop_braces and depth <= loop_braces[-1]:
-            loop_braces.pop()
-    return findings
-
-
 def _scan_shell(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
-    if "arch.broad_git_stage" in cfg.disabled_rules or (
-        not cfg.check_tests and _is_test_path(rel)
-    ):
+    if "arch.broad_git_stage" in cfg.disabled_rules or (not cfg.check_tests and _is_test_path(rel)):
         return []
     findings: list[SensorFinding] = []
     lines = text.splitlines()
@@ -640,29 +463,67 @@ def _scan_shell(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
         stripped = line.strip()
         if stripped.startswith("#"):
             continue
-        if _BROAD_GIT_RE.search(line) and not _has_inline_allow(
-            lines, idx, "harness: allow-broad-git"
-        ):
+        if _BROAD_GIT_RE.search(line) and not _has_inline_allow(lines, idx, "harness: allow-broad-git"):
             findings.append(
                 SensorFinding(
                     rule="arch.broad_git_stage",
                     path=rel,
                     line=idx,
                     message="Broad git command risks sweeping up or discarding neighbor work in a shared checkout.",
-                    fix=(
-                        "Use path-scoped git commands ('git add -- <paths>'). "
-                        "For isolated temp repos, annotate with '# harness: allow-broad-git <reason>'."
-                    ),
+                    fix=("Use path-scoped git commands ('git add -- <paths>'). For isolated temp repos, annotate with '# harness: allow-broad-git <reason>'."),
                 )
             )
     return findings
+
+
+def _scan(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
+    ending = Path(rel).suffix.lower()
+    if ending not in (".py", ".sh", ".bash"):
+        return []
+    try:
+        return (_scan_python if ending == ".py" else _scan_shell)(rel, text, cfg)
+    except Exception as exc:
+        last = traceback.extract_tb(exc.__traceback__)[-1]
+        where = f"{type(exc).__name__} at {Path(last.filename).name}:{last.lineno}"
+        return [
+            SensorFinding(
+                STUMBLED,
+                rel,
+                1,
+                f"The harness's own checks went wrong in this file ({where}) and have found nothing in it.",
+                "This is a fault of the harness, not of the file. Hand it on with `harness work add --text`.",
+                "warn",
+            )
+        ]
+
+
+def idle_marks(rel: str, text: str, comments: Iterable[tuple[int, str]], cfg: SensorConfig) -> list[SensorFinding]:
+    marks = [(first + said.count("\n", 0, one.start()), one[1]) for first, said in comments for one in _MARK.finditer(said)]
+    if not marks or IDLE in cfg.disabled_rules:
+        return []
+    if rel.endswith(".py"):
+        try:
+            ast.parse(text)
+        except SyntaxError, ValueError, RecursionError:
+            return []
+    bare = _scan(rel, _MARK.sub(lambda one: one[0].replace("-", "_", 1), text), cfg)
+    if any(one.rule == STUMBLED for one in bare):
+        return []
+    red = {(one.rule, one.line) for one in bare}
+    found: list[SensorFinding] = []
+    for line, name in marks:
+        rule = _ALLOWS.get(name)
+        if rule in cfg.disabled_rules or {(rule, line), (rule, line + 1)} & red:
+            continue
+        why = f"`{rule}` finds nothing on its line or the one below" if rule else "no check knows it"
+        found.append(SensorFinding(IDLE, rel, line, f"`harness: allow-{name}` allows nothing here: {why}.", "Take the mark out."))
+    return found
 
 
 MIGRATION_FOLDERS: Final = (("alembic", "versions"), ("migrations", "versions"))
 
 
 def migration_folder(path: str) -> str:
-    """The folder of an Alembic migration by its path, or nothing if it is no migration."""
     folder, _, name = path.rpartition("/")
     if not name.endswith(".py") or name == "__init__.py":
         return ""
@@ -673,7 +534,6 @@ ALEMBIC_NAMES: Final = ("revision", "down_revision")
 
 
 def alembic_name(node: ast.stmt) -> str:
-    """What a statement gives a value to, where that is one plain name."""
     targets = node.targets if isinstance(node, ast.Assign) else []
     targets = [node.target] if isinstance(node, ast.AnnAssign) else targets
     only = targets[0] if len(targets) == 1 else None
@@ -681,10 +541,6 @@ def alembic_name(node: ast.stmt) -> str:
 
 
 def alembic_header(tree: ast.Module) -> tuple[str | None, tuple[str, ...], str]:
-    """Revision and parents as an Alembic migration names them, and what of it cannot be read.
-
-    A parent that is computed looks like no parent otherwise, and that is another thing.
-    """
     rev: str | None = None
     downs: tuple[str, ...] = ()
     unread = dict.fromkeys(ALEMBIC_NAMES, "")
@@ -710,10 +566,7 @@ def alembic_header(tree: ast.Module) -> tuple[str | None, tuple[str, ...], str]:
     return rev, downs, unread["revision"] or unread["down_revision"]
 
 
-def parse_alembic_source(
-    text: str, filename: str = "<migration>"
-) -> tuple[str | None, tuple[str, ...]]:
-    """Extract (revision, down_revisions) from an Alembic migration file using Python AST."""
+def parse_alembic_source(text: str, filename: str = "<migration>") -> tuple[str | None, tuple[str, ...]]:
     try:
         tree = ast.parse(text, filename=filename)
     except SyntaxError:
@@ -722,19 +575,12 @@ def parse_alembic_source(
 
 
 type Headers = Mapping[str, tuple[str, tuple[str, ...]]]
-"""Revision and parents of migrations, by the blob that Git has of them."""
 type KnownHeaders = Callable[[Path, Collection[str]], Headers]
-"""What somebody has read of these blobs in this folder. One that is not in the answer is read here."""
 
 
 def _git_names(
     folder: Path,
 ) -> tuple[frozenset[str], frozenset[str], str, dict[str, str]]:
-    """Return (untracked_basenames, origin_basenames, origin_ref, blobs) for an Alembic folder.
-
-    `blobs` has the files in it that are on disk as they are in the index.
-    """
-    # Hooks load this module alone, so it takes nothing else along at the top.
     from harness_core.leak.repository import offline
 
     try:
@@ -765,8 +611,7 @@ def _git_names(
                 "-C",
                 str(repo_root),
                 "ls-files",
-                # Each file with a letter: H is on disk as in the index. With -v one that Git was told not to look at has
-                # a small letter, so it is none of those.
+                # H: on disk as in the index. A small letter: Git was told not to look at it. https://git-scm.com/docs/git-ls-files
                 *("-v", "-z", "--stage", "--cached", "--modified"),
                 "--others",
                 "--exclude-standard",
@@ -849,10 +694,6 @@ def _git_names(
 
 
 def parse_alembic_dir(folder: Path, known: KnownHeaders | None = None) -> AlembicGraph:
-    """Parse an entire Alembic versions directory via Python AST (accurate multi-line & typed headers).
-
-    There can be hundreds of files, and mostly one of them is new. `known` may answer for the others.
-    """
     revs: dict[str, AlembicRevision] = {}
     referenced: set[str] = set()
     if not folder.is_dir():
@@ -895,31 +736,32 @@ def scan_alembic_dirs(
     migration_dirs: set[Path],
     *,
     touched_files: Sequence[str] = (),
+    advisory: bool = False,
     config: SensorConfig | None = None,
     known: KnownHeaders | None = None,
 ) -> list[SensorFinding]:
-    """Scan Alembic directories for multi-head forks and untracked parent chaining."""
     ws = workspace.resolve()
     cfg = load_config(ws) if config is None else config
     check_multi = "arch.alembic_multi_head" not in cfg.disabled_rules
     check_untracked = "arch.alembic_untracked_parent" not in cfg.disabled_rules
     if not check_multi and not check_untracked:
         return []
-    touched_set = {Path(p).name for p in touched_files}
+    targets: dict[Path | None, set[str]] = {}
+    for name in touched_files:
+        path = ws / name
+        targets.setdefault(path.parent if advisory else None, set()).add(path.name)
     findings: list[SensorFinding] = []
     for folder in sorted(migration_dirs):
-        if not folder.is_dir():
+        touched_set = targets.get(folder if advisory else None, set())
+        if (advisory and not touched_set) or not folder.is_dir():
             continue
         graph = parse_alembic_dir(folder, known)
         try:
             rel_dir = folder.resolve().relative_to(ws).as_posix()
         except ValueError:
             rel_dir = str(folder)
-        if check_multi and len(graph.heads) > 1:
-            labeled = [
-                f"{h}[untracked]" if graph.revisions[h].untracked else h
-                for h in graph.heads[:6]
-            ]
+        if check_multi and len(graph.heads) > 1 and (not advisory or any(graph.revisions[h].path.name in touched_set for h in graph.heads)):
+            labeled = [f"{h}[untracked]" if graph.revisions[h].untracked else h for h in graph.heads[:6]]
             findings.append(
                 SensorFinding(
                     rule="arch.alembic_multi_head",
@@ -940,12 +782,7 @@ def scan_alembic_dirs(
                     parent_obj = graph.revisions.get(parent_rev)
                     if parent_obj is None or not parent_obj.untracked:
                         continue
-                    # If the parent is in the same target set being landed together, or already exists
-                    # on origin/qa / origin/main (local branch just behind origin), do not flag as cross-track coupling.
-                    if (
-                        parent_obj.path.name in touched_set
-                        or parent_obj.path.name in graph.origin_names
-                    ):
+                    if parent_obj.path.name in touched_set or parent_obj.path.name in graph.origin_names:
                         continue
                     try:
                         rel_path = rev_obj.path.resolve().relative_to(ws).as_posix()
@@ -976,7 +813,6 @@ def scan_paths(
     config: SensorConfig | None = None,
     known: KnownHeaders | None = None,
 ) -> list[SensorFinding]:
-    """Run all enabled architectural sensors on the specified workspace-relative paths."""
     ws = workspace.resolve()
     cfg = load_config(ws) if config is None else config
     findings: list[SensorFinding] = []
@@ -990,30 +826,28 @@ def scan_paths(
         if not full.is_file() or full.is_symlink():
             continue
         parts = rel.split("/")
-        if (
-            len(parts) >= 3
-            and parts[-2] == "versions"
-            and parts[-3] in ("alembic", "migrations")
-        ):
+        if len(parts) >= 3 and parts[-2] == "versions" and parts[-3] in ("alembic", "migrations"):
             alembic_dirs.add(full.parent)
             touched_migrations.append(rel)
         if CLASH not in cfg.disabled_rules:
-            with contextlib.suppress(OSError):  # As with the text below.
+            with contextlib.suppress(OSError):
                 left = clash_left.clashes(full.read_bytes())
                 findings.extend(clash_finding(rel, line) for line, _ in left)
-        suffix = full.suffix.lower()
-        if suffix not in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"):
+        prose = cfg.shared_text(rel)
+        if not prose and full.suffix.lower() not in (".py", ".sh", ".bash"):
             continue
         try:
             text = full.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if suffix == ".py":
-            findings.extend(_scan_python(rel, text, cfg))
-        elif suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs"):
-            findings.extend(_scan_ts_js(rel, text, cfg))
-        elif suffix in (".sh", ".bash"):
-            findings.extend(_scan_shell(rel, text, cfg))
+        if prose:
+            from harness_core import markdown
+
+            fields = re.sub(r"(?<!`)`([^\W_]+_\w+)`(?!`)", r"\1", text)
+            plain = markdown.mask_code(fields)
+            findings.extend(_policy(rel, i) for i in set(shared_prose.lines(plain)))
+        else:
+            findings.extend(_scan(rel, text, cfg))
 
     if alembic_dirs:
         findings.extend(
@@ -1025,5 +859,12 @@ def scan_paths(
                 known=known,
             )
         )
+
+    if TRAVELS not in cfg.disabled_rules:
+        from harness_core import travels
+
+        fix = f"Add it to the list that [travels] in {travels.SETTINGS} names. If this line never runs there, it goes into the function that needs it, and why into [travels.stays]."
+        gaps = travels.gaps(ws, {*rel_paths})
+        findings += [SensorFinding(TRAVELS, *gap, fix) for gap in gaps]
 
     return sorted(findings, key=lambda f: (f.path, f.line, f.rule))

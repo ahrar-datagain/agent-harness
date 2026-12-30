@@ -1,0 +1,19 @@
+# Proven on 841c52f80d79, 29 Dec 2026 IST: 14 hits before it, 0 in the code of that day, 0 wrong.
+id: hour-without-zone
+language: python
+message: An hour in this machine's own zone, and the text doesn't say which zone that is.
+note: Use `words.told_at(at)`, which says it in the owner's time with its zone, or put `%Z` behind the hour.
+files: ["packages/*/src/**"]
+rule:
+  any:
+    - {kind: interpolation, regex: '(?s)(localtime|fromtimestamp|astimezone\(\)).*:[^}]*%(H|I|X|c)'}
+    - kind: call
+      all:
+        - has: {field: function, regex: 'strftime$'}
+        - regex: '%(H|I|X|c)'
+        - regex: '(localtime|fromtimestamp|astimezone\(\))'
+  not:
+    any:
+      - regex: '%Z|%z|UTC|timezone\.utc'
+      - regex: 'fromtimestamp\([^:]*(, *zone|words\.zone\(\))'
+      - has: {stopBy: end, kind: call, regex: '^[\w.]*strftime\('}

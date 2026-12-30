@@ -1,0 +1,7 @@
+cpu_pct = [20, 95]
+cpu_wait = [10, 25]
+memory_wait = [0.5, 2]
+disk_wait = [2, 10]
+memory_free_gb = [8, 4]
+disk_free_gb = [20, 10]
+t3_main = [60, 85]

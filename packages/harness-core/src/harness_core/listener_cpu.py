@@ -1,5 +1,3 @@
-"""Completed commands charged to a Claude session by Linux, shared by the listener's workers for one hour."""
-
 import json
 import os
 import sqlite3
@@ -33,7 +31,6 @@ CREATE TABLE IF NOT EXISTS spent(thread TEXT, seconds REAL, at REAL) STRICT;
 CREATE INDEX IF NOT EXISTS by_time ON spent(at);
 CREATE TABLE IF NOT EXISTS advised(thread TEXT PRIMARY KEY, at REAL) STRICT;
 """
-# Worker-local directory of Claude's own session records. Only the kernel can confirm a PID is still the same process.
 _known: dict[tuple[Path, str], tuple[int, int]] = {}
 _scanned: dict[Path, tuple[int, int]] = {}
 
@@ -49,10 +46,7 @@ def _ticks(pid: int, started: int) -> int | None:
 
 
 def _agent(session: str) -> tuple[int, int] | None:
-    root = (
-        Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-        / "sessions"
-    )
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
     key = root, session
     if known := _known.get(key):
         return known
@@ -80,10 +74,8 @@ def _run(cwd: str, settings: Mapping[str, Any]) -> str:
         return ELSEWHERE
     config = paths.resolve()
     here = Path(cwd).resolve()
-    root = radar.canonical_workspace(radar.resolve_workspace(here, config=config))
-    by_root = {
-        host.place(config, name).resolve(): value for name, value in choices.items()
-    }
+    root = radar.canonical_workspace(radar.resolve_workspace(here))
+    by_root = {host.place(config, name).resolve(): value for name, value in choices.items()}
     matches = [p for p in by_root if here.is_relative_to(p) or root.is_relative_to(p)]
     return by_root[max(matches, key=lambda p: len(p.parts))] if matches else ELSEWHERE
 
@@ -96,7 +88,6 @@ def record(
     light: bool,
     now: float,
 ) -> float:
-    """One baseline per process, even across simultaneous hooks and a change of release. Only a step can earn advice."""
     pid, started = process
     file = listener_cost.folder(state) / "commands.sqlite3"
     with migration_view.writing(state, file, 0, also=_DDL) as db:
@@ -105,7 +96,6 @@ def record(
             _known.clear()
             _scanned.clear()
             return 0
-        # A single command can run longer than the reporting interval.
         db.execute("DELETE FROM sampled WHERE at <= ?", (now - 24 * HOUR,))
         db.execute("DELETE FROM spent WHERE at <= ?", (now - HOUR,))
         db.execute("DELETE FROM advised WHERE at <= ?", (now - HOUR,))
@@ -116,36 +106,25 @@ def record(
         if not step and last and ticks >= last[0]:
             return 0
         db.execute(
-            "INSERT OR REPLACE INTO sampled VALUES(?,?,?,?,?)",
+            "INSERT OR REPLACE INTO sampled(pid, started, thread, ticks, at) VALUES(?,?,?,?,?)",
             (pid, started, thread, ticks, now),
         )
         if not step or not last or ticks <= last[0]:
             return 0
         seconds = (ticks - last[0]) / os.sysconf("SC_CLK_TCK")
-        db.execute("INSERT INTO spent VALUES(?,?,?)", (thread, seconds, now))
-        if (
-            light
-            and seconds > HEAVY
-            and db.execute(
-                "INSERT OR IGNORE INTO advised VALUES(?,?)", (thread, now)
-            ).rowcount
-        ):
+        db.execute(
+            "INSERT INTO spent(thread, seconds, at) VALUES(?,?,?)",
+            (thread, seconds, now),
+        )
+        if light and seconds > HEAVY and db.execute("INSERT OR IGNORE INTO advised(thread, at) VALUES(?,?)", (thread, now)).rowcount:
             return seconds
     return 0
 
 
-def at_event(
-    state: Path, payload: Mapping[str, Any], event: str, settings: Mapping[str, Any]
-) -> str:
+def at_event(state: Path, payload: Mapping[str, Any], event: str, settings: Mapping[str, Any]) -> str:
     thread = os.environ.get("T3CODE_THREAD_ID", "")
     session = payload.get("session_id")
-    if (
-        sys.platform != "linux"
-        or not thread
-        or not isinstance(session, str)
-        or not session
-        or payload.get("agent_id")
-    ):
+    if sys.platform != "linux" or not thread or not isinstance(session, str) or not session or payload.get("agent_id"):
         return ""
     process = _agent(session)
     if not process:
@@ -160,7 +139,6 @@ def at_event(
             time.time(),
         )
     except sqlite3.OperationalError as exc:
-        # Leave the baseline intact. The kernel counters are cumulative.
         if getattr(exc, "sqlite_errorcode", 0) & 255 in (
             sqlite3.SQLITE_BUSY,
             sqlite3.SQLITE_LOCKED,
@@ -173,12 +151,16 @@ def at_event(
     return f"This step used {seconds:.1f} CPU seconds. Keep this machine for light work. Run heavy commands elsewhere with `{run}`."
 
 
+def busiest(state: Path, now: float, most: int, *, wait: float = 1) -> list[tuple[str, float]] | None:
+    ask = """SELECT thread, sum(seconds) AS used FROM spent INDEXED BY by_time
+             WHERE at > ? AND at <= ? GROUP BY thread ORDER BY used DESC, thread LIMIT ?"""
+    file = listener_cost.folder(state) / "commands.sqlite3"
+    with migration_view.opened(file, wait) as db:
+        return db.execute(ask, (now - HOUR, now, most)).fetchall() if db else None
+
+
 def top(state: Path, now: float) -> list[dict[str, Any]]:
-    """Only resolve the five names when somebody asks to see them."""
-    ask = """SELECT thread, sum(seconds) AS used FROM spent WHERE at > ? AND at <= ?
-             GROUP BY thread ORDER BY used DESC, thread LIMIT 5"""
-    with migration_view.opened(listener_cost.folder(state) / "commands.sqlite3") as db:
-        rows = db.execute(ask, (now - HOUR, now)).fetchall() if db else []
+    rows = busiest(state, now, 5)
     if not rows:
         return []
     names: dict[str, str] = {}

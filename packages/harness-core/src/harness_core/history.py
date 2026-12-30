@@ -68,26 +68,28 @@ class Report:
     read: int = 0
     written: int = 0
     stopped: bool = False
-    # Sources that are no more, whose text stays, and sessions that T3 ran and has no thread for.
     gone: int = 0
+    """Sources that are no more, whose text stays."""
     alone: int = 0
-    # Secrets that became known now, and the older files in which they were replaced.
+    """Sessions that T3 ran and has no thread for."""
     learned: int = 0
+    """Secrets that became known now."""
     cleaned: int = 0
+    """The older files in which they were replaced."""
     unread: dict[str, int] = field(default_factory=dict[str, int])
     damaged: list[str] = field(default_factory=list[str])
 
 
 @contextmanager
 def _open(config: Settings, fresh: bool = False) -> Generator[tuple[Days, State]]:
-    """The folder and its state, for one that changes it. Nobody else does until this ends."""
+    """The folder and its state, for one that changes it. Nobody else does until this ends.
+    The list of secrets comes first, so that no text is ever there without one."""
     look(config)
     ensure_private_dir(config.root)
     days = Days(config.root, config.zone)
     with days.alone():
         state = look(config)
         if state is None:
-            # First the list, so that a text is never there without one.
             which = Known(config.secrets, fresh=fresh).save()
             state = State(config.root / "state.json", config.zone.key, which)
             state.save()
@@ -107,9 +109,6 @@ def may_begin_a_list() -> None:
             return
         raise
     raise HarnessError("history_secrets_fit")
-
-
-# --- a run ---------------------------------------------------------------------------------------------------------
 
 
 def write(
@@ -163,8 +162,8 @@ class _Stopped(Exception):
 
 
 def _tidy(config: Settings, days: Days) -> None:
-    """Remove what a killed run left half written: it can hold words. Only what carries the name of a file of ours."""
-    # This says so by name if a folder cannot be looked into.
+    """Remove what a killed run left half written: it can hold words. Only what carries the name of a file of ours.
+    It fails with its name if a folder can't be looked into."""
     days.walk()
     where = dict.fromkeys(days.folders(), NAME)
     for path in (config.root / "state.json", config.secrets):
@@ -186,8 +185,8 @@ class _Job:
     above: set[str] = field(default_factory=set[str])
     forked: set[str] = field(default_factory=set[str])
     begun: datetime | None = None
-    # A session that T3 ran and has no thread for. Nothing of it is written.
     alone: bool = False
+    """T3 ran it and has no thread for it. Nothing of it is written."""
 
     @property
     def key(self) -> str:
@@ -237,19 +236,19 @@ class _Run:
         self.report = Report()
         self.here: set[str] = set()
         self.threads: dict[str, dict[str, bool]] = {}
-        # The files of every source, as this run leaves them.
         self.files: dict[str, dict[date, Path]] = {}
-        # What this run learned. It is on the list, and may still stand in files.
+        """The files of each source, as this run leaves them."""
         self.new: set[str] = set()
+        """What this run learned. It is on the list, and may still stand in files."""
 
     def whole(self, homes: Homes, fresh: bool) -> Report:
+        """A damaged file is looked at again, because somebody may have brought it back."""
         report, state, root = self.report, self.state, self.days.root
         try:
             if fresh:
                 self._begin_a_list(homes)
             self._clean_all()
             for path in map(root.joinpath, state.damaged):
-                # Somebody may have brought it back.
                 if path.exists():
                     self._change(path)
             for job, said in self._read(self._changed(homes)):
@@ -263,7 +262,6 @@ class _Run:
         report.alone = len(state.alone)
         report.unread = {self.redact(name): n for name, n in state.unread.values()}
         if not report.stopped:
-            # Every file that was damaged before has been looked at again.
             state.damaged = []
         _note_damage(self.days, state)
         report.damaged = sorted(str(p.relative_to(root)) for p in self.days.damaged)
@@ -276,8 +274,6 @@ class _Run:
     def _pause(self) -> None:
         if self.stop():
             raise _Stopped
-
-    # --- secrets --------------------------------------------------------------------------------------------------------
 
     def redact(self, text: str) -> str:
         """``text`` without secrets. A new one is on the list, on the disk, before this returns."""
@@ -310,12 +306,12 @@ class _Run:
     def _clean_all(self) -> None:
         """Take every value on the list out of all files, and only then say so. The state on the disk is behind the list after
         a run that was cut off, after a value became known, and where a better rule has not gone through all files yet.
-        Nobody notes how far this got: it takes minutes, and doing it again changes nothing."""
+        Nobody notes how far this got: it takes minutes, and doing it again changes nothing.
+        If this run learned all that they aren't clean of, a look at each file is enough to pass over those without it."""
         state, version = self.state, history_known.VERSION
         while state.secrets.values < (n := len(self.known)) or state.rule != version:
             new, self.new = self.new, set()
             forms = [value.encode() for value in new]
-            # Where this run learned all that the files are not clean of, those without any of it need no more than a look.
             mine = state.rule == version and state.secrets.values + len(new) == n
             for path in self._files():
                 if not mine or history_known.holds(bytes_of(path), forms):
@@ -336,11 +332,11 @@ class _Run:
         self.state.secrets = self.known.which(0)
         self._save()
 
-    # --- what has to be read ------------------------------------------------------------------------------------------
-
     def _changed(self, homes: Homes) -> list[_Job]:
         """Every source that is not as it was read, or that lacks a file. What was forgotten is removed here, with everything
-        that belongs to it by now. So all of that is known and stored before a word of any source is written."""
+        that belongs to it by now. So all of that is known and stored before a word of any source is written.
+        A session whose threads somebody deleted in T3 goes with its helpers, down to the last one. A fork goes on by itself, and so
+        does what has a thread in T3."""
         state = self.state
         self.threads = history_t3.known_sessions()
         for child, parent in history_t3.children().items():
@@ -349,7 +345,6 @@ class _Run:
             _Job(tid, _revision("t3", rev))
             for tid, rev in history_t3.revisions().items()
         ]
-        # Somebody deleted the threads of these sessions in T3, and nobody wants them back. T3 knows them without their files.
         deleted: set[str] = set()
         living: set[str] = set()
         for native, links in self.threads.items():
@@ -380,30 +375,28 @@ class _Run:
                 _note(state.helpers, job.name, [parent])
             if fork:
                 state.forks[job.key] = key_of(fork)
-        # Their helpers too, and so on downwards, through what was noted of all sessions so far: one between two others can
-        # be gone. A fork goes on by itself, and so does whatever has a thread in T3.
         helpers = {k: above for k, above in state.helpers.items() if k not in living}
         deleted = _family(deleted, (), helpers)
-        # For the text they are gone, as the thread itself is.
         self.here -= deleted
         self._forget()
         unwanted = deleted | state.forgotten.keys()
         return [job for job in jobs if job.key not in unwanted]
 
     def _forget(self) -> None:
-        """Remove what belongs to something forgotten."""
+        """Remove what belongs to something forgotten. First the decision is stored, then the files go."""
         state, files = self.state, self.files
         found = _family(state.forgotten, _linked(state, self.threads), _above(state))
         for key in found - state.forgotten.keys():
             state.forgotten[key] = str(self.now.date())
-        # First the decision, then the files.
         self._save()
         for key in state.forgotten.keys() & (files.keys() | state.read.keys()):
             self.days.forget(files.pop(key, {}).values())
             _drop(state, key)
 
     def _read(self, jobs: Sequence[_Job]) -> Iterator[tuple[_Job, Said]]:
-        """What the sources say now, one after the other."""
+        """What the sources say now, one after the other.
+        A session that has just begun waits for the next run: then it is known whose helper it is. A fork can be of a fork, and T3
+        can have the words of each."""
         threads = {job.name: job for job in jobs if job.source is None}
         for group in history_t3.batches(threads):
             self._pause()
@@ -416,7 +409,6 @@ class _Run:
             try:
                 session = history_sessions.read(job.source)
             except FileNotFoundError:
-                # It was there a moment ago, and nobody has read what it said last.
                 _again(self.state, job.key)
                 self.state.unread[job.key] = (self.redact(job.name), 1)
                 continue
@@ -425,27 +417,22 @@ class _Run:
             if (parent and key_of(parent) not in state.helpers.get(job.key, [])) or (
                 fork and key_of(fork) != state.forks.get(job.key)
             ):
-                # It has just begun. The next run knows whose helper it is before it writes a word of it.
                 continue
             job.alone = session.by_t3 and not job.threads
             job.above = {key_of(name) for name in job.threads}
             job.begun = session.begun
-            # The one it was forked from can be a fork itself, and T3 can have the words of each.
             fork = state.forks.get(job.key)
             while fork and fork not in job.forked:
                 job.forked |= {fork, *state.links.get(fork, [])}
                 fork = state.forks.get(fork)
             yield job, session.said(job.source, self.days.zone, job.threads)
 
-    # --- writing --------------------------------------------------------------------------------------------------------
-
     def _write(self, job: _Job, raw: Said) -> None:
+        """What somebody brought back, or this run has just learned, can still stand in the files. What is compared with them has a note there."""
         state, key, said = self.state, job.key, self._clean(raw)
         if job.above | job.forked and said.entries:
             said.entries = self._own(job, said.entries)
         try:
-            # What somebody brought back, or this run has just learned, can still stand in the files. It is a note in what
-            # is compared with them.
             files = self.days.add(said, self.files.get(key, {}), self.now, self._clean)
         except Damaged:
             return
@@ -467,13 +454,13 @@ class _Run:
 
         T3 has the pieces of its own thread under the same id. A fork begins with all that the other one had until then, and
         only there the same id and words are the same message: Codex can number them in each file from the first one on. Who
-        said it does not count, because in a helper's file what somebody typed above looks like a brief."""
+        said it does not count, because in a helper's file what somebody typed above looks like a brief.
+        The text knows whole seconds, so the beginning counts without its fraction."""
         told = set(map(same, self._texts(job.above)))
         had: dict[tuple[str, str], datetime] = {}
         for e in self._texts(job.forked):
             key, _, words = same(e)
             had[key, words] = min(e.at, had.get((key, words), e.at))
-        # The text knows whole seconds.
         begun = job.begun.replace(microsecond=0) if job.begun else _LONG_AGO
         own: list[Entry] = []
         for e in sorted(entries, key=lambda e: e.at):
@@ -510,7 +497,6 @@ class _Run:
             if there or lost + missing:
                 _note_read(state, key, GONE, lost + missing, there)
             else:
-                # Nothing of it was ever written. What could not be read of it stays named.
                 state.read.pop(key, None)
 
 
@@ -525,8 +511,6 @@ def _drop(state: State, key: str) -> None:
     state.alone = [other for other in state.alone if other != key]
     state.damaged = [name for name in state.damaged if Path(name).stem[11:] != key]
 
-
-# --- forgetting ----------------------------------------------------------------------------------------------------
 
 # The app copies a thread as a link: its scheme, the environment, then the thread.
 _LINK: Final = re.compile("t3-thread:" + r"//v2/[^/]+/")
@@ -596,10 +580,11 @@ class Going(NamedTuple):
 def forget(threads: Sequence[str], *, apply: bool) -> Going:
     """Remove the text of threads or sessions from every day, and never write it again. Everything of the same
     conversation goes with it, also what T3 links to it later. A source can be forgotten before anything of it was
-    written. Without ``apply`` only say what would go."""
+    written. Without ``apply`` only say what would go.
+    The decision is stored first: from then on no answer has them, and the next run completes a command that stopped halfway.
+    A name in the form of a key can be a source's own name all the same."""
     config = settings()
     given = {_LINK.sub("", thread.strip()) for thread in threads}
-    # A name in the form of a key can be a source's own name all the same.
     keys = {name for name in given if _KEY.fullmatch(name)} | set(map(key_of, given))
     sessions, children = history_t3.known_sessions(), history_t3.children()
     days = Days(config.root, config.zone)
@@ -632,8 +617,6 @@ def forget(threads: Sequence[str], *, apply: bool) -> Going:
     with _open(config) as (held, state):
         family, files = found(state)
         today = str(datetime.now(config.zone).date())
-        # First the decision, then the files: from here on no answer has them, and a command that stops halfway is
-        # completed by the next run.
         state.forgotten |= {key: state.forgotten.get(key, today) for key in family}
         for key in family:
             _drop(state, key)

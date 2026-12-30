@@ -1,5 +1,3 @@
-"""Resolve a per-checkout test command and bind the selected inputs to its receipt."""
-
 import hashlib
 import json
 import os
@@ -9,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from harness_core import mapped_runner, verify_inputs
+from harness_core import mapped_runner, needs, verify_inputs
 from harness_core.errors import HarnessError
 from harness_core.verify_policy import VerifyPolicy
 
@@ -29,7 +27,6 @@ _PY_MANIFESTS = (
 
 
 def _local_domain(step: str) -> str:
-    # Expire passes that could have inherited disabled assertions from the caller.
     return PYTEST_LOCAL_DOMAIN if step == PYTEST else verify_inputs.DOMAIN
 
 
@@ -38,10 +35,7 @@ def _pytest_declared(repo: Path) -> bool:
         return True
     for name in ("setup.cfg", "tox.ini"):
         config = repo / name
-        if config.is_file() and any(
-            line.strip() in ("[tool:pytest]", "[pytest]")
-            for line in config.read_text().splitlines()
-        ):
+        if config.is_file() and any(line.strip() in ("[tool:pytest]", "[pytest]") for line in config.read_text().splitlines()):
             return True
     project = repo / "pyproject.toml"
     if not project.is_file():
@@ -55,7 +49,6 @@ def _node_declared(repo: Path) -> bool:
     if not manifest.is_file():
         return False
     doc: dict[str, Any] = json.loads(manifest.read_bytes())
-    # Never run a shell or lifecycle scripts just because package.json declares one.
     return doc.get("scripts", {}).get("test") == "node --test"
 
 
@@ -65,21 +58,14 @@ def _declared(owner: str, step: str, policy: VerifyPolicy) -> tuple[str, ...] | 
 
 
 def portable_runner(owner: str, step: str, policy: VerifyPolicy) -> str:
-    """Portable requirement, independent of executable lookup and machine identity."""
-    return _runner_key(
-        step, _declared(owner, step, policy), getattr(policy, "isolate_tests", False)
-    )
+    return _runner_key(step, _declared(owner, step, policy), getattr(policy, "isolate_tests", False))
 
 
 def default_runner(step: str, key: str) -> bool:
-    """Compare the bound declaration, without resolving tools in a different checkout."""
     if key == _runner_key(step, None, False):
         return True
     if step == PYTEST:
-        return any(
-            key == _runner_key(step, (f"{env}/bin/python", "-m", "pytest"), False)
-            for env in _PYTHON_ENVS
-        )
+        return any(key == _runner_key(step, (f"{env}/bin/python", "-m", "pytest"), False) for env in _PYTHON_ENVS)
     return step == NODE and key == _runner_key(step, ("node", "--test"), False)
 
 
@@ -124,9 +110,7 @@ class Plan:
     tests: list[str]
     runner_hash: str
     idle: float
-    inputs: verify_inputs.Snapshot = field(
-        default=verify_inputs.Snapshot("", "unknown"), compare=False
-    )
+    inputs: verify_inputs.Snapshot = field(default=verify_inputs.Snapshot("", "unknown"), compare=False)
     declaration: str = ""
 
     @property
@@ -141,11 +125,9 @@ class Plan:
                 "unverified",
                 0,
                 [],
-                f"no test command known for {self.label}",
+                needs.tests_of(self.repo, self.tests) or f"no test command known for {self.label}",
             ).with_execution(self.tests)
-        run = (
-            mapped_runner.run_pytest if self.name == PYTEST else mapped_runner.run_node
-        )
+        run = mapped_runner.run_pytest if self.name == PYTEST else mapped_runner.run_node
         return run(self.repo, self.label, self.command, self.tests, self.idle)
 
 
@@ -160,9 +142,7 @@ def loader_names(python: list[str], node: list[str]) -> set[str]:
     return loaders
 
 
-def snapshot(
-    repo: Path, targets: list[str], python: list[str], node: list[str]
-) -> verify_inputs.Snapshot:
+def snapshot(repo: Path, targets: list[str], python: list[str], node: list[str]) -> verify_inputs.Snapshot:
     return verify_inputs.capture(repo, targets, loader_names(python, node))
 
 
@@ -193,13 +173,9 @@ def resolve(
             ).encode()
         )
         if cmd and os.access(cmd[0], os.X_OK) and Path(cmd[0]).is_file():
-            # Never resolve the symlink for execution. Its spelling selects the venv.
             info = os.stat(cmd[0])
-            digest.update(
-                str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)).encode()
-            )
+            digest.update(str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)).encode())
             if step == NODE:
-                # A pass from a reporter that accepted weaker evidence must expire.
                 digest.update(mapped_runner.NODE_REPORTER.read_bytes())
             configs = _PY_MANIFESTS if step == PYTEST else ("package.json",)
             for name in (*configs, *tests):
@@ -212,9 +188,7 @@ def resolve(
         else:
             signature = ""
     except (OSError, ValueError, TypeError, AttributeError) as exc:
-        raise HarnessError(
-            "verify_plan_invalid", detail={"reason": type(exc).__name__}
-        ) from None
+        raise HarnessError("verify_plan_invalid", detail={"reason": type(exc).__name__}) from None
     return Plan(
         step,
         repo,
@@ -229,13 +203,11 @@ def resolve(
 
 
 def tree_bound(row: dict[str, Any]) -> bool:
-    """Local-only tests cannot stand in for an execution on the committed tree."""
     plan: dict[str, Any] = row.get("proof_plan") or {}
     return plan.get("scope") == "tree" and "reason" not in plan
 
 
 def matches(steps: list[dict[str, Any]], plans: list[Plan]) -> bool:
-    """No step from another checkout, earlier runner or partial plan can cover a missing one."""
     actual = [s for s in steps if s.get("name") in (NODE, PYTEST)]
     if len(actual) != len(plans):
         return False

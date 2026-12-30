@@ -1,12 +1,3 @@
-"""Whether the old entry in T3 of a thread that has moved can be deleted.
-
-After this sentence somebody deletes something that nobody can bring back. So it is never drawn from what was written down: it is
-the result of a comparison that is made at that moment, between the entry here and the thread where it is now, message by
-message. Whatever could not be compared is said as not known.
-
-No step of a move asks this or waits for it. It is the one question that is asked about a thread
-here after it has gone, and it is about the entry itself."""
-
 import sqlite3
 import time
 from collections import Counter, defaultdict
@@ -20,16 +11,11 @@ from harness_core.errors import HarnessError
 from harness_core.move_there import No
 
 _SECONDS: Final = 20.0
-"""So long each side may read, for all of them together: a very long conversation is not known, and holds up nobody. On a busy
-machine 1,700 messages took 6 seconds."""
 type _Pair = tuple[Mapping[str, Any], dict[str, Any]]
 _FAILS: Final = (No, HarnessError, OSError, sqlite3.Error)
 
 
-def about(
-    config: paths.HarnessPaths, moved: Sequence[Mapping[str, Any]]
-) -> dict[str, str]:
-    """What to tell a person about the old entry of each of these moves. Nothing of one that is deleted already."""
+def about(config: paths.HarnessPaths, moved: Sequence[Mapping[str, Any]]) -> dict[str, str]:
     said: dict[str, str] = {}
     until = time.monotonic() + _SECONDS
     asks: dict[str, list[_Pair]] = defaultdict(list)
@@ -37,10 +23,8 @@ def about(
         waits = move.still_out(one)
         read = partial(move_there.spoken, one["thread"], until)
         try:
-            # harness: allow-loop-io the one entry of each thread that a person is shown
             here = move.read_back(one["thread"], read)
             if here is None:
-                # It is deleted, or T3 can't say so.
                 if read()["gone"] != "deleted":
                     raise No("T3 here can't be read")
                 continue
@@ -63,10 +47,7 @@ def about(
     return said
 
 
-def _over_there(
-    config: paths.HarnessPaths, name: str, those: Sequence[_Pair]
-) -> dict[str, str]:
-    """The answers of one machine, for all threads that have gone there."""
+def _over_there(config: paths.HarnessPaths, name: str, those: Sequence[_Pair]) -> dict[str, str]:
     job = {"do": "spoken", "seconds": _SECONDS}
     job |= {"threads": [one["there"] for one, _ in those]}
     try:
@@ -75,16 +56,11 @@ def _over_there(
     except _FAILS as error:
         why = move.reason(error)
         there = {one["there"]: {"why": why} for one, _ in those}
-    return {
-        one["move"]: _compared(name, here, there[one["there"]]) for one, here in those
-    }
+    return {one["move"]: _compared(name, here, there[one["there"]]) for one, here in those}
 
 
 def _unknown(why: str) -> str:
-    return (
-        f"Nobody knows whether the old entry in T3 can be deleted: {why.removesuffix('.')}. Keep it for now, `harness move` "
-        "compares again."
-    )
+    return f"Nobody knows whether the old entry in T3 can be deleted: {why.removesuffix('.')}. Keep it for now, `harness move` compares again."
 
 
 def _compared(name: str, here: Mapping[str, Any], there: Mapping[str, Any]) -> str:
@@ -96,11 +72,7 @@ def _compared(name: str, here: Mapping[str, Any], there: Mapping[str, Any]) -> s
     ours: Counter[str] = Counter(here["said"])
     if not (total := ours.total()):
         return _unknown("T3 shows no message of it here")
-    only = [
-        f"{many:,} of {total:,} messages"
-        for many in [(ours - Counter(there["said"])).total()]
-        if many
-    ]
+    only = [f"{many:,} of {total:,} messages" for many in [(ours - Counter(there["said"])).total()] if many]
     if here["pictures"]:
         only.append(f"{here['pictures']:,} picture(s) or other files")
     if only:

@@ -1,5 +1,3 @@
-"""Hold a session's recording route across turns. No browser or network calls."""
-
 from __future__ import annotations
 
 import argparse
@@ -39,7 +37,6 @@ def decide(
     card: str | None = None,
     at: datetime | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """The host verifies the human answer and its timestamp. Never infer consent."""
     host = {"route": "host"}
     if action == "host":
         return host, "use_host"
@@ -63,18 +60,13 @@ def decide(
         if not (opened <= answered <= now and answered - opened <= WINDOW):
             return host, "use_host"
         return saved, "use_extension"
-    if (
-        route != "pending"
-        or not saved["card"]
-        or set(saved) - {"route", "card", "reserved", "opened"}
-    ):
+    if route != "pending" or not saved["card"] or set(saved) - {"route", "card", "reserved", "opened"}:
         raise ValueError("invalid state")
     reserved = timestamp(saved["reserved"])
     opened = timestamp(saved.get("opened", saved["reserved"]))
     if not reserved <= opened <= now or opened - reserved >= WINDOW:
         return host, "use_host"
     if action == "shown" and card == saved["card"] and "opened" not in saved:
-        # Use the host's card time. If the host supplies none, keep the earlier reservation.
         stamp = at or reserved
         if reserved <= stamp <= now and stamp - reserved < WINDOW:
             saved = {**saved, "opened": stamp.isoformat()}
@@ -108,7 +100,6 @@ def choose(
     try:
         import fcntl
 
-        # A T3 model switch must keep using the parent thread's existing file.
         name = next(key for key in MARKERS if key in os.environ)
         identity = os.environ[name].strip()
         if not identity:
@@ -133,22 +124,15 @@ def choose(
             except FileNotFoundError:
                 pass
             else:
-                if (
-                    not stat.S_ISREG(meta.st_mode)
-                    or meta.st_uid != os.geteuid()
-                    or meta.st_mode & 0o077
-                    or meta.st_nlink != 1
-                ):
+                if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_mode & 0o077 or meta.st_nlink != 1:
                     return fallback
                 raw = path.read_bytes()
                 old = json.loads(raw)
-                # Only this helper writes state. Conflicting duplicate keys fail closed.
-                if type(old) is not dict or json.dumps(old).encode() != raw:
+                written_here = type(old) is dict and json.dumps(old).encode() == raw
+                if not written_here:
                     return fallback
                 old = cast(dict[str, Any], old)
-                if old != {"route": "host"} and not re.fullmatch(
-                    "[0-9a-f]{24}", old["card"]
-                ):
+                if old != {"route": "host"} and not re.fullmatch("[0-9a-f]{24}", old["card"]):
                     return fallback
             saved, step = decide(old, action, now, card, timestamp(at) if at else None)
             if saved != old and saved["route"] != "unset":
@@ -188,13 +172,9 @@ def choose(
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument(
-        "action", choices=("status", "begin", "shown", "yes", "host", "resume")
-    )
+    cli = argparse.ArgumentParser(description="Hold a session's recording route across turns. No browser or network calls.")
+    cli.add_argument("action", choices=("status", "begin", "shown", "yes", "host", "resume"))
     cli.add_argument("--card", help="token for the pending question")
-    cli.add_argument(
-        "--at", help="verified UTC or offset time of the card or human reply"
-    )
+    cli.add_argument("--at", help="verified UTC or offset time of the card or human reply")
     params = cli.parse_args()
     print(json.dumps(choose(params.action, params.card, params.at)))

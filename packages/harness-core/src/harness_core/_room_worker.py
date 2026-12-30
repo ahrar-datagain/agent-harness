@@ -1,17 +1,3 @@
-"""Supervise one run as the main process of its systemd service. Standard library only.
-
-It takes the space for its record first and makes a group for its steps. Then it says that it is ready and waits for its
-job. The job counts only with its last byte, a line end. The caller writes that one when the manager lists this service.
-So a caller that is gone by then leaves nothing that could run, however late the service began.
-
-A job has steps before the command, the command, and steps that look at what it left. One failed step before the command
-means that the command never began. The record says so, and nothing else can. The end of the command is recorded before
-anybody looks at what it left, so whatever happens to those last steps, how it ended is known.
-
-Every later byte is a sign of life from the caller, and only that feeds the service's watchdog. A closed input means that
-the caller is gone. This process then ends, and the service manager ends the rest.
-"""
-
 import json
 import os
 import select
@@ -24,7 +10,6 @@ from typing import TypedDict
 
 RECORD_SIZE = 4096
 SETTLE_S = 10.0
-# The input from the caller. A step gets another one in its place, and looks at this one before it begins.
 LINE = os.dup(0) if __name__ == "__main__" else -1
 
 
@@ -55,7 +40,6 @@ def notify(message: bytes) -> None:
 
 
 def read_job() -> Job | None:
-    """The whole job, or nothing. Its last byte is the only line end in it, so half a job is never taken for one."""
     data = b""
     while b"\n" not in data:
         block = os.read(LINE, 65536)
@@ -66,34 +50,24 @@ def read_job() -> Job | None:
 
 
 def hung_up() -> bool:
-    """Whether the caller is gone. That counts at once, also when an old sign of life is still to be read."""
     line = select.poll()
     line.register(LINE, select.POLLIN)
     return any(said & ~select.POLLIN for _, said in line.poll(0))
 
 
 class Steps:
-    """One group around all steps of this run, `work`, and in it a new one for each step.
-
-    So one write ends whatever any step has left running, at any depth, and one read says whether anybody is there.
-    What a step has done to its own group, such as freezing it, is no matter for the next one.
-    """
-
     def __init__(self) -> None:
         with open("/proc/self/cgroup", encoding="utf-8") as stream:
             self.group = "/sys/fs/cgroup" + stream.read().strip().rpartition("::")[2]
         self.count = 0
         os.mkdir(f"{self.group}/work")
-        # Opened once. If somebody puts another group in its place, these fail, and no further step begins.
         self.kill = os.open(f"{self.group}/work/cgroup.kill", os.O_WRONLY)
         self.events = os.open(f"{self.group}/work/cgroup.events", os.O_RDONLY)
         self.beside = os.open(f"{self.group}/cgroup.procs", os.O_RDONLY)
-        # Tried once before anything begins. Where it cannot be done, no run can be held.
         if not self.settled():
             raise OSError
 
     def fresh(self) -> Callable[[], None]:
-        """Make a group now and let just the child enter it before exec."""
         self.count += 1
         os.mkdir(group := f"{self.group}/work/step-{self.count}")
 
@@ -104,20 +78,17 @@ class Steps:
         return enter
 
     def usage(self) -> dict[str, int]:
-        """CPU time of the command and all its children. Size memory for the whole service, including setup."""
         used: dict[str, int] = {}
         try:
             with open(f"{self.group}/work/step-{self.count}/cpu.stat") as stream:
-                used["cpu_us"] = int(
-                    dict(line.split() for line in stream)["usage_usec"]
-                )
+                used["cpu_us"] = int(dict(line.split() for line in stream)["usage_usec"])
         except OSError, ValueError, KeyError:
-            pass  # Missing counters are reported as null, never zero.
+            pass
         try:
             with open(f"{self.group}/memory.peak") as stream:
                 used["peak_bytes"] = int(stream.read())
         except OSError, ValueError:
-            pass  # Older kernels have no memory.peak.
+            pass
         return used
 
     def empty(self) -> bool:
@@ -127,13 +98,6 @@ class Steps:
         return os.pread(self.beside, 4096, 0).split() == [b"%d" % os.getpid()]
 
     def settled(self) -> bool:
-        """End what the steps have left running, and see that nobody is left.
-
-        Only this process starts others, and each of them enters `work` before it becomes a step. Whoever is somewhere else
-        all the same has moved there: beside it, or into a group beside it. So these are read next. Then `work` and the
-        place beside it are read once more. In this order nobody gets past with one move, wherever they are and whenever
-        it is. Only who moves twice between these reads is missed.
-        """
         until = time.monotonic() + SETTLE_S
         try:
             os.write(self.kill, b"1")
@@ -150,7 +114,6 @@ class Steps:
 
 
 def watch(step: Step, steps: Steps, until: float) -> tuple[str, int | None, bool]:
-    """Run one step to its end, its time limit, or the end of the caller. Last, whether it has begun at all."""
 
     def too_late() -> str:
         if hung_up():
@@ -159,7 +122,6 @@ def watch(step: Step, steps: Steps, until: float) -> tuple[str, int | None, bool
 
     def enter() -> None:
         move()
-        # The only look at the caller, in the process that is about to become the step. An earlier one proves less.
         if too_late():
             raise InterruptedError
 
@@ -191,10 +153,7 @@ def watch(step: Step, steps: Steps, until: float) -> tuple[str, int | None, bool
 
 def main() -> int:
     folder = sys.argv[1]
-    kept = os.open(
-        f"{folder}/result.json", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600
-    )  # fmt: skip
-    # A full disk is noticed now, when nothing has begun, and not when there is an end to record.
+    kept = os.open(f"{folder}/result.json", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
     os.write(kept, b" " * RECORD_SIZE)
     os.fsync(kept)
     ran = 0.0
@@ -227,14 +186,12 @@ def main() -> int:
     job = read_job()
     if job is None:
         return 0
-    # The job is a sign of life too, and the first of the others may have come along with it.
     notify(b"WATCHDOG=1")
     began, spent = time.monotonic(), 0.0
     os.umask(job["umask"])
     for step in job["before"]:
         since = time.monotonic()
-        # One that counts keeps the limit of the command itself, and can say so. This is the stop behind it.
-        most = since + job["limit"] + SETTLE_S if step["counts"] else began + spent + job["before_s"]  # fmt: skip
+        most = since + job["limit"] + SETTLE_S if step["counts"] else began + spent + job["before_s"]
         how, code, _ = watch(step, steps, most)
         if how == "cancelled":
             record("cancelled", reason="before_the_command")
@@ -260,10 +217,7 @@ def main() -> int:
     if not more:
         return 0 if how == "finished" else 1
     until = time.monotonic() + job["after_s"]
-    good = all(
-        steps.settled() and watch(step, steps, until) == ("finished", 0, True)
-        for step in job["after"]
-    )
+    good = all(steps.settled() and watch(step, steps, until) == ("finished", 0, True) for step in job["after"])
     record(how, code, looked=good)
     return 0
 
