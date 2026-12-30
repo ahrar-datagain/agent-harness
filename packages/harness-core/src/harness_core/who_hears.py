@@ -189,7 +189,7 @@ def _known(world: World) -> _Known:
 
 
 def _listed(world: World, who: Address) -> bool:
-    return (who in world.states or who in world.done) and who not in world.moves and whose(world, who) == who
+    return (who in world.states or who in world.done) and who not in world.children and who not in world.moves and whose(world, who) == who
 
 
 def _listed_at(world: World, who: Address) -> float:
@@ -371,6 +371,46 @@ def subjects(world: World, lead: Address, repos: Collection[str] = ()) -> dict[A
     if not project or any(whose(world, (desk.PART, repo)) != lead for repo in project):
         return {}
     return {who: subject for who, subject in _known(world).subjects.items() if leads(world, who) == lead and not project.isdisjoint(_place(world, who)[1])}
+
+
+def subject_name(rest: str) -> str:
+    return _trailing_tickets(rest.partition(" · ")[0].strip())[0]
+
+
+def for_subject(world: World, lead: Address, repos: set[str], subject: str) -> Address | None:
+    if not _current(world, lead) or lead in world.queue_held or reach(world, lead).how not in (STEP, WAKE):
+        return None
+    known = _known(world)
+    if not repos.isdisjoint(known.awaiting_moves or _awaiting_moves(world, known)):
+        return None
+    wanted, _ = _trailing_tickets(subject.strip())
+    if (
+        wanted != subject.strip()
+        or wanted.endswith("…")
+        or " · " in wanted
+        or threads.TICKET.fullmatch(wanted)
+        or (wanted and threads.one_line(f"CAPTAIN · {wanted} ·") != f"CAPTAIN · {wanted} ·")
+    ):
+        return None
+    matches: set[Address] = set()
+    for who, (title, _) in world.titles.items():
+        head, _, rest = title.partition(" · ")
+        if head.casefold() != "captain" or who in world.children or who in known.whole or world.now(who) != who:
+            continue
+        name = subject_name(rest)
+        if wanted and name.casefold() != wanted.casefold():
+            continue
+        places = _place(world, who)[1]
+        if not repos.isdisjoint(places) or (not places and leads(world, who) == lead):
+            matches.add(who)
+    if not matches:
+        return NOBODY if wanted else None
+    if len(matches) != 1:
+        return None
+    captain = next(iter(matches))
+    if captain not in subjects(world, lead, repos):
+        return None
+    return captain
 
 
 def for_ticket(world: World, lead: Address, repos: Collection[str], ticket: str) -> Address | None:
@@ -959,12 +999,15 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
     ):
         for who in [who for who in table if who[0] == here]:
             del table[who]
+    world.children = {who for who in world.children if who[0] != here}
     world.done = {who for who in world.done if who[0] != here}
     world.queue_held = {who for who in world.queue_held if who[0] != here} | held
     world.moving = {who for who in world.moving if who[0] != here}
     by_root = {one.folder or one.root: repos for one in look.threads if (one.folder or one.root) and (repos := world.repos.get((here, one.id)))}
     for one in (*look.threads, *rested):
         who = here, one.id
+        if one.parent or getattr(one, "helper", False) or one.id.startswith("thread:subagent:"):
+            world.children.add(who)
         if not world.repos.get(who) and (folder := one.folder or one.root) in by_root:
             world.repos[who] = by_root[folder]
         if one.id in open_:
