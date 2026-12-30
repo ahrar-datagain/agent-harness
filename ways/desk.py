@@ -180,6 +180,7 @@ def launch(new: move_t3.New) -> bool:
 with patch.object(move_t3, "launch", launch):
     fresh_readers.look(config)
 prices = fresh_readers._hands(config.state, "unit = ?", "PRICES")[0]
+harness("9-reader", "readings", "--reservation", prices.tip, me=helper)
 reader = readings.everywhere(config.state, time.time())["readings"]
 note(
     "9-reader",

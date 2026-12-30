@@ -560,18 +560,61 @@ def answer(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: 
     return {"reading": found}, out
 
 
+def _reservation(config: paths.HarnessPaths, tip: str, now: float, as_json: bool) -> int:
+    try:
+        row = fresh_readers.reservation(config, desk.me(), tip, now)
+    except readings.broken() as exc:
+        message = exc.said if isinstance(exc, desk.No) else "Cannot verify the reservation. Ask your captain before retrying."
+        print(json.dumps(dict(ok=False, state="error", message=message)) if as_json else message)
+        return 1
+    unit = row["unit"]
+    withdraw = f"Do not land {tip}." if len(tip) == 40 else f"I withdraw {unit}."
+    message = {
+        "started": "A start or order is recorded. Follow that review. Do not withdraw or resubmit to restart it.",
+        "retiring": "Cleanup is pending. Wait for confirmed retirement. If delivery is uncertain, ask your captain. Do not resubmit.",
+        "held": "Check the assignment, holds and review plan with your captain. Do not retry.",
+        "ended": "The local request ended. This does not confirm remote delivery or retirement. Ask your captain before retrying.",
+        "unknown": "A previous delivery cannot be ruled out. Ask your captain to check the receiving machine. Do not withdraw or resubmit.",
+        "blocked": (
+            "The receiver still shows the original completed review and no delivery record for this order. "
+            "Confirm the same checkout, assignment, plan, scope and review history with your captain. "
+            "If a start or delivery is possible, stop here. Otherwise withdraw once with "
+            f"`harness desk say --unit {shlex.quote(unit)} {shlex.quote(withdraw)}` and repeat this check until retired."
+        ),
+        "retired": (
+            "With your captain’s confirmation that the request is unchanged and no start is possible, "
+            "verify this commit again and repeat the original `harness desk say --ready` once with fresh evidence. "
+            "Wait for a new approval on this commit."
+        ),
+    }.get(row["state"], "Wait for the scheduler. Do not submit a second request.")
+    if as_json:
+        print(json.dumps({**row, "message": message}))
+    else:
+        print(f"{unit} {tip} — {row['state']}")
+        if row["order"]:
+            print(f"Order {row['order']} for {row['reader']} on {row['machine']}")
+        if row["why"]:
+            print(row["why"])
+        print(message)
+    return 0
+
+
 def run(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="harness readings",
         allow_abbrev=False,
         description="How long the hand-ins of all machines waited until a reader looked at them, what they waited for, and which wait now.",
     )
-    parser.add_argument("--days", type=int, default=7, metavar="N", help="these days against the same number before them")
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument("--days", type=int, default=7, metavar="N", help="these days against the same number before them")
+    view.add_argument("--reservation", metavar="COMMIT", help="check this thread’s review order and cleanup for the full commit without changing it")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.days < 1:
         parser.error("--days begins at 1")
     config, now = paths.resolve(), time.time()
+    if args.reservation is not None:
+        return _reservation(config, args.reservation, now, args.json)
     since = now - args.days * 86_400
     waits, missing = _everywhere(config, 2 * since - now, now)
     parts = [[one for one in waits if one.at > since], [one for one in waits if one.at <= since]]

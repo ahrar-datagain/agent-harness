@@ -4,10 +4,10 @@ import json
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 from harness_core import desk, landing, migration_view, own_changes, readings, review_evidence, review_repairs, t3_runs, who_read
 from harness_core.neighbours import Row
@@ -15,7 +15,57 @@ from harness_core.readings import Hand, Known, Piece
 from harness_core.review_repairs import Key
 
 RETURN: Final = "verified_return"
+RETIRING: Final = "waiting for confirmation that the earlier review order was never delivered"
+RETIRED: Final = "the earlier reservation was retired after the receiving machine confirmed no delivery"
 _FIELDS: Final = {"said", "merged", "piece", "provider", "models", "project", "ticket"}
+
+
+class Delivery(NamedTuple):
+    tip: str
+    order: str
+    thread: str
+    previous: str
+    writer: str
+
+
+def unclaimed(state: Path, checks: Collection[Delivery]) -> set[str]:
+    if not checks:
+        return set()
+    query = """WITH wanted AS (SELECT value ->> 0 AS tip, value ->> 1 AS id, value ->> 4 AS writer FROM json_each(?)),
+                    used AS (SELECT tip FROM readings WHERE tip IN (SELECT tip FROM wanted)
+                             UNION ALL SELECT h.tip FROM reading_hands h JOIN wanted w ON h.tip=w.tip WHERE h.thread<>w.writer)
+               SELECT id FROM wanted WHERE tip NOT IN used AND id NOT IN (SELECT id FROM readings)
+                 AND id NOT IN (SELECT id FROM wanted GROUP BY id HAVING count(*)>1)
+                 AND NOT EXISTS (SELECT 1 FROM reading_starts s WHERE s.tip=wanted.tip OR s.reading=wanted.id)
+                 AND NOT EXISTS (SELECT 1 FROM reading_successors s WHERE s.tip=wanted.tip)"""
+    with migration_view.opened(readings.store(state)) as db:
+        return {row[0] for row in db.execute(query, (json.dumps(list(checks)),))} if db else set()
+
+
+def unused(state: Path, checks: Collection[Delivery]) -> list[Delivery]:
+    free = unclaimed(state, checks)
+    if not free:
+        return []
+    runs = "orchestration_v2_projection_runs"
+    messages = "orchestration_v2_projection_messages"
+    receipts = "orchestration_command_receipts"
+    columns: dict[str, Mapping[str, str]] = {
+        runs: dict.fromkeys(("thread_id", "status", "payload_json"), "TEXT") | {"ordinal": "INTEGER"},
+        messages: dict.fromkeys(("message_id", "thread_id", "role", "payload_json"), "TEXT"),
+        receipts: {"command_id": "TEXT"},
+    }
+    index = runs + "_thread_ordinal_idx"
+    query = f"""SELECT k.value ->> 1 FROM json_each(?1) k
+                CROSS JOIN {runs} r INDEXED BY {index} ON r.thread_id=k.value ->> 2
+                JOIN {messages} m ON m.message_id=json_extract(r.payload_json,'$.userMessageId') AND m.thread_id=r.thread_id
+                WHERE r.ordinal=(SELECT max(ordinal) FROM {runs} INDEXED BY {index} WHERE thread_id=r.thread_id)
+                  AND r.status='completed' AND m.role='user' AND instr(json_extract(m.payload_json,'$.text'), k.value ->> 3)=1
+                  AND NOT EXISTS (SELECT 1 FROM {receipts} WHERE command_id=?2 || (k.value ->> 1))
+                  AND NOT EXISTS (SELECT 1 FROM {messages} WHERE message_id=?2 || (k.value ->> 1) || ':message')"""
+    with t3_runs.table_reader(columns, {index: ("thread_id", "ordinal")}, functions=("json_extract", "instr", "max", "->>")) as db:
+        found = {row[0] for row in db.execute(query, (json.dumps(list(checks)), readings.OURS))}
+    found.intersection_update(free)
+    return [check for check in checks if check.order in found]
 
 
 def _scope(hand: Hand) -> Row | None:
