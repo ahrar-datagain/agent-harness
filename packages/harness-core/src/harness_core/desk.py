@@ -335,6 +335,7 @@ class World:
     verdicts: dict[str, str] = field(default_factory=dict[str, str])
     told: dict[str, tuple[str, float]] = field(default_factory=dict[str, tuple[str, float]])
     listed_before_silence: dict[str, float] = field(default_factory=dict[str, float])
+    thread_versions: set[tuple[str, int, float]] = field(default_factory=set[tuple[str, int, float]])
 
     def now(self, address: Address) -> Address:
         from harness_core import who_hears
@@ -969,7 +970,7 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
     if db is None:
         _parts = current
         return
-    ask = """SELECT machine, at, said, coalesce((SELECT name FROM machines WHERE id = machine), '')
+    ask = """SELECT machine, number, at, said, coalesce((SELECT name FROM machines WHERE id = machine), '')
                FROM parts WHERE name = 'threads'"""
     own_snapshot = not db.in_transaction
     if own_snapshot:
@@ -982,7 +983,8 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
         if own_snapshot:
             db.rollback()
     rejected = {machine for machine, parts in refused.items() if machine != found.here and "threads" in parts}
-    for machine, at, packed, name in rows:
+    for machine, number, at, packed, name in rows:
+        found.thread_versions.add((machine, number, at))
         found.told[machine] = name, at
         try:
             said = decoded(_parts, current, machine, packed)
@@ -2192,15 +2194,38 @@ def leads(state: Path, world_: World, mine: Address, parts: Collection[str], now
     return had - {mine}
 
 
+def _still_leads(state: Path, db: sqlite3.Connection, before: World, named: Address, old: Address) -> bool:
+    prior = db.execute("SELECT new, at FROM desk_heirs WHERE old = ?", ("\t".join(old),)).fetchone()
+    if prior and (prior[1], old, neighbours.address(prior[0])) not in before.heirs:
+        return False
+    with neighbours.opened(state) as peers:
+        if peers is None:
+            return not before.thread_versions
+        if set(peers.execute("SELECT machine, number, at FROM parts WHERE name = 'threads'")) == before.thread_versions:
+            return True
+        current = World(before.here, time.time())
+        _others(current, peers)
+    current.moves = current.moved
+    rows = db.execute("SELECT old, new, at FROM desk_heirs WHERE old NOT GLOB ?", (LED + "*",))
+    _add(current, current.here, {"heirs": rows}, 0)
+    return not current.trouble and threads.follow(current.moves, named) == old and current.now(old) == old
+
+
 def take_over(state: Path, world_: World, mine: Address, old: Address, now: float) -> bool:
-    if (old := world_.now(old)) == mine:
+    named = old
+    old = threads.follow(world_.moves, named)
+    if (owner := world_.now(named)) == mine:
         raise No("desk_yours", "That is your own desk already.")
+    if owner != old:
+        raise No("desk_heir", "That desk has already been handed over. Check who leads now before requesting another handover.")
     known = old in world_.states or any(world_.of(old))
     if old[0] == mine[0] and not known and not (known := bool(about(old)[0])):
         raise No("desk_no_such_thread", f"No thread {old[1]} is known here. Check its ID, and name its machine with --at.")
     if not known and old[0] not in world_.machines:
         raise No("desk_no_such_thread", f"No machine {old[0]} is known here. --at takes the ID of its environment, as in the address of a message.")
     with writing(state) as db:
+        if not _still_leads(state, db, world_, named, old):
+            raise No("desk_changed", "That desk changed during the handover. Check who leads now.")
         db.execute(
             "INSERT OR REPLACE INTO desk_heirs(old, new, at) VALUES(?, ?, ?)",
             ("\t".join(old), "\t".join(mine), now),
