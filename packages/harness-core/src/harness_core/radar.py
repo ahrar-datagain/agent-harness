@@ -20,7 +20,7 @@ from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from harness_core import files, inbox, paths
+from harness_core import files, inbox, paths, radar_sessions
 from harness_core.actor import Actor as Actor
 from harness_core.actor import actor_ids as actor_ids
 from harness_core.actor import current_actor as current_actor
@@ -335,7 +335,7 @@ def is_workspace(folder: Path) -> bool:
 
 
 def _everybody_has(folder: Path) -> bool:
-    home = paths.resolve().home
+    home = _once("home", Path(os.environ.get("HOME", "")), lambda: paths.resolve().home)
     return folder in (home, folder.parent, *_TEMPORARY) or folder.parent == home and folder.name in _HOME_FOLDERS
 
 
@@ -709,7 +709,7 @@ def effective_settings(
         e.get("HARNESS_RADAR_LEASE_MINUTES") or stored.get("lease_minutes"),
         DEFAULT_LEASE_MINUTES,
         minimum=5,
-        maximum=10_080,
+        maximum=radar_sessions.MAX_LEASE_MINUTES,
     )
     scratch_mb = _parse_int_setting(
         e.get("HARNESS_RADAR_SCRATCH_WARN_MB") or stored.get("scratch_warn_mb"),
@@ -747,7 +747,7 @@ def configure(
     ws = workspace.resolve()
     pairs: list[tuple[str, str]] = []
     if lease_minutes is not None:
-        if lease_minutes < 5 or lease_minutes > 10_080:
+        if lease_minutes < 5 or lease_minutes > radar_sessions.MAX_LEASE_MINUTES:
             raise HarnessError("radar_setting_invalid")
         pairs.append(("lease_minutes", str(lease_minutes)))
     if scratch_warn_mb is not None:
@@ -824,6 +824,7 @@ def release_thread_everywhere(
     *,
     extra_workspace: Path | None = None,
     state: Path | None = None,
+    ended: radar_sessions.End | None = None,
 ) -> int:
     from harness_core.errors import render
 
@@ -850,10 +851,12 @@ def release_thread_everywhere(
             seen.add(ws)
             if not ws.exists() and not _db_path(config, ws).is_file():
                 raise HarnessError("radar_workspace_missing")
-            total += _release_claims(config, ws, ids)
+            total += _release_claims(config, ws, ids, ended=ended)
         except (OSError, ValueError, RuntimeError, sqlite3.Error, HarnessError) as exc:
             failed = True
             print("warning radar release " + render(exc), file=sys.stderr)
+    if ended and not ended.first:
+        return total
     cleanup = [] if failed else indexes
     roots = {config.state / "radar"}
     if state is not None:
@@ -877,7 +880,10 @@ def claim_paths(
     source: str = "manual",
     now: int | None = None,
     committed: dict[str, list[Path]] | None = None,
+    session: str = "",
+    began: int | None = None,
 ) -> tuple[list[str], list[ClaimRecord]]:
+    began = began or time.time_ns()
     ws = workspace.resolve()
     normalized = sorted({p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None})
     if not normalized:
@@ -933,17 +939,20 @@ def claim_paths(
                  source=CASE WHEN claims.source='manual' THEN 'manual' ELSE excluded.source END""",
             (actor.thread_id, ts, ts, source, str(ws), payload),
         )
+        native = session or inbox.native_session(None)
+        radar_sessions.remember(conn, actor.thread_id, payload, native if native in actor_ids(actor) else "", began, cutoff)
         rows = conn.execute(
-            """SELECT c.*, t.provider, t.goal, m.value AS direct_contact
+            """SELECT c.*, t.provider, t.goal, m.value AS direct_contact, s.value AS sessions
                FROM claims c
                JOIN json_each(?) j ON j.value = c.path
                JOIN threads t ON t.thread_id = c.thread_id
                LEFT JOIN meta m ON m.key='contact:'||c.thread_id AND m.value=c.thread_id
+               LEFT JOIN meta s ON s.key='sessions:'||json_array(c.thread_id,c.path)
                WHERE c.thread_id != ? AND c.updated_at >= ?
                ORDER BY c.path, c.updated_at DESC""",
             (payload, actor.thread_id, cutoff),
         ).fetchall()
-        peers, contact = _claim_records(conn, rows, ts, actor.thread_id)
+        peers, contact = _claim_records(conn, radar_sessions.visible(config.state, rows), ts, actor.thread_id)
     if committed is None:
         _record_thread_workspaces(config, actor.thread_id, [ws])
     else:
@@ -969,11 +978,13 @@ def _release_claims(
     workspace: Path,
     ids: frozenset[str],
     raw_paths: Sequence[str | Path] | None = None,
+    *,
+    ended: radar_sessions.End | None = None,
 ) -> int:
     ws = workspace.resolve()
     owners = json.dumps(sorted(ids))
     query = "DELETE FROM claims WHERE thread_id IN (SELECT value FROM json_each(?))"
-    args = [owners]
+    args: list[str | int] = [owners]
     normalized: list[str] = []
     if raw_paths:
         normalized = sorted({p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None})
@@ -981,11 +992,20 @@ def _release_claims(
             return 0
         query += " AND path IN (SELECT value FROM json_each(?))"
         args.append(json.dumps(normalized))
+    if ended:
+        query += """ AND (SELECT count(*)=1 AND min(j.key=? AND j.type='integer' AND j.value<=?)
+            FROM meta s, json_each(s.value) j WHERE s.key='sessions:'||json_array(claims.thread_id,claims.path))"""
+        args.extend((ended.key, ended.at))
     released = 0
     if _db_path(config, ws).is_file():
         with open_db(config, ws, write=True) as conn:
             assert conn is not None
-            released = conn.execute(query, args).rowcount
+            if ended and not effective_settings(conn)["enabled"]:
+                return 0
+            removed = conn.execute(query + " RETURNING 'sessions:'||json_array(thread_id,path)", args).fetchall()
+            released = len(removed)
+            if removed:
+                conn.execute("DELETE FROM meta WHERE key IN (SELECT value FROM json_each(?))", (json.dumps([row[0] for row in removed]),))
             conn.execute(
                 """DELETE FROM threads WHERE thread_id IN (SELECT value FROM json_each(?))
                    AND NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=threads.thread_id)""",
@@ -999,11 +1019,12 @@ def _release_claims(
             )
     there = around(ws)
     if there and (mine := [there.below + c.path for c in claims_from_around(config, ws) if c.thread_id in ids and (not normalized or c.path in normalized)]):
-        released += _release_claims(config, there.folder, ids, mine)
+        released += _release_claims(config, there.folder, ids, mine, ended=ended)
     return released
 
 
 def prune_claim_rows(conn: sqlite3.Connection, *, cutoff: int, gc_at: int | None = None) -> int:
+    conn.execute("DELETE FROM meta WHERE key IN (SELECT 'sessions:'||json_array(thread_id,path) FROM claims WHERE updated_at < ?)", (cutoff,))
     removed = conn.execute("DELETE FROM claims WHERE updated_at < ?", (cutoff,)).rowcount
     if removed or gc_at is not None:
         conn.execute("""DELETE FROM meta WHERE key GLOB 'contact:*'
@@ -1064,7 +1085,7 @@ def _read_claims(
         cutoff = ts - int(cfg["lease_minutes"]) * 60
         since = 0 if include_expired else cutoff
         if conn is not None:
-            claims, contact = _claims_since(conn, since, ts, viewer)
+            claims, contact = _claims_since(config, conn, since, ts, viewer)
     here = {(c.path, c.thread_id) for c in claims}
     claims += [c for c in around if (c.path, c.thread_id) not in here]
     claims = _let_go(claims, cutoff)
@@ -1082,17 +1103,20 @@ def _let_go(claims: list[ClaimRecord], cutoff: int) -> list[ClaimRecord]:
     return [replace(c, updated_at=min(c.updated_at, cutoff - 1)) if over & {c.thread_id, c.message_thread_id} else c for c in claims]
 
 
-def _claims_since(conn: sqlite3.Connection, cutoff: int, ts: int, viewer: str = "", below: str = "") -> tuple[list[ClaimRecord], str]:
+def _claims_since(
+    config: paths.HarnessPaths, conn: sqlite3.Connection, cutoff: int, ts: int, viewer: str = "", below: str = ""
+) -> tuple[list[ClaimRecord], str]:
     rows = conn.execute(
-        """SELECT c.*, t.provider, t.goal, m.value AS direct_contact
+        """SELECT c.*, t.provider, t.goal, m.value AS direct_contact, s.value AS sessions
            FROM claims c
            JOIN threads t ON t.thread_id = c.thread_id
            LEFT JOIN meta m ON m.key='contact:'||c.thread_id AND m.value=c.thread_id
+           LEFT JOIN meta s ON s.key='sessions:'||json_array(c.thread_id,c.path)
            WHERE c.updated_at >= ? AND substr(c.path, 1, length(?)) = ?
            ORDER BY c.updated_at DESC, c.path, c.thread_id""",
         (cutoff, below, below),
     ).fetchall()
-    return _claim_records(conn, rows, ts, viewer)
+    return _claim_records(conn, radar_sessions.visible(config.state, rows), ts, viewer)
 
 
 def claims_from_around(config: paths.HarnessPaths, workspace: Path, *, now: int | None = None) -> list[ClaimRecord]:
@@ -1103,7 +1127,7 @@ def claims_from_around(config: paths.HarnessPaths, workspace: Path, *, now: int 
             return []
         ts = int(time.time()) if now is None else now
         cutoff = ts - int(effective_settings(conn)["lease_minutes"]) * 60
-        claims, _ = _claims_since(conn, cutoff, ts, below=there.below)
+        claims, _ = _claims_since(config, conn, cutoff, ts, below=there.below)
     return [
         replace(
             c,
@@ -2520,8 +2544,10 @@ def _edit_target(cfg: paths.HarnessPaths, ws: Path, parent: Path) -> Path:
     return target if _db_path(cfg, target).exists() else ws
 
 
-def _auto_claim(cfg: paths.HarnessPaths, target: Path, actor: Actor, names: list[str], committed: dict[str, list[Path]] | None = None) -> list[ClaimRecord]:
-    _, collisions = claim_paths(cfg, target, actor, names, source="auto", committed=committed)
+def _auto_claim(
+    cfg: paths.HarnessPaths, target: Path, actor: Actor, names: list[str], session: str, began: int, committed: dict[str, list[Path]] | None = None
+) -> list[ClaimRecord]:
+    _, collisions = claim_paths(cfg, target, actor, names, source="auto", committed=committed, session=session, began=began)
     if not collisions:
         return []
     from harness_core import neighbours
@@ -2534,6 +2560,7 @@ def _auto_claim(cfg: paths.HarnessPaths, target: Path, actor: Actor, names: list
 
 @one_look()
 def edit_batch(calls: Sequence[dict[str, Any]]) -> str:
+    began = time.time_ns()
     cfg = paths.resolve()
     workspace = cache(resolve_workspace)
     enabled = cache(partial(_enabled, cfg))
@@ -2547,14 +2574,14 @@ def edit_batch(calls: Sequence[dict[str, Any]]) -> str:
             continue
         target = destination(ws, Path(names[0]).parent)
         if enabled(target):
-            session = call.get("session_id")
-            groups.setdefault((target, session if isinstance(session, str) else ""), []).extend(names)
+            session = inbox.native_session(call.get("session_id"))
+            groups.setdefault((target, session), []).extend(names)
     notices: list[str] = []
     committed: dict[str, list[Path]] = {}
     try:
         for (target, session), changed in groups.items():
             by_path: dict[str, list[ClaimRecord]] = {}
-            for record in _auto_claim(cfg, target, current_actor(session_id=session), changed, committed):
+            for record in _auto_claim(cfg, target, current_actor(session_id=session), changed, session, began, committed):
                 by_path.setdefault(record.path, []).append(record)
             notices.extend(_format_collision_hint(records) for records in by_path.values())
     finally:
@@ -2574,14 +2601,19 @@ def context(
 ) -> str:
     if data.get("hook_event_name") != event:
         return ""
+    began = time.time_ns()
     cfg = paths.resolve() if config is None else config
-    actor = current_actor(session_id=data.get("session_id"))
+    session = inbox.native_session(data.get("session_id"))
+    actor = current_actor(session_id=session)
     start = _start(data)
     came = _moved_here(start) if event == "SessionStart" and not data.get("agent_id") else ""
     ws = resolve_workspace(start)
 
     if event == "SessionEnd":
-        release_thread_everywhere(cfg, actor, extra_workspace=ws, state=state)
+        if not session or data.get("agent_id") or is_native_child() or tool_failed(data) or not _enabled(cfg, ws):
+            return ""
+        ended = radar_sessions.finish(cfg.state, radar_sessions.key(actor.thread_id, session), began)
+        release_thread_everywhere(cfg, actor, extra_workspace=ws, state=state, ended=ended)
         _session_end_hygiene(cfg, ws)
         return ""
 
@@ -2594,6 +2626,9 @@ def context(
     if event == "SessionStart":
         from harness_core import workspace_policy
 
+        if session and not helper and not tool_failed(data):
+            with suppress(*_UNREAD):
+                radar_sessions.resume(cfg.state, radar_sessions.key(actor.thread_id, session))
         with workspace_policy.command_scope(report_warnings=False):
             brief_text, found = build_brief(
                 cfg,
@@ -2619,7 +2654,7 @@ def context(
         paths_list = _recent_shell_dirty_paths(cfg, ws, actor)
         if not paths_list:
             return ""
-    collisions = _auto_claim(cfg, target_ws, actor, paths_list)
+    collisions = _auto_claim(cfg, target_ws, actor, paths_list, session, began)
     if not collisions:
         return ""
     collision_text = _format_collision_hint(collisions)
