@@ -17,7 +17,14 @@ _RENEW_S: Final = 15 * 60
 AGAIN_S: Final = 240
 _WAITS_S: Final = 35
 _FILE: Final = "limits_asked.json"
-_LOCAL: Final = WeakKeyDictionary[Catalog, dict[str, Any]]()
+
+
+class Snapshot(NamedTuple):
+    status: dict[str, Any]
+    unverified: set[tuple[str, str]]
+
+
+_LOCAL: Final = WeakKeyDictionary[Catalog, Snapshot]()
 
 
 def read_at(catalog: Catalog, instance: str) -> float:
@@ -50,14 +57,17 @@ def _failed(state: Path, old: Mapping[str, float]) -> None:
         _LOCAL.clear()
 
 
-def said(catalog: Catalog, instances: Collection[str], *, state: Path | None = None) -> dict[str, Any]:
+def _snapshot(catalog: Catalog, instances: Collection[str], state: Path | None) -> Snapshot:
     from harness_core import roster_advice
 
     capacity = {i: roster_advice.measured(catalog, i) for i in instances}
     models: dict[str, dict[str, list[list[float]]]] = {i: {} for i in instances}
+    unverified: set[tuple[str, str]] = set()
     for provider, _, slug in catalog.models():
         if provider in capacity:
             models[provider][slug] = capacity[provider].windows_for(slug)
+            if not capacity[provider].verified(slug):
+                unverified.add((provider, slug))
     used: dict[str, dict[str, list[float]]] = {}
     for instance in instances:
         windows = (catalog.usage_limits(instance) or {}).get("windows", ())
@@ -67,20 +77,31 @@ def said(catalog: Catalog, instances: Collection[str], *, state: Path | None = N
             for reset in [one.get("resetsAt")]
             for at in [datetime.fromisoformat(reset).timestamp() if reset else 0.0]
         }
-    return {
+    status = {
         "used": used,
         "read": _readings(catalog, instances, state),
         "capacity": models,
     }
+    return Snapshot(status, unverified)
+
+
+def said(catalog: Catalog, instances: Collection[str], *, state: Path | None = None) -> dict[str, Any]:
+    return _snapshot(catalog, instances, state).status
+
+
+def snapshot(catalog: Catalog, *, reread: bool = False) -> Snapshot:
+    if reread:
+        _LOCAL.pop(catalog, None)
+    current = _LOCAL.setdefault(catalog, Snapshot({}, set()))
+    if not current.status:
+        measured = _snapshot(catalog, catalog.enabled_instances, None)
+        current.unverified.update(measured.unverified)
+        current.status.update(measured.status)
+    return current
 
 
 def local(catalog: Catalog, *, reread: bool = False) -> dict[str, Any]:
-    if reread:
-        _LOCAL.pop(catalog, None)
-    status = _LOCAL.setdefault(catalog, {})
-    if not status:
-        status.update(said(catalog, catalog.enabled_instances))
-    return status
+    return snapshot(catalog, reread=reread).status
 
 
 def _pending(state: Path, now: float) -> int | None:

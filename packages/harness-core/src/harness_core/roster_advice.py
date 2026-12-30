@@ -237,6 +237,7 @@ class _Capacity:
         self.limits: dict[str, str] = {}
         self.windows: dict[str, list[Report]] = {}
         self.weekly: Callable[[str], list[str]] | None = None
+        self.unverified: set[str] = set()
         if not usage or usage.get("code") or usage["needs_access"] or usage["unavailable"]:
             return
         checked = datetime.fromisoformat(usage["checked_at"])
@@ -254,32 +255,33 @@ class _Capacity:
                     continue
                 if driver == "claudeAgent" and key == "monthly_spend" and ids.intersection({"seven_day", "five_hour"}):
                     continue
-            scope = ""
-            if driver == "claudeAgent" and key.startswith("seven_day_"):
-                suffix = key.removeprefix("seven_day_")
-                if not suffix:
-                    continue
-                suffixes[suffix] = None
-                scope = "scope:" + suffix + ":"
-            state = state_of(window, checked, now, thresholds)
             if models is not None:
                 allowed = None if vendors is None else set(vendors)
-                matched: set[str] = set()
+                filters: set[str] = set()
                 for name in models:
                     model = self.models.get(catalog.version_key(name))
                     if not model or name not in (model.slug, model.key):
                         continue
                     if allowed is None or allowed.intersection(self._vendors(model.key)):
-                        matched.add(model.key)
-                for name in matched:
-                    self._add(scope + "model:" + name, state, window)
+                        filters.add("model:" + model.key)
             elif vendors is not None:
-                for vendor in vendors:
-                    self._add(scope + "provider:" + vendor, state, window)
+                filters = {"provider:" + vendor for vendor in vendors}
             elif driver == "antigravity" and key.startswith(("gemini-", "3p-")):
-                self._add("scope:" + key.split("-")[0], state, window)
+                filters = {"scope:" + key.split("-")[0]}
             else:
-                self._add(scope + "general", state, window)
+                filters = {"general"}
+            scope = ""
+            if driver == "claudeAgent" and key.startswith("seven_day_"):
+                suffix = key.removeprefix("seven_day_")
+                if window["kind"] != "weekly" or not re.fullmatch("[a-z0-9]+(?:_[a-z0-9]+)*", suffix):
+                    self.unverified.update(filters)
+                if not suffix:
+                    continue
+                suffixes[suffix] = None
+                scope = "scope:" + suffix + ":"
+            state = state_of(window, checked, now, thresholds)
+            for item in filters:
+                self._add(scope + item, state, window)
         if suffixes:
             self.weekly = _weekly_scopes(list(suffixes))
 
@@ -291,9 +293,15 @@ class _Capacity:
         model = self.models.get(key)
         return (model.slug if model else key).partition("/")[0], key.partition("/")[0]
 
+    def _filters(self, slug: str) -> list[str]:
+        return ["general", "model:" + slug, *("provider:" + vendor for vendor in self._vendors(slug))]
+
+    def verified(self, slug: str) -> bool:
+        return not self.unverified or self.unverified.isdisjoint(self._filters(catalog.version_key(slug)))
+
     def _keys(self, slug: str) -> list[str]:
         slug = catalog.version_key(slug)
-        keys = ["general", "model:" + slug, *("provider:" + vendor for vendor in self._vendors(slug))]
+        keys = self._filters(slug)
         if self.weekly:
             keys += [f"scope:{suffix}:{key}" for suffix in self.weekly(slug) for key in keys]
         elif self.driver == "antigravity":

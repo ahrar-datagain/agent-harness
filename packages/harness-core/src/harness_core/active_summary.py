@@ -153,7 +153,7 @@ def read(catalog: Catalog) -> Summary:
             return Summary("invalid")
         if now - published >= _AGE:
             return Summary("stale")
-        local = limits_read.local(catalog)
+        local, unverified = limits_read.snapshot(catalog)
         targets: dict[Target, Reading] = {}
         for row in cast(list[Row], data["targets"]):
             if row.keys() != _FIELDS or row["provider"] not in ("codex", "claudeAgent"):
@@ -169,6 +169,9 @@ def read(catalog: Catalog) -> Summary:
             model = models[index]
             if not model or (instance, model) in targets:
                 return Summary("invalid")
+            if (instance, model) in unverified:
+                targets[instance, model] = Reading("invalid")
+                continue
             usage = provider.usage
             if not usage or usage.get("code") or usage["needs_access"] or usage["unavailable"] or not local["read"].get(instance):
                 targets[instance, model] = Reading("unavailable")
@@ -188,6 +191,8 @@ def read(catalog: Catalog) -> Summary:
         if not targets:
             return Summary("missing")
         if not any(row.windows for row in targets.values()):
+            if any(row.reason == "invalid" for row in targets.values()):
+                return Summary("invalid")
             return Summary("stale" if all(row.reason == "stale" for row in targets.values()) else "unavailable")
         return Summary("current", targets, identity)
     except FileNotFoundError:
