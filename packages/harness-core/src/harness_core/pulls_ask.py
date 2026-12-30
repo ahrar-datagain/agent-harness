@@ -222,12 +222,11 @@ def checks(at: Path, pull: Row) -> tuple[list[str], bool]:
     rows = pull["statusCheckRollup"]
     green, red = bool(rows), dict[str, None]()
     for one in rows:
-        name = one.get("name") or one.get("context")
         result = one.get("conclusion") or one.get("state") or ""
-        if not name or result not in _GREEN or one.get("status", "COMPLETED") != "COMPLETED":
+        if result not in _GREEN or one.get("status", "COMPLETED") != "COMPLETED":
             green = False
         if result not in _GREEN and result not in _AT_WORK:
-            red[name or "unnamed check"] = None
+            red[one.get("name") or one.get("context") or "unnamed check"] = None
     if not green:
         return list(red), False
     ask = '[.check_suites[] | select(.app.slug == "github-actions") | .status == "completed"] | all'
