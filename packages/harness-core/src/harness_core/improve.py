@@ -2,6 +2,7 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
 import time
 from collections.abc import Container, Iterable, Sequence
 from contextlib import suppress
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from harness_core import files, halves, starts, texts
+from harness_core.errors import HarnessError
 
 if TYPE_CHECKING:
     from harness_core import paths, said_once
@@ -317,6 +319,7 @@ def everywhere(config: paths.HarnessPaths) -> list[Row]:
 
 def look(config: paths.HarnessPaths, now: float) -> None:
     from harness_core import shared, who_hears
+    from harness_core.bench import wording
 
     if (place := shared.place(config)) and not place.here:
         return
@@ -326,6 +329,8 @@ def look(config: paths.HarnessPaths, now: float) -> None:
     who_hears.matter(config.state, PART, "THE HARNESS", week(found(decided), now))
     grown = starts.tell(config.state, [one["starts"] for one in said if one.get("starts")], now)
     who_hears.matter(config.state, starts.PART, "THE HARNESS", grown)
+    with suppress(HarnessError, OSError, sqlite3.Error):
+        wording.propose(config.state, now)
 
 
 def week(known: dict[str, Found], now: float) -> str:

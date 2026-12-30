@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple
 
 from harness_core import files, history_known, history_state
-from harness_core.bench import labels, store, trial
+from harness_core.bench import labels, store, trial, wording
 from harness_core.errors import HarnessError
 from harness_core.history_text import table_of
 
@@ -38,6 +38,10 @@ class Checked(NamedTuple):
     same: int
     differ: Counter[tuple[str, str]]
     missing: int
+
+    @property
+    def good(self) -> bool:
+        return self.many > 0 and not self.missing and self.same >= ENOUGH * self.many
 
 
 def _question(system: str) -> str:
@@ -98,10 +102,11 @@ def give(state: Path, name: str) -> Given:
     files.atomic_write(folder / f"{name}.md", f"{head}{body}\n".encode())
     key = {str(n): said for n, (_, said) in enumerate(found, 1)}
     files.atomic_write(folder / f"{name}.key.json", json.dumps(key).encode())
+    wording.judge(state, name, answers, key)
     return Given(folder / f"{name}.md", answers, len(found))
 
 
-def compare(answers: Path) -> Checked:
+def compare(answers: Path, *, state: Path | None = None, name: str = "") -> Checked:
     key = answers.with_name(answers.name.removesuffix(".answers.json") + ".key.json")
     try:
         first: Mapping[str, Any] = table_of(json.loads(key.read_bytes()))
@@ -112,4 +117,10 @@ def compare(answers: Path) -> Checked:
         raise HarnessError("bench_answers_broken") from None
     pairs = [(str(said), str(other[n])) for n, said in first.items() if n in other]
     differ = Counter(pair for pair in pairs if pair[0] != pair[1])
-    return Checked(len(first), len(pairs) - differ.total(), differ, len(first) - len(pairs))
+    checked = Checked(len(first), len(pairs) - differ.total(), differ, len(first) - len(pairs))
+    trial_id = answers.name.removesuffix(".answers.json")
+    if state and (trial_id.startswith("wording.") or name.startswith("wording.")):
+        if (name and name != trial_id) or first.keys() != other.keys() or any(one not in trial.CAME for one in other.values()):
+            raise HarnessError("bench_answers_broken")
+        wording.judge(state, trial_id, answers, first, checked.same if checked.good else 0)
+    return checked

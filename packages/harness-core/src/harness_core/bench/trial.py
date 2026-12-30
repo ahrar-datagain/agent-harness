@@ -6,6 +6,7 @@ import importlib.util
 import json
 import random
 import re
+import sqlite3
 import time
 from bisect import bisect_left
 from collections import Counter, defaultdict
@@ -14,8 +15,8 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import halves, paths
-from harness_core.ask import Reply
-from harness_core.bench import asking, collect, store, sure
+from harness_core.ask import Reply, unavailable
+from harness_core.bench import asking, collect, store, sure, wording
 from harness_core.errors import HarnessError
 from harness_core.history_text import items_of
 
@@ -290,6 +291,8 @@ def _row(project: str, moments: Sequence[Moment], sides: Mapping[str, dict[str, 
 
 
 def rule(tried: Tried) -> tuple[bool | None, str]:
+    if tried.id.startswith("wording.") and (tried.failed or tried.why):
+        return None, "a wording comparison needs two complete sides and a complete judgment"
     up = sum((row.better or 0) > 0 for row in tried.rows)
     worse = sum(row.verdict == WORSE for row in tried.rows)
     size, many = tried.all.new.moments, len(tried.rows)
@@ -301,36 +304,67 @@ def rule(tried: Tried) -> tuple[bool | None, str]:
     return True if tried.all.verdict == BETTER and up >= 2 else None, said
 
 
-def run(state: Path, new: str, old: str = "", most: int = LEAST + 6, at: str = "both", second: bool = False, but: str = "", about: str = "") -> Tried:
-    jobs = {"old": part(old) if old else silent, "new": part(new)}
+def _used(db: sqlite3.Connection, about: str) -> set[str]:
+    seen = db.execute("SELECT DISTINCT moment, coalesce(json_extract(t.said, '$[8]'), '') FROM answers a JOIN trials t ON t.id = a.trial WHERE t.sample = 2")
+    return {str(one) for one, its in seen if about in ("", its) or not its}
+
+
+def run(
+    state: Path,
+    new: str,
+    old: str = "",
+    most: int = LEAST + 6,
+    at: str = "both",
+    second: bool = False,
+    but: str = "",
+    about: str = "",
+    pair: tuple[str, str] | None = None,
+) -> Tried:
+    if pair:
+        if old:
+            raise HarnessError("bench_bad_wording")
+        if unavailable(paths.resolve()):
+            raise HarnessError("bench_judge_held")
+        wording.require_lead(state)
+    jobs = {"old": part(new)} if pair else {"old": part(old) if old else silent, "new": part(new)}
+    proposal = None
     with store.writing(state) as db:
-        seen = db.execute(
-            "SELECT DISTINCT moment, coalesce(json_extract(t.said, '$[8]'), '') FROM answers a JOIN trials t ON t.id = a.trial WHERE t.sample = 2"
-        )
-        used = {str(one) for one, its in seen if about in ("", its) or not its}
-        ids = [str(row[0]) for row in db.execute("SELECT id FROM moments WHERE kind <> ''")]
+        used = _used(db, about)
+        if pair:
+            proposal, ids = wording.prepare(state, db, pair, new, about, at, but, second, time.time())
+        else:
+            ids = [str(row[0]) for row in db.execute("SELECT id FROM moments WHERE kind <> ''")]
         all_ = store.moments(db, ids)
         moments, happened = pick(all_, used, most, at, second, but), real(all_, at, but)
     if not moments:
         raise HarnessError("bench_no_moments")
+    if pair and (len(moments) < LEAST or len({one["project"] for one in moments}) < PROJECTS):
+        raise HarnessError("bench_too_few")
     order = [(side, one) for one in moments for side in jobs]
-    sides: dict[str, dict[str, Answer]] = {side: {} for side in jobs}
+    sides: dict[str, dict[str, Answer]] = {"old": {}, "new": {}}
 
     def job(what: tuple[str, Moment]) -> Reply:
-        sides[what[0]][what[1]["id"]] = _run(jobs[what[0]], what[1])
+        side, moment = what
+        answer = _run(jobs[side], moment)
+        sides[side][moment["id"]] = answer
+        if pair:
+            points = [point | {"do": pair[1]} if point.get("do") == pair[0] else dict(point) for point in answer.points]
+            sides["new"][moment["id"]] = answer._replace(points=points)
         return Reply(None, "", 0, 0, 0)
 
     asking.each(job, order)
     whole = [one for one in moments if not any(sides[side][one["id"]].error for side in sides)]
     errors = Counter(answer.error for answers in sides.values() for answer in answers.values() if answer.error)
     cost, why = _judge(whole, sides)
+    if pair and why and unavailable(paths.resolve()):
+        raise HarnessError("bench_judge_held")
     judged = [one for one in whole if all(point["came"] for side in sides for point in sides[side][one["id"]].points)]
     by = defaultdict[str, list[Moment]](list)
     for one in judged:
         by[one["project"]].append(one)
     rows = [_row(project, some, sides, {group: many for group, many in happened.items() if group[0] == project}) for project, some in sorted(by.items())]
     name = re.sub(r"\W+", "-", new.rpartition("/")[2].removesuffix(".py")).strip("-")
-    id_ = f"{name}-{time.strftime('%m%d-%H%M%S')}-{1 + second}"
+    id_ = proposal.id if proposal else f"{name}-{time.strftime('%m%d-%H%M%S')}-{1 + second}"
     said = "; ".join(filter(None, (*errors, why)))
     tried = Tried(
         id_,
@@ -343,22 +377,24 @@ def run(state: Path, new: str, old: str = "", most: int = LEAST + 6, at: str = "
         _kinds(sides["new"][one["id"]] for one in judged),
         about,
     )
+    answers_ = [
+        (side, one, json.dumps(answer.points), answer.tokens, answer.seconds, answer.error)
+        for side, answers in sides.items()
+        for one, answer in answers.items()
+    ]
     with store.writing(state) as db:
-        db.execute("INSERT INTO trials(id, part, sample, at, said) VALUES (?, ?, ?, ?, ?)", (id_, new, 1 + second, time.time(), json.dumps(tried)))
-        db.executemany(
-            "INSERT INTO answers(trial, side, moment, points, tokens, seconds, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [
-                (
-                    id_,
-                    side,
-                    one,
-                    json.dumps(answer.points),
-                    answer.tokens,
-                    answer.seconds,
-                    answer.error,
-                )
-                for side, answers in sides.items()
-                for one, answer in answers.items()
-            ],
+        now, result = time.time(), json.dumps(tried)
+        if proposal and db.execute("SELECT 1 FROM trials WHERE id = ?", (id_,)).fetchone():
+            raise HarnessError("bench_already_tried")
+        if proposal and second and not _used(db, about).isdisjoint(sides["new"]):
+            raise HarnessError("bench_sample_taken")
+        db.execute("INSERT INTO trials(id, part, sample, at, said) VALUES (?, ?, ?, ?, ?)", (id_, new, 1 + second, now, result))
+        db.execute(
+            """INSERT INTO answers(trial, side, moment, points, tokens, seconds, error)
+               SELECT ?, value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4, value ->> 5 FROM json_each(?)""",
+            (id_, json.dumps(answers_)),
         )
+        if proposal:
+            passed, reason = rule(tried)
+            wording.tried(state, proposal, now, reason if passed else "", result)
     return tried

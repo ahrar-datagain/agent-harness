@@ -331,3 +331,48 @@ if number := re.search(r"optional views.*?harness desk answer (\w+)", question):
     harness("reports", "desk", "answer", number[1], "Keep the review wait report.", me=lead)
 hourly.propose(config, time.time(), proposed)
 harness("reports", "desk", me=lead)
+
+
+def decide_wording() -> None:
+    from harness_core import improve
+    from harness_core.bench import asking, judge, store, trial
+
+    old, new = "Should I wait for your answer?", "What still blocks me?"
+    part = SHOP / "prompt.py"
+    part.write_text(f'def ask(moment):\n    return {{"points": [{{"do": "{old}"}}]}}\n')
+    config.history_toml.parent.mkdir(parents=True, exist_ok=True)
+    config.history_toml.write_text('time_zone = "UTC"\n')
+    now = time.time()
+    rows = []
+    for project in ("orders", "labels", "boxes", "prices", "stock"):
+        for i in range(120):
+            key = f"{project}-{i}"
+            moment = {"id": key, "thread": key, "at": now, "project": project, "ended": True, "shown": [[now, old]], "next": f"Go ahead with {key}"}
+            kind, topic = ("A", "waits") if project in ("orders", "labels") else ("C", "")
+            rows.append((key, project, key, now, 1, store.packed(moment), kind, topic))
+    with store.writing(config.state) as db:
+        db.executemany("INSERT INTO moments(id, project, thread, at, ended, data, kind, about) VALUES (?,?,?,?,?,?,?,?)", rows)
+
+    def answer(text: str) -> str:
+        return "go" if new in text else "no"
+
+    def decisions(_system: str, cases: list[tuple[str, str]], _pack: int) -> asking.Sorted:
+        return asking.Sorted({k: {"came": answer(text), "quote": "Go ahead"} for k, text in cases}, 0, "")
+
+    for second in (False, True):
+        with patch.object(asking, "sort", decisions):
+            result = trial.run(config.state, f"{part}:ask", second=second, about="waits", pair=(old, new))
+        given = judge.give(config.state, result.id)
+        cases = given.file.read_text().split("\n## ")[1:]
+        given.answers.write_text(json.dumps({str(i): answer(text) for i, text in enumerate(cases, 1)}))
+        harness("wording", "bench", "check-the-judge", result.id, "--answers", str(given.answers), me=lead)
+        improve.look(config, time.time())
+    asked = harness("wording", "desk", me=lead)
+    if question := re.search(r"bench wording (\w+).*?harness desk answer (\w+)", asked):
+        harness("wording", "bench", "wording", question[1], me=lead)
+        harness("wording", "desk", "answer", question[2], "Keep the current question.", me=lead)
+    improve.look(config, time.time())
+    harness("wording", "desk", me=lead)
+
+
+decide_wording()
