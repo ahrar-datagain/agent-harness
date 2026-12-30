@@ -37,6 +37,12 @@ def resume(state: Path, name: str) -> None:
             db.execute("UPDATE ended SET resumed=1 WHERE name=?", (name,))
 
 
+def ended_since(state: Path, names: set[str], began: int) -> set[str]:
+    with migration_view.opened(_store(state), 0.2) as db:
+        query = "SELECT name FROM ended WHERE name IN (SELECT value FROM json_each(?)) AND at>=?"
+        return {row[0] for row in db.execute(query, (json.dumps([*names]), began))} if db else set()
+
+
 def finish(state: Path, name: str, now: int) -> End:
     with migration_view.writing(state, _store(state), 0.5, also=_DDL) as db:
         db.execute("DELETE FROM ended WHERE name IN (SELECT name FROM ended WHERE at < ? ORDER BY at LIMIT 32)", (now - _RETENTION_NS,))

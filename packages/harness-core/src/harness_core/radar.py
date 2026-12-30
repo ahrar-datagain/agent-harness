@@ -10,14 +10,16 @@ import sqlite3
 import subprocess
 import sys
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Generator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cache, partial
+from itertools import groupby
 from pathlib import Path
+from threading import Event
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from harness_core import files, inbox, paths, radar_sessions
@@ -35,6 +37,7 @@ _HOME_FOLDERS: Final = frozenset({"Desktop", "Documents", "Downloads"})
 _TEMPORARY: Final = (Path("/tmp"), Path("/private/tmp"))
 _MOST_INSIDE: Final = 10_000
 _MOST_BESIDE: Final = 1_000
+_STORES_IN_FLIGHT: Final = 3
 ACP_EVENTS: Final[tuple[str, ...]] = ("PreInvocation", "PostToolUse", "SessionStart")
 START_S: Final = 15
 DEFAULT_LEASE_MINUTES: Final = 240
@@ -287,15 +290,14 @@ def _project_of(folder: Path) -> Path:
 
 
 def canonical_workspace(root: Path) -> Path:
-    return _canonical_workspace(root, repo_owner, _child_git_repos)
+    return _canonical_workspace(root.resolve(), repo_owner, _child_git_repos)
 
 
 def _canonical_workspace(
-    root: Path,
+    r: Path,
     owner: Callable[[Path], Path | None],
     children: Callable[[Path], list[Path]],
 ) -> Path:
-    r = root.resolve()
     if (r / ".git").is_file():
         return _project_of(owner(r) or r)
     if (r / ".git").is_dir():
@@ -446,25 +448,26 @@ def resolve_workspace(start: Path | None = None) -> Path:
     children = cache(_few_repos)
     nearest: Path | None = None
     marks: list[Path] = []
-    for folder in (base, *base.parents):
+    way = (base, *base.parents)
+    for folder in way:
         if folder != base and _everybody_has(folder):
             break
         if (folder / ".git").exists():
             nearest = folder
             break
-        if _says_so(folder) and not _is_container_excluded(folder):
+        if (folder / "t3.json").is_file() and not _is_container_excluded(folder):
             marks.append(folder)
     marked = next((one for one in marks if nearest is None or children(one)), None)
     if marked is not None:
-        way = (base, *base.parents)
         inner = way[: way.index(marked)]
         return next((one for one in inner if _is_a_group(one, owner, children)), marked)
     if nearest is not None:
         return _with_its_parent(nearest, owner, children)
-    for folder in (base, *base.parents):
+    for folder in way:
         if _is_container_excluded(folder) or _everybody_has(folder):
             break
-        if _says_so(_canonical_workspace(folder, owner, children)):
+        main = _once("unmarked", folder, partial(_canonical_workspace, folder, owner, children))
+        if main != folder and _says_so(main):
             return folder
     return base
 
@@ -870,6 +873,26 @@ def release_thread_everywhere(
     return total
 
 
+class _Turn(NamedTuple):
+    previous: Future[None]
+    opened: Event
+    saved: Future[None]
+
+    def run[T, R](self, claim: Callable[[T, _Turn], R], key: T) -> R:
+        try:
+            result = claim(key, self)
+            if not self.saved.done():
+                self.previous.result()
+                self.saved.set_result(None)
+            return result
+        except BaseException as exc:
+            if not self.saved.done():
+                self.saved.set_exception(exc)
+            raise
+        finally:
+            self.opened.set()
+
+
 def claim_paths(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -882,6 +905,8 @@ def claim_paths(
     committed: dict[str, list[Path]] | None = None,
     session: str = "",
     began: int | None = None,
+    turn: _Turn | None = None,
+    saved: Callable[[], None] | None = None,
 ) -> tuple[list[str], list[ClaimRecord]]:
     began = began or time.time_ns()
     ws = workspace.resolve()
@@ -892,7 +917,11 @@ def claim_paths(
     clean_goal = " ".join(goal.split())[:200]
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
+        if turn:
+            turn.opened.set()
         cfg = effective_settings(conn)
+        if source == "auto" and not cfg["enabled"]:
+            return [], []
         if (
             os.environ.get("T3CODE_THREAD_ID")
             and checkout_label(ws) != "root"
@@ -953,10 +982,17 @@ def claim_paths(
             (payload, actor.thread_id, cutoff),
         ).fetchall()
         peers, contact = _claim_records(conn, radar_sessions.visible(config.state, rows), ts, actor.thread_id)
+        if committed is not None:
+            if turn:
+                turn.previous.result()
+            conn.commit()
+            committed.setdefault(actor.thread_id, []).append(ws)
+            if saved:
+                saved()
+            if turn:
+                turn.saved.set_result(None)
     if committed is None:
         _record_thread_workspaces(config, actor.thread_id, [ws])
-    else:
-        committed.setdefault(actor.thread_id, []).append(ws)
     mine = actor_ids(actor)
     peers += [c for c in _around_for_a_hook(config, ws, ts) if c.path in normalized and c.thread_id not in mine]
     peers = [c for c in _let_go(peers, cutoff) if c.updated_at >= cutoff]
@@ -2544,10 +2580,7 @@ def _edit_target(cfg: paths.HarnessPaths, ws: Path, parent: Path) -> Path:
     return target if _db_path(cfg, target).exists() else ws
 
 
-def _auto_claim(
-    cfg: paths.HarnessPaths, target: Path, actor: Actor, names: list[str], session: str, began: int, committed: dict[str, list[Path]] | None = None
-) -> list[ClaimRecord]:
-    _, collisions = claim_paths(cfg, target, actor, names, source="auto", committed=committed, session=session, began=began)
+def _new_collisions(cfg: paths.HarnessPaths, target: Path, actor: Actor, collisions: list[ClaimRecord]) -> list[ClaimRecord]:
     if not collisions:
         return []
     from harness_core import neighbours
@@ -2558,35 +2591,121 @@ def _auto_claim(
     return [c for c in collisions if (c.thread_id, c.path) in news]
 
 
+def _ordered_claims[T, R](pool: ThreadPoolExecutor, claim: Callable[[T, _Turn], R], batch: list[T]) -> Generator[R]:
+    pending: deque[Future[R]] = deque()
+    previous: Future[None] = Future()
+    previous.set_result(None)
+    for key in batch:
+        turn = _Turn(previous, Event(), Future())
+        pending.append(pool.submit(turn.run, claim, key))
+        turn.opened.wait()
+        previous = turn.saved
+        if previous.done() and previous.exception() is not None:
+            break
+        if len(pending) == _STORES_IN_FLIGHT:
+            yield pending.popleft().result()
+    while pending:
+        yield pending.popleft().result()
+
+
 @one_look()
-def edit_batch(calls: Sequence[dict[str, Any]]) -> str:
-    began = time.time_ns()
+def edit_batch(
+    calls: Sequence[dict[str, Any]],
+    same_batch: Callable[[str, int], bool] | None = None,
+    progress: Callable[[int], None] | None = None,
+    *,
+    resume: tuple[str, int, int] | None = None,
+) -> str:
+    began = resume[1] if resume else time.time_ns()
     cfg = paths.resolve()
     workspace = cache(resolve_workspace)
     enabled = cache(partial(_enabled, cfg))
     destination = cache(partial(_edit_target, cfg))
-    groups: dict[tuple[Path, str], list[str]] = {}
-    for call in calls:
-        if tool_failed(call) or not (names := edited_paths(call)):
-            continue
-        ws = workspace(_start(call))
+    sources: dict[tuple[Path, str], list[tuple[Path, list[str]]]] = {}
+    edits = [
+        (str(_start(call)), inbox.native_session(call.get("session_id")), names) for call in calls if not tool_failed(call) and (names := edited_paths(call))
+    ]
+    if same_batch and edits and all(session for _, session, _ in edits):
+        same_batch(hashlib.sha256(json.dumps(edits).encode()).hexdigest(), began)
+    else:
+        same_batch = None
+    for start, session, names in edits:
+        ws = workspace(Path(start))
         if not enabled(ws):
             continue
         target = destination(ws, Path(names[0]).parent)
         if enabled(target):
-            session = inbox.native_session(call.get("session_id"))
-            groups.setdefault((target, session), []).extend(names)
-    notices: list[str] = []
+            sources.setdefault((target, session), []).append((ws, names))
+    groups = {key: [name for _, names in entries for name in names] for key, entries in sources.items()}
+    actors = cache(current_actor)
     committed: dict[str, list[Path]] = {}
+    collisions: list[tuple[Path, Actor, list[ClaimRecord]]] = []
+    order: dict[tuple[Path, str], int] = {}
+    if resume or same_batch and len(groups) > 1:
+        marks: dict[tuple[Path, str], list[str]] = {}
+        for (target, session), entries in sources.items():
+            scope = str(target), str(canonical_workspace(target)), session
+            marks[target, session] = [
+                hashlib.sha256(json.dumps((*scope, str(ws), name, normalize_claim_path(target, name))).encode()).hexdigest()
+                for ws, names in entries
+                for name in names
+            ]
+        if resume:
+            original = {mark: n for n, batch in enumerate(resume[0].split(), 1) for mark in batch.split(",")}
+            owners = {s: radar_sessions.key(actors(session_id=s).thread_id, s) for _, s in groups}
+            ended = radar_sessions.ended_since(cfg.state, set(owners.values()), began)
+            for key, stamps in marks.items():
+                target, session = key
+                matched = [(name, original[mark]) for name, mark in zip(groups.pop(key), stamps, strict=True) if mark in original]
+                if not matched or owners[session] in ended:
+                    continue
+                if matched[0][1] > resume[2]:
+                    groups[key] = [name for name, _ in matched]
+                else:
+                    wanted = {p for path, _ in matched if (p := normalize_claim_path(target, path))}
+                    if wanted:
+                        actor = actors(session_id=session)
+                        seen, _, contact = _read_claims(cfg, target, now=None, viewer=actor.thread_id, for_hook=True)
+                        mine = actor_ids(actor)
+                        own = {row.path for row in seen if row.thread_id in mine and row.path in wanted}
+                        if own:
+                            committed.setdefault(actor.thread_id, []).append(target)
+                            peers, me = reported_claims([row for row in seen if row.path in own], viewer=actor.thread_id, viewer_host=contact)
+                            collisions.append((target, actor, [row for row in peers if row.thread_id not in mine and row.thread_id != me]))
+        elif same_batch and same_batch(" ".join(",".join(stamps) for stamps in marks.values()), 0):
+            return ""
+        else:
+            if progress:
+                order = {pair: n for n, pair in enumerate(groups, 1)}
+            still_enabled = cache(partial(_enabled, cfg))
+            for key, entries in sources.items():
+                groups[key] = [name for ws, names in entries if ws == key[0] or still_enabled(ws) for name in names]
+
+    @one_look()
+    def claim(key: tuple[Path, str], turn: _Turn | None = None) -> list[ClaimRecord]:
+        target, session = key
+        actor = actors(session_id=session)
+        saved = partial(progress, order[key]) if progress and order else None
+        return claim_paths(cfg, target, actor, groups[key], source="auto", committed=committed, session=session, began=began, turn=turn, saved=saved)[1]
+
     try:
-        for (target, session), changed in groups.items():
-            by_path: dict[str, list[ClaimRecord]] = {}
-            for record in _auto_claim(cfg, target, current_actor(session_id=session), changed, session, began, committed):
-                by_path.setdefault(record.path, []).append(record)
-            notices.extend(_format_collision_hint(records) for records in by_path.values())
+        with ThreadPoolExecutor(max_workers=_STORES_IN_FLIGHT) as pool:
+            for (_, session), siblings in groupby(groups, lambda key: (key[0].parent, key[1])):
+                keys = list(siblings)
+                separate = len(keys) > 1 and all(canonical_workspace(root) == root for root, _ in keys)
+                results = _ordered_claims(pool, claim, keys) if separate else map(claim, keys)
+                for (target, _), peers in zip(keys, results, strict=True):
+                    if peers:
+                        collisions.append((target, actors(session_id=session), peers))
     finally:
         for thread, roots in committed.items():
             _record_thread_workspaces(cfg, thread, roots)
+    notices: list[str] = []
+    for target, actor, peers in collisions:
+        by_path: dict[str, list[ClaimRecord]] = {}
+        for record in _new_collisions(cfg, target, actor, peers):
+            by_path.setdefault(record.path, []).append(record)
+        notices.extend(_format_collision_hint(records) for records in by_path.values())
     return "\n\n".join(notices)
 
 
@@ -2654,7 +2773,8 @@ def context(
         paths_list = _recent_shell_dirty_paths(cfg, ws, actor)
         if not paths_list:
             return ""
-    collisions = _auto_claim(cfg, target_ws, actor, paths_list, session, began)
+    _, peers = claim_paths(cfg, target_ws, actor, paths_list, source="auto", session=session, began=began)
+    collisions = _new_collisions(cfg, target_ws, actor, peers)
     if not collisions:
         return ""
     collision_text = _format_collision_hint(collisions)

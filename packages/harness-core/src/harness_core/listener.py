@@ -196,6 +196,26 @@ class Worker(NamedTuple):
 
 
 @dataclass
+class _Edits:
+    asked: float
+    began: int
+    done: asyncio.Future[str]
+    scope: str = ""
+    saved: int = 0
+    earlier: tuple[str, int, int] | None = None
+
+    def interrupted(self, current: _Edits | None) -> tuple[str, int, int] | None:
+        if current is None or self.done.done():
+            return None
+        pending = (self.scope, self.began, self.saved) if self.scope else self.earlier
+        if current is self:
+            return pending
+        if not current.scope and pending and self.asked < current.asked and self.began < current.began:
+            current.earlier = pending
+        return None
+
+
+@dataclass
 class _Compaction:
     started: bool = False
     reported_at: float = 0
@@ -209,6 +229,7 @@ class Front:
         self.idle = asyncio.LifoQueue[Worker]()
         self.waiting = self.there = self.busy = 0
         self.jobs = set[asyncio.Task[None]]()
+        self.edits: dict[tuple[tuple[str, str], str, str], _Edits] = {}
         self.late = defaultdict[tuple[str, str], list[tuple[float, str, str]]](list)
         self.routed = set[tuple[str, str]]()
         self.prompts = WeakValueDictionary[said_once.Who, Asked]()
@@ -262,11 +283,31 @@ class Front:
         finally:
             self.waiting -= 1
         before, told, over = used_ms(worker.pid), 0.0, False
+        edit = (asked.who, asked.thread, "")
+        batch: _Edits | None = None
+        resume = None
         try:
             async with asyncio.timeout(asked.limit.hard):
                 worker.writes.write(asked.head + asked.body)
                 while line := await worker.reads.readline():
                     row: Row = json.loads(line)
+                    if "editing" in row and batch is None:
+                        batch = _Edits(asked.began, row["began"], asyncio.get_running_loop().create_future())
+                        edit = asked.who, asked.thread, row["editing"]
+                        if edit not in self.edits or self.edits[edit].asked < asked.began:
+                            self.edits[edit] = batch
+                        continue
+                    if "claims_progress" in row and batch is not None:
+                        batch.saved = row["claims_progress"]
+                        continue
+                    if "same_batch" in row and batch is not None:
+                        newer = self.edits.get(edit)
+                        batch.scope = row["same_batch"]
+                        saved = newer and newer.asked > asked.began and newer.began > batch.began and await asyncio.shield(newer.done) == batch.scope
+                        if saved:
+                            batch.scope = ""
+                        worker.writes.write(b"1\n" if saved else b"0\n")
+                        continue
                     if "ready" in row:
                         asked.ready.set()
                         continue
@@ -300,6 +341,8 @@ class Front:
                         return
                     late = "said" in row and asked.answered and asked.limit.says and asked.event not in _APART
                     came = row["part"]
+                    if batch is not None and not batch.done.done() and "claims_saved" in row:
+                        batch.done.set_result(batch.scope if row["claims_saved"] else "")
                     self.costs.part(came, row["ms"], late)
                     told += row["ms"]
                     if "did" in row and asked.window:
@@ -340,15 +383,26 @@ class Front:
                     elif not asked.answered:
                         asked.texts += [(row["part"], row["said"])] if row["said"] else []
                         asked.more |= row["more"]
-        except TimeoutError, OSError, ValueError:
+        except (TimeoutError, OSError, ValueError) as exc:
+            if isinstance(exc, TimeoutError) and batch is not None:
+                resume = batch.interrupted(self.edits.get(edit))
             print(f"A worker was ended at {asked.event}. The last that came was: {came}.", file=sys.stderr, flush=True)
             took = 0.0 if over else max(0.0, used_ms(worker.pid) - before)
             self.costs.part(f"ended after {came}", max(0.0, took - told), False)
             self.costs.hour()["ms"] += took
+        finally:
+            if batch is not None:
+                if not batch.done.done():
+                    batch.done.set_result("")
+                if self.edits.get(edit) is batch:
+                    del self.edits[edit]
         with suppress(ProcessLookupError):
             os.killpg(worker.pid, signal.SIGKILL)
         worker.writes.close()
         self.there -= 1
+        if resume:
+            head = json.loads(asked.head) | {"remaining_claims": resume}
+            self.begin(Asked("remaining claims", asked.provider, asked.limit, asked.who, json.dumps(head).encode() + b"\n", asked.body, answered=True))
         if self.there < WORKERS:
             await self.hire()
 
@@ -476,6 +530,10 @@ class Front:
             window=window,
             news=news or ("", []),
         )
+        if event == "SessionEnd":
+            for key in list(self.edits):
+                if key[:2] == (who, asked.thread):
+                    del self.edits[key]
         if identity and (event in ("SessionStart", "UserPromptSubmit") or event == "PreInvocation" and _GEMINI_BEGINS.search(body)):
             if previous := self.prompts.get(who):
                 previous.superseded = True
