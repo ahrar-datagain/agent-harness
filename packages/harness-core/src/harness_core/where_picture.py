@@ -26,7 +26,8 @@ from harness_core.errors import HarnessError
 type Row = dict[str, Any]
 
 FORM: Final = 1
-RULE: Final = 4
+RULE: Final = 5
+RETRY_S: Final = 3600
 NAMED_BY: Final = 9
 SUBJECTS: Final = 7
 SUBJECT: Final = 1000
@@ -52,8 +53,12 @@ def _moved(repo: Path, before: str, now: str, prefix: str) -> dict[str, str]:
     return {}
 
 
-def descriptions(one: where.Map, *, note: bool = False) -> dict[str, str]:
-    wanted = {(p, ""): names for p, names in one.db.execute("SELECT path, exports FROM files ORDER BY path") if not where.COPIED.search(p)}
+def descriptions(one: where.Map, *, note: bool = False, only: Sequence[str] | None = None) -> dict[str, str]:
+    if only is None:
+        rows = one.db.execute("SELECT path, exports FROM files ORDER BY path")
+    else:
+        rows = one.db.execute("SELECT path, exports FROM files WHERE path IN (SELECT value FROM json_each(?))", (json.dumps(only),))
+    wanted = {(p, ""): names for p, names in rows if not where.COPIED.search(p)}
     if not note:
         return {p: line for (p, _), line in where_says.for_naming(one.sentences, wanted).items()}
     known = where_says.lookup(one.sentences, wanted, note=True)
@@ -111,7 +116,23 @@ def _folder_name(some: Sequence[str], taken: Collection[str]) -> str:
     return name if name not in taken else f"{name}, {first} and others"
 
 
-def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
+def _answers(rows: object, *, subjects: bool = False) -> dict[int, tuple[str, str]]:
+    answers: dict[int, tuple[str, str]] = {}
+    if not isinstance(rows, list):
+        return answers
+    for item in cast(list[object], rows):
+        if not isinstance(item, dict):
+            continue
+        row = cast(Row, item)
+        n, name, does = row.get("id"), row.get("name"), "" if subjects else row.get("does")
+        if not (type(n) is int or isinstance(n, str)) or not isinstance(name, str) or not isinstance(does, str):
+            continue
+        with suppress(ValueError):
+            answers[int(n)] = screen.line(name, 40 if subjects else 60), screen.line(does, 200)
+    return answers
+
+
+def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str], retry: Row) -> Row:
     left = 0
 
     def ready(group: Part | Subject) -> bool:
@@ -126,8 +147,9 @@ def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
 
     needs = [part for part in parts if ready(part)]
     inside = [(part, one) for part in parts for one in part.get("within", ()) if ready(one)]
-    pending = {"why_not": where_says.WAITING, "waiting": left} if left else {}
+    pending: Row = {"why_not": where_says.WAITING, "waiting": left} if left else {}
     if not needs and not inside:
+        retry.clear()
         return pending
     taken = [part["name"] for part in parts if part["named"]]
     said = [f"The program is called {screen.line(project, 80)}."]
@@ -144,24 +166,37 @@ def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
         called = f" ({part['name']})" if part["named"] else ""
         head = f"Subject {n} inside part {part['id']}{called}, {len(one['files'])} files:"
         said.append("\n".join([head, *lines(one["main_files"][:NAMED_BY])]))
-    reply = where_says.question(_SYSTEM, "\n\n".join(said), limit_s=60)
-    why, rows = reply.why, dict[int, tuple[str, str]]()
-    try:
-        for row in (reply.answer or {}).get("parts", []):
-            rows[int(row["id"])] = screen.line(row["name"], 60), screen.line(row["does"], 200)
-        for row in (reply.answer or {}).get("subjects", []):
-            rows[int(row["id"])] = screen.line(row["name"], 40), ""
-    except KeyError, TypeError, ValueError:
-        rows, why = {}, ask.BROKEN
+    text = "\n\n".join(said)
+    question = neighbours_list.digest([ask.MODEL, ask.EFFORT, _SYSTEM, text])
+    waiting = left + len(needs) + len(inside)
+    blocked = ask.unavailable(paths.resolve()) or (ask.NO_ROOM if where_says.resting() else "")
+    if blocked:
+        retry.clear()
+        return {"why_not": blocked, "waiting": waiting}
+    if retry.get("question") == question and 0 <= time.time() - retry["at"] < RETRY_S:
+        return {"why_not": retry["why"], "waiting": waiting}
+    retry.clear()
+    reply = where_says.question(_SYSTEM, text, limit_s=60)
+    answer = reply.answer or {}
+    rows = _answers(answer.get("parts"))
+    subjects = _answers(answer.get("subjects"), subjects=True)
     used = {name.lower() for name in taken}
     for part in needs:
         name, does = rows.get(part["id"], ("", ""))
         if name and does and name.lower() not in used:
             used.add(name.lower())
             part.update({"name": name, "does": does, "named": part["files"]})
+            waiting -= 1
     for n, (_, one) in enumerate(inside, SUBJECT):
-        if name := rows.get(n, ("", ""))[0]:
+        if name := subjects.get(n, ("", ""))[0]:
             one.update({"name": name, "named": one["files"]})
+            waiting -= 1
+    why = reply.why
+    if waiting > left:
+        why = why or ask.BROKEN
+        pending["waiting"] = waiting
+        if not reply.blocked and why != ask.NO_ROOM:
+            retry.update(question=question, at=time.time(), why=why)
     return {**pending, "why_not": why or pending.get("why_not", ""), "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out, "seconds": reply.seconds}
 
 
@@ -207,7 +242,7 @@ def _again(kept: Row, repos: Mapping[str, tuple[Path, str]], near: where_parts.A
     return parts, old
 
 
-def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: float, *, busy: bool = False) -> Row:
+def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: float, retry: Row, *, busy: bool = False) -> Row:
     size, says, links = _graph(maps)
     if not size:
         raise where.NoAnswer("where_no_code", others="")
@@ -246,7 +281,7 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: 
         if parts[-1]["lines"] > wide:
             before = was.get("within", []) if was else []
             parts[-1]["within"] = _within(near, size, some, before)
-    named = {} if busy else _ask(project, parts, says)
+    named = {} if busy else _ask(project, parts, says, retry)
     for part in parts:
         if not part["name"]:
             part["name"] = _folder_name(part["main_files"], [one["name"] for one in parts])
@@ -263,6 +298,7 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: 
 def picture(root: Path, here: where_shared.Program, wait_s: float, idle: bool = False) -> Row:
     around = [(repo, git) for repo, git, _ in here.repos.values()]
     old = store(paths.resolve(), [git for _, git in around])
+    retry: Row = {}
 
     def make(before: Row, busy: bool) -> Row:
         prefixes = before.get("prefixes", here.prefixes)
@@ -270,10 +306,21 @@ def picture(root: Path, here: where_shared.Program, wait_s: float, idle: bool = 
             if where_shared.unfinished(before) and here.matches(before) and before["form"] == FORM and before["rule"] == RULE:
                 if busy:
                     return before
-                says = {prefix + path: said for prefix, one in zip(prefixes.values(), maps, strict=True) for path, said in descriptions(one).items()}
+                missing = {
+                    path
+                    for part in before["parts"]
+                    for group in (part, *part.get("within", []))
+                    if not group["named"]
+                    for path in group["main_files"][:NAMED_BY]
+                }
+                says: dict[str, str] = {}
+                for prefix, one in zip(prefixes.values(), maps, strict=True):
+                    only = [p.removeprefix(prefix) for p in missing if p.startswith(prefix)]
+                    if only:
+                        says.update({prefix + p: line for p, line in descriptions(one, only=only).items()})
                 return {
                     **before,
-                    "named": _ask(before["project"], before["parts"], says),
+                    "named": _ask(before["project"], before["parts"], says, retry),
                     "made": int(time.time()),
                 }
             return _make(
@@ -281,10 +328,17 @@ def picture(root: Path, here: where_shared.Program, wait_s: float, idle: bool = 
                 before,
                 list(zip(prefixes.values(), maps, strict=True)),
                 time.time(),
+                retry,
                 busy=busy,
             )
 
-    return where_shared.keep(here, "parts", old, make, wait_s)
+    kept = where_shared.keep(here, "parts", old, make, wait_s, local=retry)
+    kept.pop("local", None)
+    for part in kept["parts"]:
+        if not part["named"]:
+            name = f"Previously {screen.line(part['name'], 49)}" if part["does"] else f"Unnamed part ({screen.line(part['name'], 45)})"
+            part.update(name=name, does="")
+    return kept
 
 
 def _picture(root: Path, wait_s: float, idle: bool = False) -> tuple[Row, dict[str, tuple[Path, str]]]:
@@ -331,7 +385,10 @@ def _week(repo: Path, commit: str, prefix: str, of: Mapping[str, int]) -> dict[i
 
 
 def subjects(part: Part) -> list[str]:
-    return [one["name"] for one in part.get("within", ()) if one["name"]]
+    return [
+        one["name"] if one["named"] else f"Previously {one['name']}" if one["name"] else f"Unnamed subject {n}"
+        for n, one in enumerate(part.get("within", ()), 1)
+    ]
 
 
 def parts(root: Path, wait_s: float = WAIT_S) -> Row:
