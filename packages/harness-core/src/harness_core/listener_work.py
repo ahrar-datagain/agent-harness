@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 from zoneinfo import ZoneInfo
 
-from harness_core import needs, skill_advice, unsaid
+from harness_core import claim_scope, needs, skill_advice, unsaid
 from harness_core.migration_view import Reads
 
 type Row = dict[str, Any]
@@ -51,11 +51,15 @@ class Ask(NamedTuple):
 
 
 def calls(ask: Ask, *, original: bool = False) -> Iterator[Row]:
-    if ask.provider == "codex":
-        yield ask.payload
+    yield from _calls(ask.provider, ask.payload, ask.spent, original)
+
+
+def _calls(provider: str, payload: Row, spent: int, original: bool) -> Iterator[Row]:
+    if provider == "codex":
+        yield payload
         return
-    rows: object = ask.payload.get("tool_calls")
-    around = {k: v for k, v in ask.payload.items() if k != "tool_calls"}
+    rows: object = payload.get("tool_calls")
+    around = {k: v for k, v in payload.items() if k != "tool_calls"}
     for row in cast(list[object], rows) if isinstance(rows, list) else ():
         if not isinstance(row, dict):
             continue
@@ -67,7 +71,30 @@ def calls(ask: Ask, *, original: bool = False) -> Iterator[Row]:
             asked = cast(Row, asked) if isinstance(asked, dict) else {}
             on = asked.get("run_in_background") or _BEHIND.search(text[:300])
             said = {"stdout": text, "interrupted": False, "backgroundTaskId": bool(on)}
-        yield {**around, **call, "hook_event_name": "PostToolUse", "tool_response": said, "duration_ms": ask.spent}
+        yield {**around, **call, "hook_event_name": "PostToolUse", "tool_response": said, "duration_ms": spent}
+
+
+def edit_calls(provider: str, body: bytes) -> list[Row]:
+    try:
+        raw: object = json.loads(body)
+    except ValueError:
+        return []
+    if not isinstance(raw, dict):
+        return []
+    payload = cast(Row, raw)
+    if provider == "antigravity":
+        call = payload.get("toolCall")
+        if not isinstance(call, dict):
+            return []
+        tool = cast(Row, call)
+        return [{"cwd": payload.get("cwd"), "tool_name": tool.get("name"), "tool_input": tool.get("args")}]
+    return [call for call in _calls(provider, payload, 0, True) if call.get("tool_name") in _EDITS]
+
+
+def claim_origins(provider: str, body: bytes, bound: claim_scope.Bound | None = None) -> claim_scope.Marks:
+    from harness_core import radar
+
+    return radar.edit_origins(edit_calls(provider, body), bound)
 
 
 def edits(ask: Ask) -> list[Row]:
@@ -804,6 +831,11 @@ def _fits(name: str, ask: Ask) -> bool:
 
 
 def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[], bytes]) -> None:
+    with claim_scope.received(head.get("claim_origins") or {}, head.get("claim_began", 0)):
+        _dispatch(head, body, says, hears)
+
+
+def _dispatch(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[], bytes]) -> None:
     from harness_core import paths
 
     for name, value in head["env"].items():
@@ -865,7 +897,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None], hears: Callable[[
         at = _spent()
         with unsaid.noted("remaining claims"):
             answer = radar.edit_batch(edits(ask), resume=tuple(remaining))
-            says({"part": "remaining claims", "ms": round(_spent() - at, 3), "said": answer, "more": {}})
+            says({"part": _SAME[0], "ms": round(_spent() - at, 3), "said": answer, "more": {}})
         return
     parts = PARTS.get(provider, {}).get(event, ())
     if provider == "antigravity" and event == "PostToolUse":
