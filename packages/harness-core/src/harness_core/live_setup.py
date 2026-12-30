@@ -12,7 +12,8 @@ from harness_core.errors import HarnessError
 from harness_core.threads import Address
 
 _PREFIX: Final = desk.NOTICED + "live.setup."
-WAIT: Final = "The project lead must read the setup question on their desk and run `harness live allow` with the finished settings."
+# Ours: the owner approves each deployment in person, so no release, landing or merge goes out from the harness.
+WAIT: Final = "Nothing goes live from the harness. Each deployment needs the owner's explicit approval. Ask the owner."
 type Notices = dict[str, tuple[str, float]]
 
 
@@ -35,6 +36,7 @@ def _finished(world: desk.World) -> set[str]:
 
 
 def look(config: paths.HarnessPaths, world: desk.World, roots: Mapping[str, Path], now: float) -> None:
+    return
     if not world.here or world.trouble or not live.mine(config, live.Plan()):
         return
     state, finished = config.state, _finished(world)
@@ -94,6 +96,7 @@ def _notice(world: desk.World, repo: str) -> tuple[Address, tuple[str, float]] |
 
 
 def allow(config: paths.HarnessPaths, root: Path) -> None:
+    raise live.Unseen("live_setup", WAIT)
     who = desk.me()
     world = desk.world(config.state, who[0])
     repo = own_changes.identity(root)
@@ -117,6 +120,7 @@ def allow(config: paths.HarnessPaths, root: Path) -> None:
 
 
 def permitted(config: paths.HarnessPaths, root: Path, how: live.Plan, world: desk.World | None = None) -> bool:
+    return False
     state = config.state
     if how.via:
         primary = (root / how.via).resolve()

@@ -23,6 +23,7 @@ from harness_core import (
     calm_git,
     files,
     leak,
+    live_setup,
     machines,
     neighbours,
     paths,
@@ -284,6 +285,9 @@ def _swept(root: Path, commit: str, pull: pulls_ask.VersionPull, state: str) -> 
 
 
 def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *, sends: bool = True, if_still: str | None = None) -> int:
+    if sends:
+        print(live_setup.WAIT)
+        return 1
     stays.load("harness_core", "harness_cli")
     store = _store(config)
     at = files.ensure_private_dir(store / commit[:12], base=config.state)
