@@ -17,12 +17,35 @@ FAILS = (HarnessError, OSError, UnicodeError, LookupError, TypeError, AttributeE
 
 
 def arguments(sub: Any, common: argparse.ArgumentParser) -> None:
-    add = sub.add_parser("add", parents=[common], help="Put what was found into the ticket where it belongs. It shows up to eight and you choose.")
+    add = sub.add_parser(
+        "add",
+        parents=[common],
+        help="Put what was found into the ticket where it belongs. It shows up to eight and you choose.",
+        description="Without --to, work add shows matches for a file, --text or --from. Nothing is filed or closed.",
+    )
     what = add.add_mutually_exclusive_group(required=True)
     what.add_argument("file", nargs="?", type=Path, help="a report: `### HIGH: what is wrong` with all about it below, or `- LOW: what is wrong` in a list")
     what.add_argument("--text", default="", help="one finding")
-    what.add_argument("--from", dest="tickets", nargs="+", default=[], metavar="EX-91", help="tickets that become lines and are closed")
-    add.add_argument("--to", nargs="+", action="extend", default=[], metavar="[N=]EX-12", help="the ticket, for one finding or for all")
+    what.add_argument(
+        "--from",
+        dest="tickets",
+        nargs="+",
+        default=[],
+        metavar="EX-91",
+        help=(
+            "Use unstarted tickets as sources. Only selected sources can close, once their findings are on the destination ticket. "
+            "Exclude subjects, destinations and tickets with children, comments, links, evidence or work of their own. "
+            "Harness must be allowed to close the source."
+        ),
+    )
+    add.add_argument(
+        "--to",
+        nargs="+",
+        action="extend",
+        default=[],
+        metavar="[N=]EX-12",
+        help="File all findings in one ticket (--to EX-12) or choose by number (--to 1=EX-12 2=EX-40).",
+    )
 
 
 def run(opts: argparse.Namespace, ws: Path, project: str, rules: leak.Ruleset | None, as_json: bool) -> int:
