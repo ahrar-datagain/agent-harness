@@ -1,5 +1,6 @@
 import json
 import subprocess
+from base64 import urlsafe_b64encode
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
@@ -209,22 +210,39 @@ def to(state: Path, world: desk.World, who: Sequence[Address], one: Row, now: fl
 
 
 def hands(state: Path, world: desk.World, who: Sequence[Address], what: str, text: str, now: float) -> list[str]:
-    ids: list[str] = []
-    rows: list[kept_messages.Kept] = []
-    for address_ in who:
-        ids.append(neighbours_list.digest([what, *address_])[:6])
-        machine, thread = threads.follow(world.moves, address_)
-        rows.append(
-            kept_messages.Kept(ids[-1], "", machine, thread, kept_messages._digest(text), text, now, now, 0, kept_messages.OPEN, "", kept_messages.LATE)  # pyright: ignore[reportPrivateUsage]
+    if not who:
+        return []
+    digest = kept_messages._digest(text)  # pyright: ignore[reportPrivateUsage]
+    short_ids: dict[Address, str] = {}
+    ids: dict[Address, str] = {}
+    for address in dict.fromkeys(who):
+        key = neighbours_list.digest([what, *address])
+        short_ids[address] = key[:6]
+        ids[address] = urlsafe_b64encode(bytes.fromhex(key)).decode().rstrip("=")
+    rows: list[tuple[str, str, str]] = []
+    with kept_messages._writing(state) as db:  # pyright: ignore[reportPrivateUsage]
+        saved = db.execute(
+            """SELECT id, machine, dest FROM kept_out WHERE id IN (SELECT value FROM json_each(?))
+               AND (length(id) > 6 OR (thread = '' AND digest = ?))""",
+            (json.dumps([*ids.values(), *short_ids.values()]), digest),
         )
-    if rows:
-        with kept_messages._writing(state) as db:  # pyright: ignore[reportPrivateUsage]
-            known = {row[0] for row in db.execute("SELECT id FROM kept_out WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))}
-            for row in rows:
-                if row.id not in known:
-                    kept_messages._insert(db, row)  # pyright: ignore[reportPrivateUsage]
-        migration_view.away("from harness_core.kept_messages import goes; goes()")
-    return ids
+        known = {id_: threads.follow(world.moves, (machine, thread)) for id_, machine, thread in saved}
+        for address, short in short_ids.items():
+            if ids[address] in known:
+                continue
+            target = threads.follow(world.moves, address)
+            if known.get(short) == target:
+                ids[address] = short
+            else:
+                rows.append((ids[address], *target))
+        if rows:
+            db.execute(
+                """INSERT INTO kept_out(id, thread, machine, dest, digest, text, wrote, due, how, why, told)
+                   SELECT value ->> 0, '', value ->> 1, value ->> 2, ?1, ?2, ?3, ?3, ?4, '', ?5 FROM json_each(?6)""",
+                (digest, text, now, kept_messages.OPEN, kept_messages.LATE, json.dumps(rows)),
+            )
+    migration_view.away("from harness_core.kept_messages import goes; goes()")
+    return [ids[address] for address in who]
 
 
 def to_lead(state: Path, one: Row, why: str, folder: Path | None) -> bool:
