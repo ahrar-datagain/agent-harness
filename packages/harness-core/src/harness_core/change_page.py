@@ -14,6 +14,7 @@ from typing import cast
 
 from harness_core import (
     board,
+    change_models,
     change_pictures,
     colophon_tickets,
     desk,
@@ -39,12 +40,11 @@ from harness_core.neighbours import Row
 from harness_core.walk_folder import Stop
 
 
-def _changes(
+def _owners(
     commits: Row,
     versions: dict[str, tuple[str, float]],
     hands: Collection[str],
-    runs: Row,
-) -> dict[str, list[Pair]]:
+) -> dict[str, str]:
     owner: dict[str, tuple[int, str]] = {}
     for tip in sorted(hands):
         todo, seen = [tip], set[str]()
@@ -57,6 +57,10 @@ def _changes(
         for c in own:
             if c not in owner or len(own) < owner[c][0]:
                 owner[c] = len(own), tip
+    return {c: tip for c, (_, tip) in owner.items()}
+
+
+def _changes(owner: dict[str, str], versions: dict[str, tuple[str, float]], runs: Row) -> dict[str, list[Pair]]:
     found = defaultdict[str, dict[Pair, None]](dict)
     ids = sorted(versions)
     for version, rows in runs.items():
@@ -69,7 +73,7 @@ def _changes(
                     if i < len(ids) and ids[i].startswith(m[1]) and (i + 1 == len(ids) or not ids[i + 1].startswith(m[1])):
                         c = ids[i]
                         if versions[c][0] == version and c in owner:
-                            tip = owner[c][1]
+                            tip = owner[c]
                             found[tip][one.get("old") or "", one.get("new") or ""] = None
                 row.setdefault("by", set()).add(tip)
     return {tip: sorted(pairs, key=lambda p: any(s.startswith("…") for s in p))[: board.ROWS] for tip, pairs in found.items()}
@@ -179,7 +183,9 @@ def records(
     wanted = set(tickets.values()) - {""}
     wishes = wish_to_live.of(config.state, world, wanted, repository=root) if wanted else {}
     out = {versions[c][0] for c in shown}
-    trials = {x["new"]: x for x in ways.rows(root) if x["new"] in out}
+    history = ways.rows(root)
+    trials = {x["new"]: x for x in history if x["new"] in out}
+    pictures = change_pictures.match(history, runs, commits, versions, hands)
     results = {v: x["ways"] for v, x in trials.items()}
     scripts = {(v, f"ways/{name}.py"): row for v, rows in results.items() for name, row in rows.items() if re.fullmatch(r"[\w-]+", name)}
     for at, body in older_git.blobs(root, scripts):
@@ -197,7 +203,8 @@ def records(
                         break
                     case _:
                         continue
-    own = _changes(commits, versions, hands.keys(), results)
+    owners = _owners(commits, versions, hands.keys())
+    own = _changes(owners, versions, results)
     names = {name for name, _ in world.told.values() if name} | set(machines.load(config))
     by = {r.new: r for r in runs}
     pages: dict[str, Row] = {}
@@ -218,6 +225,7 @@ def records(
             ways=results.get(version, {}),
             own=own.get(c, []),
             machine="" if who[0] == world.here else world.told.get(who[0], ("", 0))[0],
+            picture=pictures.get(c),
             writer=who,
             earlier=earlier,
             expired=not s.people,
@@ -226,6 +234,7 @@ def records(
         if run:
             names.update(run.places)
             names.update(run.away)
+    change_models.match(root, pages, commits, owners, versions, by)
     return pages, names
 
 
@@ -306,6 +315,8 @@ def make(project: str, pages: dict[str, Row], names: set[str], pictures: dict[st
         if earlier.get("url") and earlier.get("words") == row.get("words") and not (row.get("omitted") or row.get("shots") or getattr(shown, "rows", ())):
             folder = paths.resolve().state / "changes" / site
             html = _retain(folder, row, html, pattern, rules)
+        if row.get("private_model"):
+            omitted(row, "Private text in the model comparison was left out.")
         row["title"] = unescape(html.partition("<title>")[2].partition("</title>")[0])
         title = row["title"].replace("'", "").replace("’", "")
         slug = re.sub("[^a-z0-9]+", "-", title.lower()).strip("-")
@@ -388,6 +399,8 @@ def _retain(folder: Path, row: Row, html: str, names: re.Pattern[str], rules: le
                 else "The saved pictures contained private text or machine names.",
             )
             return html
+    if "<section>" not in html and (images or "<table>" in previous or 'class="lines"' in previous):
+        return html.replace("<section ", previous + "<section ", 1)
     return re.sub(r"<section>.*?</section>", lambda _: previous, html, count=1, flags=re.S)
 
 

@@ -359,22 +359,40 @@ def keep(root: Path, wait_s: float = WAIT_S, *, pinned: tuple[where_shared.Progr
 _SHOWN: Final = ("id", "name", "kind", "at", "part", "reads", "changes", "outside", "uses")
 
 
-def data(root: Path) -> Row:
+def data(root: Path, ticket: str | None = None) -> Row:
     kept = keep(root)
-    return {
+    result: Row = {
         **({"busy": True} if kept.get("busy") else {}),
         **{"format": 1, "commit": "+".join(commit[:9] for commit in kept["commits"].values()), "made": kept["made"], "named": kept["named"]},
         "ways": [{key: way[key] for key in ("id", "name", "says", "steps")} for way in kept["ways"]],
         **{"steps": [{key: step[key] for key in _SHOWN} for step in kept["steps"]], "links": kept["links"]},
     }
+    if ticket:
+        from harness_core import step_evidence
+
+        links = step_evidence.lookup(root, kept, ticket)
+        if not links:
+            result["ticket_note"] = step_evidence.NO_LINK
+        for step in result["steps"]:
+            if step["id"] in links:
+                step["outcomes"] = links[step["id"]]
+    return result
 
 
-def told(root: Path) -> str:
+def told(root: Path, ticket: str | None = None) -> str:
     kept = keep(root)
     steps = {step["id"]: step for step in kept["steps"]}
     commit = "+".join(commit[:9] for commit in kept["commits"].values())
+    details: dict[str, str] = {}
+    note = ""
+    if ticket:
+        from harness_core import step_evidence
+
+        details = {key: step_evidence.text(rows) for key, rows in step_evidence.lookup(root, kept, ticket).items()}
+        if not details:
+            note = "\n" + step_evidence.NO_LINK
     if not kept["ways"]:
-        return f"No way is found in {screen.name(kept['project'])} at {commit}: too few of its steps hand on data that the code names."
+        return f"No way is found in {screen.name(kept['project'])} at {commit}: too few of its steps hand on data that the code names." + note
     said = [
         f"{screen.name(kept['project'])} at {commit}: {len(kept['ways'])} way{'s' * (len(kept['ways']) > 1)}, from {kept['all']:,} places where somebody or something comes in"
     ]
@@ -390,6 +408,8 @@ def told(root: Path) -> str:
                 if step[key]
             ]
             said += [f"     {' · '.join(does)}"] if does else []
+            if one in details:
+                said.append(details[one])
     said.append("")
     if some := kept["beside"]:
         about = [f"{screen.line(where_map.apart(name), 40)} ({n})" for name, n in some[:BESIDE] if name]
@@ -397,7 +417,7 @@ def told(root: Path) -> str:
         said.append(f"Beside it, on none of these ways: {', '.join([*about, *([f'{rest} more'] if rest else [])])}.")
     if why := kept["named"].get("why_not"):
         said.append(f"The new names come from the code for now ({why}). The model will be asked again.")
-    return "\n".join(said)
+    return "\n".join(said) + note
 
 
 def _read(root: Path) -> Row:

@@ -104,6 +104,15 @@ def decide(
         return None
     call = cast(Row, given)
     wish = start_provider.Preference() if pinned else start_provider.read(config, now)
+    if not pinned and tool != BULK and call.get("clientRequestId"):
+        from harness_core import start_roles
+
+        try:
+            changed = start_roles.choose(config, call, thread, tool == DELEGATE, now, deadline, wish)
+        except Stays:
+            return _context(_wait(wish.provider or "research"))
+        if changed:
+            return _context(changed[1], updatedInput=changed[0])
     if tool == BULK:
         answer = _direct(config, wish, tool, call, thread, now, pinned=pinned)
     else:
@@ -169,6 +178,16 @@ def _writer_model(said: Row, requested: Row, now: float) -> Row | None:
 def _offered(said: Row, requested: Row, now: float) -> bool:
     row = _writer_model(said, requested, now)
     return row is not None and _effort_offered(row, requested.get("options", {}))
+
+
+def offers_exact(said: Row, requested: Row, now: float) -> bool:
+    for row in said.get("fresh", {}).get("named", ()):
+        if row["providerInstanceId"] == requested["providerInstanceId"] and row["model"] == requested["model"]:
+            options = requested["options"]
+            if options.keys() != {row["effort"]} or not _effort_offered(row, options):
+                raise Stays("the requested research effort is not offered")
+            return not account(said, row["providerInstanceId"], row["model"], now)
+    return False
 
 
 def _effort_offered(row: Row, options: Row) -> bool:
@@ -249,7 +268,7 @@ def _direct(
                 saved = migration_view.kept(db, "here", "placed")
                 here = saved.get("here", {}).get("id", "")
                 if request and (old := _previous(saved.get("placed", []), request)):
-                    request["previous"] = old
+                    request["previous"] = old, here
                     return None
                 world = neighbours_list.placement(db)
         _local_sample(config, world, here)
@@ -357,8 +376,8 @@ def _decide(
         request["auto"] = auto = True
         route = machines.AUTO
 
-    def answer(row: Row) -> Row | None:
-        if row.get("change") and (where := row.get("to")) and where != here:
+    def answer(row: Row, origin: str) -> Row | None:
+        if row.get("change") and (where := row.get("to")) and where != origin:
             try:
                 places_linked.check(where)
             except Stays as no:
@@ -390,10 +409,10 @@ def _decide(
     def unchanged(why: str) -> Row | None:
         if request.get("redirect"):
             return direct or _context(request["redirect"])
-        return answer(staying(request | {"unknown": why}))
+        return answer(staying(request | {"unknown": why}), "")
 
     if previous := request.pop("previous", None):
-        return answer(previous)
+        return answer(*previous)
     if not auto and (route or "environmentId" in destination or not worktree or call.get("delegatedFrom")):
         return direct
     if not thread:
@@ -420,10 +439,10 @@ def _decide(
             if not db:
                 raise _Unknown("the list of machines is missing")
             kept = migration_view.kept(db, "here", "placed")
+            here = kept.get("here", {}).get("id", "")
             placed: list[Row] = kept.get("placed", [])
             if one := _previous(placed, request):
-                return answer(one)
-            here = kept.get("here", {}).get("id", "")
+                return answer(one, here)
             if not here:
                 raise _Unknown("the caller's machine is unknown")
             all_ = neighbours_list.placement(db)
@@ -486,7 +505,7 @@ def _decide(
     except neighbours.broken():
         if auto and asked and not row.get("unknown"):
             row.update(to="", change={}, why="the decision could not be saved for a retry")
-    return answer(row)
+    return answer(row, here)
 
 
 def _context(line: str, **more: object) -> Row:
@@ -926,6 +945,13 @@ def exhausted(said: Row, instance: str, model: str, now: float) -> bool:
     return used(said, instance, model, now) == 100
 
 
+def reserve_research(config: paths.HarnessPaths, world: World, order: Row, now: float, key: str) -> None:
+    here, thread = order["issuer"]
+    request = {"thread": thread, "tool": order["tool"], "asked": order["request"], "auto": True}
+    choice = _Choice(order["destination"], order["project"], order["selected"])
+    _reserve(config, world, here, [choice], now, key, request=request, helper=order["tool"] == DELEGATE)
+
+
 def local_limits(config: paths.HarnessPaths, *, writers: bool = False) -> Row:
     from harness_core import goes_on, limits_read
 
@@ -975,11 +1001,12 @@ def admit(
     allow_busy: bool = False,
     allow_full: bool = False,
     pinned: bool = False,
-) -> None:
+    research: Row | None = None,
+) -> Row | None:
     if not reservation or len(reservation) > 80:
         raise Stays("it needs a placement reservation")
     wish = start_provider.read(config, now)
-    if wish.all_projects and (reading or not pinned) and target.get("providerInstanceId") != wish.provider:
+    if research is None and wish.all_projects and (reading or not pinned) and target.get("providerInstanceId") != wish.provider:
         raise Stays(f"only {wish.provider} may start automatically here")
     with neighbours.opened(config.state) as db:
         if not db:
@@ -988,6 +1015,12 @@ def admit(
         all_ = neighbours_list.placement(db)
     if not here or (expected and expected != here) or not all_.offers.get(here):
         raise Stays("the receiving machine cannot verify its offer")
+    if research is not None:
+        from harness_core import start_roles
+
+        if reading or pinned or native or (research.get("target") != target and target.get("providerInstanceId") != wish.provider):
+            raise Stays("the research order is inconsistent")
+        start_roles.receive(config, wish, here, all_, research)
     _local_sample(config, all_, here)
     try:
         rules = places_files.rules(config)
@@ -1027,6 +1060,10 @@ def admit(
                 said[resource] = int(free)
     if why := neighbours_place.resources(all_, here, now):
         raise Stays(why)
+    if research is not None and target == research["target"] and not offers_exact(said, target, now):
+        target = writer(said, wish.provider, now, required=True)
+        if not target:
+            raise Stays("no research model is available")
     if not reading and "options" in target and target not in said["fresh"]["writer"] and not _offered(said, target, now):
         raise Stays("the receiving machine no longer offers this writer")
     if why := account(
@@ -1050,6 +1087,7 @@ def admit(
         allow_busy=allow_busy,
         allow_full=allow_full,
     )
+    return target if research is not None else None
 
 
 def still(config: paths.HarnessPaths, target: Row, now: float, *, reservation: str) -> str:
@@ -1246,7 +1284,7 @@ def reader(
                 elif not _effort_offered(row, requested):
                     continue
                 elif row["effort"] not in requested:
-                    options = catalog.reader_options(options, level, row["effort"], row["tiers"], same)
+                    options = catalog.reader_options(options, level, row, same)
                     if options is None:
                         continue
                 target = {

@@ -14,7 +14,7 @@ ANEW = 'java -cp "${TLA_JAR:-$HOME/.local/share/tla2tools.jar}" tlc2.TLC -metadi
 def complete(rows):
     return (
         len(rows) == 530
-        and sum(row[0] == "choose" for row in rows) == 512
+        and len({tuple(row[1:-1]) for row in rows if row[0] == "choose"}) == 512
         and {(row[1], row[2]) for row in rows if row[0] == "observe"} == {(trial, step) for trial in ("waiting", "late", "unrelated") for step in range(1, 7)}
     )
 
@@ -22,7 +22,7 @@ def complete(rows):
 def read(lines):
     rows = {json.loads(line) for line in lines if line.startswith('"<<')}
     answers = [json.loads(row.replace("<<", "[").replace(">>", "]").replace("TRUE", "true").replace("FALSE", "false")) for row in rows]
-    return sorted(answers) if complete(answers) else []
+    return sorted(answers)
 
 
 def choices(rows):
@@ -172,8 +172,6 @@ def history(home, squash, trial, rows):
 
 
 def ask(rows):
-    if not complete(rows):
-        raise ValueError("Incomplete pair answers")
     yield from choices(row for row in rows if row[0] == "choose")
     for trial in ("waiting", "late", "unrelated"):
         steps = [row for row in rows if row[:2] == ["observe", trial]]

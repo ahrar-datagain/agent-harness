@@ -119,15 +119,15 @@ def read(found: Collection[threads.Thread], state: Path, now: float, rested: Col
     rows: list[Row] = []
     for row in blocked:
         thread = row["thread"]
-        text = f"{goes_on.NAMES.get(row['by'], row['by'])} could not begin. {row['why']}"
+        text = f"{goes_on.NAMES.get(row['by'], row['by'])} could not begin. {row['why'].partition('\t')[0]}"
         about = {"id": desk.key(thread, row["run"])[:6], "thread": thread, "unit": desk.unit_of(names[thread])}
         rows.append(about | {"kind": desk.LIMIT, "text": text, "at": row["stopped"], "resets": 0, "to": _giver(world, thread)})
     if went:
         names.update((one.id, one.title) for one in rested)
-    for one, stood, whom, since in went:
+    for one, stood, whom, since, caller in went:
         if one in names and one not in failed:
             about = {"id": desk.key(one, f"went\n{since}")[:6], "thread": one, "unit": desk.unit_of(names[one])}
-            rows.append(about | {"kind": desk.WENT, "text": whom, "at": since, "resets": stood, "to": _giver(world, one)})
+            rows.append(about | {"kind": desk.WENT, "text": whom, "at": since, "resets": stood, "to": caller or _giver(world, one), "goes": bool(caller)})
     open_ = {
         name: one for name, one in failed.items() if not one.finished or who_hears.of(world, (here, name), waited=now - one.last).whom != (here, one.parent)
     }
@@ -171,6 +171,8 @@ def read(found: Collection[threads.Thread], state: Path, now: float, rested: Col
         news = f"{text}\n{resets // 3600}"
         if kind == desk.LIMIT:
             its = its or goes_on.Said(at_ + goes_on.LATE_S, "", True)
+            if its.research:
+                resets = 0.0
             more = {"until": its.until, "goes": its.goes, "to": _giver(world, thread)}
             more["text"] = f"{text}, and {its.why}" if its.why else text
             if at := typed.get(thread):

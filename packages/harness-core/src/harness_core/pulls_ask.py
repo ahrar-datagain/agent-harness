@@ -8,6 +8,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -62,6 +63,14 @@ _WRITES: Final = frozenset(("ADMIN", "MAINTAIN", "WRITE"))
 
 
 _NOTHING: Final = "GitHub has not answered"
+_VERSION: Final = """query($owner: String!, $name: String!, $head: String!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    pullRequests(first: 2, headRefName: $head) {
+      nodes { viewerDidAuthor headRepository { nameWithOwner } headRefName headRefOid baseRefName state mergeCommit { oid } }
+    }
+  }
+}"""
 
 
 class _Cannot(Exception):
@@ -77,9 +86,9 @@ def _surroundings() -> dict[str, str]:
     return env | _CALM | {"PATH": f"{Path.home() / '.local/bin'}:{env.get('PATH', '')}"}
 
 
-def _says(at: Path, *words: str) -> str | None:
-    with suppress(OSError, subprocess.SubprocessError):
-        done = subprocess.run(words, cwd=at, env=_surroundings(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=ALL_S)
+def _says(at: Path, *words: str, limit_s: int = ALL_S) -> str | None:
+    with suppress(OSError, subprocess.SubprocessError, UnicodeError):
+        done = subprocess.run(words, cwd=at, env=_surroundings(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=limit_s)
         return None if done.returncode else done.stdout
     return None
 
@@ -108,7 +117,69 @@ def into(at: Path, branch: str, expected: Iterable[str] = ()) -> dict[str, Row] 
     return None
 
 
-def publish(at: Path, live: str, commit: str, base: str, branch: str, previous: str = "", approved: Callable[[], bool] | None = None) -> tuple[str, bool]:
+def _origin(at: Path) -> str:
+    url = (_says(at, "git", "remote", "get-url", "--push", "--all", "origin", limit_s=ANSWER_S) or "").strip()
+    return match[1].lower() if (match := _REMOTE.fullmatch(url)) else ""
+
+
+@dataclass
+class VersionPull:
+    attempt: Path
+    branch: str
+    repo: str = ""
+    created: bool = False
+
+    def reserve(self, at: Path) -> bool:
+        if repo := _origin(at):
+            with suppress(OSError):
+                with self.attempt.open("x") as record:
+                    record.write(repo)
+                self.repo = repo
+                return True
+        return False
+
+    def same_origin(self, at: Path) -> bool:
+        if not self.repo:
+            with suppress(OSError, UnicodeError):
+                self.repo = self.attempt.read_text()
+        return bool(self.repo) and self.repo == _origin(at)
+
+    def state(self, at: Path, commit: str) -> str:
+        if not self.same_origin(at):
+            return ""
+        owner, name = self.repo.split("/")
+        args = ["gh", "api", "graphql", "-f", f"query={_VERSION}", "-f", f"owner={owner}", "-f", f"name={name}", "-f", f"head={self.branch}"]
+        with suppress(ValueError, KeyError, TypeError, AttributeError):
+            answer = json.loads(_says(at, *args, limit_s=ANSWER_S) or "")
+            repo = answer["data"]["repository"]
+            if answer.get("errors") or repo["nameWithOwner"].lower() != self.repo:
+                return ""
+            rows = repo["pullRequests"]["nodes"]
+            if rows == []:
+                return "MISSING"
+            (row,) = rows
+            if row["viewerDidAuthor"] is not True or row["headRepository"]["nameWithOwner"].lower() != self.repo:
+                return ""
+            if (row["baseRefName"], row["headRefName"], row["headRefOid"]) != ("main", self.branch, commit):
+                return ""
+            if row["state"] == "MERGED" and row["mergeCommit"]["oid"] == commit:
+                return "MERGED"
+            if row["state"] in ("OPEN", "CLOSED"):
+                return str(row["state"])
+        return ""
+
+
+def publish(
+    at: Path,
+    live: str,
+    commit: str,
+    base: str,
+    branch: str,
+    previous: str = "",
+    approved: Callable[[], bool] | None = None,
+    *,
+    version: VersionPull | None = None,
+) -> tuple[str, bool]:
     span = f"{live}..{commit}"
     if hits := WorkspaceScan().range_hits(repository.Repository.at(at), span):
         return f"the leak scan found {hits[0].render()}", True
@@ -123,17 +194,26 @@ def publish(at: Path, live: str, commit: str, base: str, branch: str, previous: 
     if approved and not approved():
         return "its approval has changed", False
     ref = f"refs/heads/{branch}"
-    push = ["git", "push", "-q", "--no-follow-tags", "--recurse-submodules=no", f"--force-with-lease={ref}:{previous}", "origin", f"{commit}:{ref}"]
-    if _says(at, *push) is None:
+    if version and not version.reserve(at):
+        return "couldn't start a new version pull request", False
+    push = ["git", "push", "--porcelain" if version else "-q", "--no-follow-tags", "--recurse-submodules=no", f"--force-with-lease={ref}:{previous}"]
+    sent = _says(at, *push, "origin", f"{commit}:{ref}")
+    if sent is None:
         return "Git didn't push the pull request branch", False
+    if version:
+        version.created = any(line.startswith(f"*\t{commit}:{ref}\t") for line in sent.splitlines())
+        if not version.created:
+            return "Git didn't create a new version branch", False
     if previous:
         return "", False
     opens = ["gh", "pr", "create", "--base", base, "--head", branch, "--title", title[:250], "--body", text[:60_000]]
+    if version:
+        opens.extend(["--repo", version.repo])
     try:
         done = subprocess.run(opens, cwd=at, env=_surroundings(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         if done.returncode and "already exists" not in done.stderr:
             return threads.one_line((done.stderr or done.stdout).strip().split("\n")[-1], 200) or "GitHub doesn't answer", False
-    except OSError, subprocess.SubprocessError:
+    except OSError, subprocess.SubprocessError, UnicodeError:
         return "GitHub doesn't answer", False
     return "", False
 

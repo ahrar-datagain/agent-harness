@@ -108,7 +108,7 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
             soon=14,
             waits=15,
             hard=20,
-            tools=f"^mcp_t3-code_(tool_call|{places.DELEGATE})$",
+            tools=f"^(mcp_t3-code_(tool_call|{places.DELEGATE})|call_mcp_tool)$",
             says=True,
         ),
     },
@@ -334,6 +334,8 @@ class Front:
         body: bytes,
         gone: Callable[[], bool] = bool,
     ) -> bytes:
+        if provider == "antigravity" and event == "PreToolUse" and b"call_mcp_tool" in body and b"t3-code" not in body:
+            return b"{}"
         began = time.monotonic()
         session, agent = _who(body)
         identity = session or env.get("T3CODE_THREAD_ID", "")

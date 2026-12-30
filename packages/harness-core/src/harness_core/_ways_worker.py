@@ -106,11 +106,21 @@ def _go(job: dict[str, Any], name: str, command: str, env: dict[str, str]) -> di
     folder = Path(job["folder"])
     out = folder / "out" / name
     out.mkdir(parents=True)
+    helper = folder / "pictures" / name / "step.mjs"
+    if name in job["pictures"]:
+        helper.parent.mkdir(parents=True)
+        helper.write_text(job["script"])
+        env = env | {"HARNESS_PICTURE": helper.as_uri()}
     began = time.monotonic()
     child = _begin(command, job["source"], env | {"OUT": str(out)}, folder / "log" / name)
     late = _ended(child, job["limit"]) is None
     seconds = round(time.monotonic() - began, 2)
     _end(child)
+    if name in job["pictures"]:
+        timing = helper.parent / "seconds"
+        with suppress(OSError, ValueError):
+            if timing.is_file(follow_symlinks=False) and 0 <= (elapsed := float(timing.read_text())) <= seconds + 0.01:
+                seconds = max(0, round(seconds - elapsed, 2))
     return {
         "code": None if late else child.returncode,
         "late": late,

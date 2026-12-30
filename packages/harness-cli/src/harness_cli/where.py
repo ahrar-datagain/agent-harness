@@ -45,12 +45,41 @@ def run(argv: Sequence[str]) -> int:
         action="store_true",
         help="the ways through the program, step by step, with the data that each step reads and changes",
     )
+    parser.add_argument(
+        "--ticket",
+        metavar="KEY",
+        help=(
+            "with --ways, show the current outcome and its accessible pinned pages privately. "
+            "Put a line such as 'Meets: SHOP-7@41 9bd6d814 src/bills.py:upload' in the commit message. "
+            "Use the current issue version and the unique first eight characters of a non-default outcome ID "
+            "from colophon work list SHOP-7 --kind criterion. Use the exact repository-relative address, "
+            "writing FILE:@file for a whole-file step. Renew after a file edit or ticket version change. "
+            "Withdraw with 'Meets: -SHOP-7 9bd6d814 src/bills.py:upload'."
+        ),
+    )
+    parser.add_argument(
+        "--declare",
+        nargs=3,
+        metavar=("STEP", "OUTCOME", "ARTIFACT"),
+        help=(
+            "with --ways --ticket KEY, print a Meets line bound to this step, wording and pinned revision. "
+            "Give the printed step address, outcome ID and artifact ID from colophon context view KEY. "
+            "This survives unrelated ticket edits. Nothing is written to the ticket."
+        ),
+    )
     parser.add_argument("--repo", type=Path, default=Path(), metavar="FOLDER", help="another checkout")
     parser.add_argument("--files", action="store_true", help="list files with their descriptions")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if bool(args.words) + bool(args.show) + args.parts + args.ways + args.files != 1:
         parser.error('say one of these: "a few words", --show FILE:NAME, --parts, --ways, --files')
+    if args.ticket is not None:
+        from harness_core import colophon_tickets
+
+        if not args.ways or not colophon_tickets.ISSUE_KEY_RE.fullmatch(args.ticket):
+            parser.error("use --ticket with --ways and a ticket key, for example --ways --ticket SHOP-7")
+    elif args.declare:
+        parser.error("use --declare with --ways --ticket KEY")
     root = args.repo.resolve()
     try:
         if not needs.fits("harness where", root):
@@ -66,7 +95,16 @@ def run(argv: Sequence[str]) -> int:
         elif args.ways:
             from harness_core import ways_found
 
-            data, text = (ways_found.data(root), "") if args.json else ({}, ways_found.told(root))
+            if args.declare and args.ticket:
+                from harness_core import step_evidence
+
+                line = step_evidence.line(root, ways_found.keep(root), args.ticket, *args.declare)
+                if not line:
+                    print(json.dumps({"ticket_note": step_evidence.NO_LINK}) if args.json else step_evidence.NO_LINK)
+                    return 1
+                data, text = {"line": line}, line
+            else:
+                data, text = (ways_found.data(root, args.ticket), "") if args.json else ({}, ways_found.told(root, args.ticket))
         elif args.parts:
             parts, working = where.parts(root), where.working(root)
             data, text = {**parts, "working": working}, _parts(parts, working)

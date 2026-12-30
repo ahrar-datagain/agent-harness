@@ -1,22 +1,25 @@
 # Write a main way
 
-Name each task in `.harness.toml` under `[ways]`. Commit its command and script together. Each version runs its own copy.
+Commit scripts and commands in `.harness.toml`. Each version runs its own copy.
 
 ```toml
 [ways]
 build = "make build"
 start = "scripts/start-copy"
-import = "scripts/import"
 edit = "scripts/edit"
-export = "scripts/export"
 ```
 
-Write answers and files to `$OUT` for comparison. Give each command the settings it needs explicitly. Keep live credentials out.
+Give commands explicit settings and no live credentials. Write results to `$OUT`. With `start`, ways share `$DATA` and run in order against `$AT`. Serve on `$PORT` in the foreground. On SIGTERM stop outside processes within ten seconds. Without `start`, ways have separate homes and can run together.
 
-For example, the harness's `lands` way runs [hourly cleanup](parity.md#what-cleaning-up-removes) on two finished checkouts, one with an unsaved file, and records which folders remain.
+## Browser pictures
 
-With `start`, the tasks run in sequence against `$AT` and share `$DATA`. Serve on `$PORT` in the foreground. On SIGTERM, stop anything you started outside the process group within ten seconds. Omit `start` for independent commands. Each gets a separate home and can run alongside the others.
+For invented data only, add `pictures = ["edit"]` in both versions and the current project. Use fresh contexts on `$AT`, fixed clocks and IDs. Mark changing text with `data-volatile`. At each settled Playwright step name its source files.
+
+```js
+const helper = process.env.HARNESS_PICTURE
+if (helper) await (await import(helper)).picture(page, "Edit saved", ["src/edit.ts"])
+```
 
 ## Both versions to use by hand
 
-Use `harness ways try BASE..TIP` on Linux. To test an upgrade, do the work with `use old`, then open what it saved with `use after`.
+On Linux run `harness ways try BASE..TIP`. Save with `use old`, then reopen with `use after` to test an upgrade.

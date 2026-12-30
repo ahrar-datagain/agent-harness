@@ -702,7 +702,7 @@ class Starts:
             order=f"harness:ticket:{number}",
             thread=f"{MADE}{number}",
             project=call["projectId"],
-            title=title,
+            title=f"WRITER · {title}",
             text=call["message"],
             model=call["modelSelection"],
             base=call["workspaceStrategy"]["baseRef"],

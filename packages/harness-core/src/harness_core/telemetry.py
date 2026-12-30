@@ -59,13 +59,15 @@ def open_db(config: paths.HarnessPaths, *, write: bool = False, timeout: float =
                 ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
                 if ver < 1:
                     files.share_sqlite(conn)
-                    conn.executescript(_DDL)
-                    conn.execute("PRAGMA user_version=1")
+                    conn.executescript("BEGIN IMMEDIATE;" + _DDL)
+                    if conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+                        conn.execute("PRAGMA user_version=1")
                     try:
                         os.chmod(path, 0o600)
                     except OSError:
                         pass
-                conn.execute("BEGIN IMMEDIATE")
+                else:
+                    conn.execute("BEGIN IMMEDIATE")
             yield conn
             if write:
                 conn.execute("COMMIT")
