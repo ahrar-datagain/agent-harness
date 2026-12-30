@@ -1644,13 +1644,21 @@ class _Go:
         if legacy and _hands(self.state, "thread=? AND tip=?", hand.thread, hand.tip) != [hand]:
             return hand, False
         if legacy and not stand:
-            plan = self.its.plan(self.its.world.now(hand.lead), hand.unit)
-            if (
-                self.held(hand)
-                or not self.still(hand)
-                or (plan and plan.target != readings.ANY and not readings.matches({"environmentId": machine, **plan.target}, Place(**its["place"])))
-            ):
+            if self.held(hand) or not self.still(hand):
                 return self.postpones(hand, ORIGINAL)
+            plan = self.its.plan(self.its.world.now(hand.lead), hand.unit)
+            if plan and plan.target != readings.ANY:
+                place = Place(**its["place"])
+                preference = (
+                    not required
+                    and plan.target.keys() == {"providerInstanceId", "model"}
+                    and 0 < plan.when < hand.at <= hand.about.get("said", 0) <= its["at"]
+                    and place.reservation
+                    and its["new"]["project"] == place.project
+                    and its["new"]["model"] == _model(place.target)
+                )
+                if not preference and not readings.matches({"environmentId": machine, **plan.target}, place):
+                    return self.postpones(hand, ORIGINAL)
         if not its["begun"] and not stand:
             recovered = its.get(review_pending.RETURN)
             if recovered:
