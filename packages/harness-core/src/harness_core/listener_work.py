@@ -87,6 +87,8 @@ def edit_calls(provider: str, body: bytes) -> list[Row]:
         if not isinstance(call, dict):
             return []
         tool = cast(Row, call)
+        if tool.get("name") == "run_command":
+            return []
         return [{"cwd": payload.get("cwd"), "tool_name": tool.get("name"), "tool_input": tool.get("args")}]
     return [call for call in _calls(provider, payload, 0, True) if call.get("tool_name") in _EDITS]
 
