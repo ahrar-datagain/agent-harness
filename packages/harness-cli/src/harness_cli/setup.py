@@ -17,6 +17,15 @@ from harness_core.skills import bundle, swap
 from . import onboarding, probes, release_check, review_hooks, rules_bring, setup_hooks, skills
 from .discovery import locations, skill_homes
 
+_SHELL_CHECK = (
+    "Setup does not enable or verify the separate shell check for uncommitted work in shared checkouts.\n"
+    "After installation, check registration for configured agents with `~/.local/bin/harness hooks loss status`."
+)
+_SHELL_REVIEW = (
+    "If the check is missing or unverified, review `~/.local/bin/harness hooks loss show`. Leave disabled hooks off.\n"
+    "Activation and provider trust require separate approval."
+)
+
 _FIRST_GUIDE = (3850, "d010eda4ed32d8b01f0fcba7ce1efc3dcb5df4a16334e2c43cfcbc28f7619f72")
 _SHIPPED_GUIDES = (_FIRST_GUIDE, (3981, "235ca5b64456225c74e2c8fba30b3623c6554fe2e7983013cc99ff884435f237"))
 _TITLE = b"# Roles and effort\n\n"
@@ -329,6 +338,7 @@ def _apply(config: paths.HarnessPaths, root: Path, source: Path, candidate: bund
         if stage:
             shutil.rmtree(stage)
     print(f"Installed {revision[:12]}. Start a new session to use the changes.")
+    print(_SHELL_CHECK, _SHELL_REVIEW, sep="\n")
     if pending and not any(p.pending for p in plan.profiles):
         print("Review the Agent Harness entries in Codex /hooks. Disabled entries stay off. Run setup again after approval.")
     if plan.profiles and plan.listening and not active:
@@ -368,11 +378,13 @@ def run(argv: Sequence[str]) -> int:
                 print(f"  {line}")
             if not plan.changes:
                 print("Nothing to change.")
-                return 0
-            if plan.originals:
+            elif plan.originals:
                 print(f"Keep originals under {config.state / 'setup'} before replacing files.")
-            if args.dry_run:
+            if not plan.changes or args.dry_run:
+                print(_SHELL_CHECK, _SHELL_REVIEW, sep="\n")
                 return 0
+            if not args.yes:
+                print(_SHELL_CHECK)
             sys.stdout.flush()
             if not args.yes and input("Apply these changes? [y/N] ").strip().lower() not in ("y", "yes"):
                 print("Nothing changed.")
