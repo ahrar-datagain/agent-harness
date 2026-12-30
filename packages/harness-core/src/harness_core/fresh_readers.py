@@ -1013,6 +1013,7 @@ class _Go:
         new = move_t3.New(order, number, place.project, title, text, _model(place.target), "", False, "")
         about: Row = {
             "also": list(also),
+            "form": readings.SHORT_FORM if order_ is reading_order else readings.ORDINARY_FORM,
             **{"id": id_, "at": self.now, "begun": 0, "code": code, "old": old.id if old else ""},
             **{"round": step.round, "attempt": step.attempt, "place": asdict(place), "new": new._asdict(), "goes_on": bool(step.before)},
         }
@@ -1246,6 +1247,9 @@ class _Go:
         model = f"{target['providerInstanceId']}/{target['model']}"
         because = f"because {CAUSES[its['code']]}" if its["code"] in CAUSES else ""
         about, ends_ = hand.about, [*hand.ends]
+        order: Row = {its["id"]: its.get("also", [])}
+        if "form" in its:
+            order["form"] = {its["id"]: its["form"]}
         with readings.writing(self.state) as db:
             ask = "SELECT id, state, reader, began FROM readings WHERE tip = ? AND state <> 'void'"
             was: tuple[str, str, str, float] | None = db.execute(ask, (hand.tip,)).fetchone()
@@ -1294,7 +1298,7 @@ class _Go:
                     json.dumps(ends_),
                     began,
                     self.now + SHORT_S,
-                    json.dumps({its["id"]: its.get("also", [])}),
+                    json.dumps(order),
                     hand.thread,
                     hand.tip,
                 ),
@@ -1334,7 +1338,7 @@ def _judged(stand: Row, one: Reading) -> Verdict | None:
         return Verdict(VOID, [], readings.STOPPED)
     by, model = one.model.partition("/")[::2]
     child = readings.Child(one.id, stand["status"], "", one.reader, by, model, "", stand["began"], stand["answer"])
-    return readings.judged(child, one.tip, "")
+    return readings.judged(child, one.tip, "", one.form)
 
 
 class Wait(NamedTuple):

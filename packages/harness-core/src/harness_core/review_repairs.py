@@ -35,7 +35,7 @@ def findings(one: Reading, project: str, answer: str) -> list[Source]:
     if re.findall(r"VERDICT ([a-f0-9]{8}) (?:GO|FIX) ([0-9a-f]{40,64})", answer.replace("*", "").replace("`", "")) != [(one.id, one.tip)]:
         return []
     results: dict[str, Source] = {}
-    for item in older_read.parse(answer).faults:
+    for item in older_read.parse(answer, reading=one).faults:
         if item.piece is None or item.base and not one.tip.startswith(item.base):
             continue
         number = older.number(project, older_take.piece_of(item, one), item.what[:3000])
