@@ -169,11 +169,42 @@ def _copied_until(old: Row, new: Row, left: float) -> float:
     return 0
 
 
+def _incumbent(world: desk.World, who: Address, its: Row, arrived: float) -> str | None:
+    if who in world.done or world.left.get(who):
+        return ""
+    machine, thread = who
+    if machine in world.unseen or machine in world.unread or who in world.moving:
+        return None
+    listed = world.listed.get(machine)
+    if listed is not None and (listed < arrived or machine != world.here and world.at - listed > neighbours.SILENT_S):
+        return None
+    source = world.tickets.get(machine, (0, {}))[1]
+    current: Row = source.get("threads", {}).get(thread, {})
+    if current.get("helps"):
+        return ""
+    state = world.states.get(who)
+    if not current and state not in desk.WORKS and state != "queued":
+        return None if not state and listed is None else ""
+    turns = its.get("on")
+    if not turns:
+        return None
+    key, since = turns[-1]
+    if not key and since == its.get("partial"):
+        return None
+    proof = source.get("history", {}).get(thread)
+    if not current and proof is None:
+        return key
+    if proof is not None and (not proof or proof["on"][-1][0] != key):
+        return None
+    return key if key == current.get("ticket", "") else None
+
+
 class _History:
     def __init__(self, world: desk.World, of: Row) -> None:
         self.on: defaultdict[str, list[tuple[Address, float, float, Row]]] = defaultdict(list)
         self.intervals: dict[Address, list[tuple[float, float, str]]] = {}
         self.offsets: dict[Address, float] = {}
+        self.unconfirmed: set[str] = set()
         received = {new: old for old, new in world.moves.items()}
         for name, its in of.items():
             who = neighbours.address(name)
@@ -182,13 +213,15 @@ class _History:
             turns = its["on"]
             bounds = self.intervals[who] = []
             prior = received.get(who)
-            moved = threads.follow(world.moves, who) != who
-            source = world.tickets.get(who[0], (0, {}))[1]
-            current = source.get("threads", {}).get(who[1], {})
-            present = current and not current["helps"] and turns and turns[-1][0] == current["ticket"] and source.get("history", {}).get(who[1], True)
+            target = threads.follow(world.moves, who)
+            moved = target != who
+            holder: Row = of.get(neighbours_list.join(target), {}) if moved else its
+            target_since = world.left.get(received[target], 0) if target in received else 0
+            current = _incumbent(world, target, holder, target_since)
+            pending = current is None and (not moved or not holder.get("on") or holder.get("seen", holder.get("at", 0)) < target_since)
             seen = its.get("seen", its.get("at", 0))
             end = 0.0
-            if moved or who in world.done or not present:
+            if moved or not current:
                 end = math.nextafter(seen, math.inf) if seen else 0.0
             left = world.left.get(who, 0)
             if moved and turns and (copy := of.get(neighbours_list.join(world.moves[who]))):
@@ -199,6 +232,9 @@ class _History:
                     left = next((at for other, at in copy["on"] if at > since and other != key), 0)
             if left:
                 end = min(left, end or left)
+            last = len(turns) - 1
+            if turns and not turns[-1][0] and turns[-1][1] == its.get("partial"):
+                last -= 1
             for i, (key, began) in enumerate(turns):
                 if not began or not ticket_of.KEY.fullmatch(key):
                     continue
@@ -217,6 +253,8 @@ class _History:
                     began = max(began, arrived)
                 if until and until <= began:
                     continue
+                if i == last and pending:
+                    self.unconfirmed.add(key)
                 self.on[key].append((who, began, until, its))
                 start = began if i or prior else began - _EARLY_S
                 stop = until or math.nextafter(seen or world.at, math.inf)
@@ -332,6 +370,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Row, now: float) -> di
             lead=_word(world, leads, key, who, hide, history),
             pause=pause and pause.said,
             unseen=any(not one.state and one.address[0] in world.unseen for one in who),
+            unconfirmed_writer=key in history.unconfirmed,
         )
     kept[RUNS] = asked
     return found
