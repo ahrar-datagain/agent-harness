@@ -1901,7 +1901,7 @@ def _unlanded(
     found: World,
     runs: running.Runs,
     positions: Mapping[str, int],
-) -> None:
+) -> set[str] | None:
     from harness_core import files, landing, live, older_git, own_changes, parity, paths, running, who_has
 
     if parity.history_cut(repo) or own_changes.identity(repo) != identity:
@@ -1931,7 +1931,7 @@ def _unlanded(
         db = stack.enter_context(writing(state, HOOK_S))
         latest = landing.of(config, repo)
         if latest.how != source.how or latest.kept != record or not live.mine(config, latest.how):
-            return
+            return {x.short for x in candidates}
         if history and live.runs(config, repo) != history:
             return
         if any(missed[x].said == LANDED for x in candidates) and running.of(state, repo, older_git.Version(""), identity=identity) != runs:
@@ -1998,13 +1998,25 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
                         if heard < mark.first or heard < found.at - neighbours.SILENT_S or found.machines.get(machine) or machine in found.lost:
                             continue
                     inferred[name] = key(release, _landing_check(x, mark.seen, mark.first))
+
+        @cache
+        def may_correct() -> bool:
+            from harness_core import live, paths
+
+            return live.mine(paths.resolve(state_dir=str(state)), live.plan(repo))
+
+        def check_key(name: str) -> str:
+            if name not in inferred:
+                return name
+            return f"mine:{inferred[name]}" if may_correct() else inferred[name]
+
         prior = set(known) if at == heads else set[str]()
-        checked = {name for name in mine if inferred.get(name, name) in prior}
+        checked = {name for name in mine if check_key(name) in prior}
         new = sorted((x for id_, x in mine.items() if id_ not in checked), key=lambda x: x.when, reverse=True)[:40]
         checked.update(x.short for x in new)
 
         def result() -> tuple[list[list[str]], list[str]]:
-            return [heads, sorted(checked | {inferred[name] for name in inferred.keys() & checked})], gone
+            return [heads, sorted(checked | {check_key(name) for name in inferred.keys() & checked})], gone
 
         full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}
         if not runs or not any(full.values()) or not (published := older_git.version(repo)).tip:
@@ -2038,8 +2050,10 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
                 if oid not in came and oid not in record.get("merged", ()) and oid not in record.get("numbers", {}):
                     missed[x] = mark
         _set(state, rows)
-        if missed and runs.tip in itself and record.get("watch", live) in itself and live in about["lines"]:
-            _unlanded(state, repo, about["id"], published, record, missed, found, runs, itself)
+        if missed and runs.tip in itself and record.get("watch", live) in itself and live in about["lines"] and may_correct():
+            retry = _unlanded(state, repo, about["id"], published, record, missed, found, runs, itself)
+            for name in retry or ():
+                del inferred[name]
         return result()
 
     now_: Row = {git: seen[git] for git in repos if git in seen}
