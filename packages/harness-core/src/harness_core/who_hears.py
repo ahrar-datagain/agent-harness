@@ -188,8 +188,9 @@ def _known(world: World) -> _Known:
     return found
 
 
-def _listed(world: World, who: Address) -> bool:
-    return (who in world.states or who in world.done) and who not in world.children and who not in world.moves and whose(world, who) == who
+def _listed(world: World, who: Address, *, captain: bool = False) -> bool:
+    present = who in world.states or (captain and world.rested.get(who) in ("completed", FAILED))
+    return present and who not in world.done and who not in world.children and who not in world.moves and whose(world, who) == who
 
 
 def _listed_at(world: World, who: Address) -> float:
@@ -202,14 +203,12 @@ def _listed_at(world: World, who: Address) -> float:
     return listed
 
 
+def _recent(world: World, who: Address) -> bool:
+    return (listed := _listed_at(world, who)) > 0 and -ROOM_S <= world.at - listed <= neighbours.SILENT_S
+
+
 def _current(world: World, who: Address) -> bool:
-    return (
-        (listed := _listed_at(world, who)) > 0
-        and -ROOM_S <= world.at - listed <= neighbours.SILENT_S
-        and _listed(world, who)
-        and who not in world.done
-        and who not in world.moving
-    )
+    return _recent(world, who) and _listed(world, who) and who not in world.moving
 
 
 def _awaiting_moves(world: World, known: _Known) -> set[str]:
@@ -286,13 +285,13 @@ def _subjects(world: World, known: _Known) -> None:
     captains = known.captains
     for who, (title, _) in world.titles.items():
         head, _, rest = title.partition(" · ")
-        if head.casefold() != "captain" or who in known.whole or not _listed(world, who):
+        if head.casefold() != "captain" or who in known.whole or not _listed(world, who, captain=True):
             continue
         lead = leads(world, who)
         if not lead or lead not in known.whole:
             continue
         repos = _place(world, who)[1]
-        subject, _ = _trailing_tickets(rest.partition(" · ")[0].strip())
+        subject = subject_name(rest)
         if not subject or subject.endswith("…") or not repos:
             continue
         if any(whose(world, (desk.PART, repo)) != lead for repo in repos):
@@ -301,9 +300,12 @@ def _subjects(world: World, known: _Known) -> None:
             continue
         projects.add(lead)
         captains.add(who)
+        keys = _tickets(world, who, title)
         for repo in repos:
             names[repo, subject.casefold()].add(who)
-        if _current(world, lead) and _current(world, who) and who not in world.queue_held and reach(world, who).how in (STEP, WAKE):
+            for ticket in keys:
+                known.tickets[repo, ticket].add(who)
+        if _current(world, who) and _current(world, lead) and who not in world.queue_held and reach(world, who).how in (STEP, WAKE):
             known.subjects[who] = subject
     if not projects:
         return
@@ -315,26 +317,25 @@ def _subjects(world: World, known: _Known) -> None:
     pending: dict[Address, tuple[Address, Collection[str], str, set[str]]] = {}
     uncertain: set[tuple[str, str, Address]] = set()
     for who, (title, _) in world.titles.items():
-        if who in known.whole or not _listed(world, who):
+        if who in captains or who in known.whole or not _listed(world, who):
             continue
         lead = leads(world, who)
         if not lead or (lead not in projects and lead not in captains):
             continue
         if who not in known.words and whose(world, known.began.get(who, NOBODY)) != lead:
             continue
-        if who not in captains and (who in world.done or title.casefold().startswith("captain · ") or who[1].startswith(readings.OURS) or goes_on.reads(title)):
+        if title.casefold().startswith("captain · ") or who[1].startswith(readings.OURS) or goes_on.reads(title):
             continue
         repos = _place(world, who)[1]
         keys = _tickets(world, who, title)
-        captain = who if who in captains else lead
-        if captain in captains:
-            certain = who == captain or (len(keys) == 1 and _current(world, who))
-            for repo in set(repos).intersection(_place(world, captain)[1]):
+        if lead in captains:
+            certain = len(keys) == 1 and _current(world, who)
+            for repo in set(repos).intersection(_place(world, lead)[1]):
                 for ticket in keys:
                     if certain:
-                        known.tickets[repo, ticket].add(captain)
+                        known.tickets[repo, ticket].add(lead)
                     else:
-                        uncertain.add((repo, ticket, captain))
+                        uncertain.add((repo, ticket, lead))
         elif who not in known.words and who not in known.reports and _current(world, who):
             pending[who] = lead, repos, title, keys
     for repo, ticket, captain in uncertain:
@@ -375,6 +376,49 @@ def subjects(world: World, lead: Address, repos: Collection[str] = ()) -> dict[A
 
 def subject_name(rest: str) -> str:
     return _trailing_tickets(rest.partition(" · ")[0].strip())[0]
+
+
+def unavailable(world: World, lead: Address, repos: set[str], subjects: Mapping[Address, str]) -> tuple[dict[str, str], bool]:
+    known = _known(world)
+    statuses: dict[str, str] = {}
+    closed: set[str] = set()
+    unclear = False
+    for who, (title, _) in world.titles.items():
+        if who in subjects or not title.casefold().startswith("captain · "):
+            continue
+        places = _place(world, who)[1]
+        if not places:
+            unclear |= leads(world, who) == lead
+            continue
+        if repos.isdisjoint(places):
+            continue
+        subject = subject_name(title.partition(" · ")[2])
+        if (
+            not subject
+            or subject.endswith("…")
+            or not repos.issuperset(places)
+            or who in world.children
+            or who in world.done
+            or who in world.moving
+            or who in world.queue_held
+            or world.now(who) != who
+            or not _recent(world, who)
+            or leads(world, who) != lead
+            or (who not in known.words and whose(world, known.began.get(who, NOBODY)) != lead)
+        ):
+            unclear = True
+        elif world.states.get(who) == FAILED:
+            statuses[subject] = FAILED
+        elif world.rested.get(who) in ("completed", FAILED):
+            statuses[subject] = "settled by T3"
+        elif who[0] == world.here and world.fresh and who not in world.states and who not in world.rested:
+            closed.add(subject)
+        else:
+            unclear = True
+    if closed:
+        current = {name.casefold() for name in (*subjects.values(), *statuses)}
+        statuses.update({name: "closed" for name in closed if name.casefold() not in current})
+    return statuses, unclear
 
 
 def for_subject(world: World, lead: Address, repos: set[str], subject: str) -> Address | None:
@@ -694,6 +738,8 @@ def _stands(world: World, who: Address, *, returning: bool = False) -> tuple[str
         return "", SETTLED
     if state in threads.BY_HAND:
         return "", CANCELLED
+    if who in world.rested and who in _known(world).captains:
+        return "", SETTLED
     if who in world.done and not (returning and state in ("completed", threads.WAITS)):
         return "", DONE
     if who in world.moving:
