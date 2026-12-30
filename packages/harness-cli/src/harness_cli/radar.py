@@ -14,6 +14,7 @@ from typing import Any, Final, cast
 
 from harness_core import (
     change_shown,
+    claim_scope,
     code_rules,
     gc,
     needs,
@@ -313,6 +314,7 @@ def run_radar(argv: Sequence[str]) -> int:
         return 0
 
     if action == "claim":
+        disputed: list[str] = []
         claimed, collisions = radar.claim_paths(
             config,
             ws,
@@ -320,6 +322,7 @@ def run_radar(argv: Sequence[str]) -> int:
             names_typed(ws, opts.paths, ws_arg),
             goal=opts.goal,
             source="manual",
+            disputed=disputed,
         )
         out: dict[str, Any] = {
             "workspace": str(ws),
@@ -335,16 +338,20 @@ def run_radar(argv: Sequence[str]) -> int:
                 for c in collisions
             ],
         }
+        if disputed:
+            out["disputed"] = disputed
         if as_json:
             print(json.dumps(out))
         else:
+            if disputed:
+                print(claim_scope.warning(ws, disputed))
             print(f"Claimed {len(claimed)} path(s) for {actor.thread_id} in {ws.name}.")
             if collisions:
                 print("WARNING — active peer collisions (steer owner to coordinate):")
                 for c in collisions:
                     goal = f" ({c.goal})" if c.goal else ""
                     print(f"  ! {c.path} -> {c.thread_id}{goal}")
-        return 3 if collisions else 0
+        return 3 if collisions or disputed else 0
 
     if action == "release":
         target_thread = opts.thread or actor.thread_id

@@ -32,7 +32,7 @@ def _read(path: Path) -> str:
     return os.fsdecode(tree.read(path, info)).strip()
 
 
-def _head(git: Path, checkout: Path | None) -> str:
+def checkout_head(git: Path, checkout: Path | None) -> str:
     if not git.is_absolute() or not git.is_dir() or git.is_symlink() or not (git / "objects").is_dir():
         raise ValueError
     if os.path.lexists(git / "shallow") or os.path.lexists(git / "commondir"):
@@ -71,14 +71,14 @@ def current(git: Path, proof: Row, root: str, checkout: Path | None = None) -> b
     if not root or _proof(proof).get("root") != root:
         return False
     with suppress(OSError, ValueError, HarnessError, tree.Refused):
-        return proof["head"] == _head(git, checkout) and proof["store"] == generation(git)
+        return proof["head"] == checkout_head(git, checkout) and proof["store"] == generation(git)
     return False
 
 
 def observe(git: Path, previous: Row, pending: Row, checkout: Path | None = None) -> Row:
     previous = _proof(previous)
     try:
-        head = _head(git, checkout)
+        head = checkout_head(git, checkout)
     except ValueError, FileNotFoundError, tree.Refused:
         return {}
     store = generation(git)

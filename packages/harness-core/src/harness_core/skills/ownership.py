@@ -8,6 +8,7 @@ import tempfile
 from collections.abc import Generator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
+from functools import cache
 from pathlib import Path
 from threading import Lock
 from typing import Any, Final, cast
@@ -46,7 +47,8 @@ def identity_unavailable() -> str:
     return "skill_identity_unsupported"
 
 
-def copy_generation(path: Path, dir_fd: int | None = None) -> str | None:
+@cache
+def _lookup() -> Any:
     if sys.platform != "linux":
         return None
     name_to_handle = getattr(ctypes.CDLL(None, use_errno=True), "name_to_handle_at", None)
@@ -61,20 +63,41 @@ def copy_generation(path: Path, dir_fd: int | None = None) -> str | None:
         ctypes.c_int,
     ]
     name_to_handle.restype = ctypes.c_int
+    return name_to_handle
+
+
+def _generation(parent: int, name: str) -> tuple[int, str] | None:
+    name_to_handle = _lookup()
+    if name_to_handle is None:
+        return None
     handle = Handle(128)
     mount = ctypes.c_int()
-    with tree.directory(path.parent) if dir_fd is None else nullcontext(dir_fd) as parent:
-        ctypes.set_errno(0)
-        if name_to_handle(parent, os.fsencode(path.name), ctypes.byref(handle), ctypes.byref(mount), 0):
-            code = ctypes.get_errno()
-            if code in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EOVERFLOW):
-                return None
-            raise OSError(code, "file identity")
+    ctypes.set_errno(0)
+    if name_to_handle(parent, os.fsencode(name), ctypes.byref(handle), ctypes.byref(mount), 0):
+        code = ctypes.get_errno()
+        if code in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EOVERFLOW):
+            return None
+        raise OSError(code, "file identity")
     if not 0 < handle.size <= 128:
         return None
     # Not the number of the mount, which can change: https://man7.org/linux/man-pages/man2/name_to_handle_at.2.html
     kind = handle.kind.to_bytes(4, "big", signed=True)
-    return hashlib.sha256(kind + bytes(handle.body[: handle.size])).hexdigest()
+    return mount.value, hashlib.sha256(kind + bytes(handle.body[: handle.size])).hexdigest()
+
+
+def copy_generation(path: Path, dir_fd: int | None = None) -> str | None:
+    if _lookup() is None:
+        return None
+    with tree.directory(path.parent) if dir_fd is None else nullcontext(dir_fd) as parent:
+        seen = _generation(parent, path.name)
+    return seen[1] if seen else None
+
+
+def current_generation(path: str) -> str | None:
+    if not os.path.isabs(path):
+        raise ValueError
+    seen = _generation(-1, path)
+    return f"{seen[0]}:{seen[1]}" if seen else None
 
 
 _PROVEN: dict[tuple[int, str], bool | None] = {}

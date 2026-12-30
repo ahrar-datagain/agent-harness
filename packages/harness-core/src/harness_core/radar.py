@@ -22,7 +22,7 @@ from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from harness_core import files, inbox, paths, radar_sessions
+from harness_core import claim_scope, files, inbox, paths, radar_sessions
 from harness_core.actor import Actor as Actor
 from harness_core.actor import actor_ids as actor_ids
 from harness_core.actor import current_actor as current_actor
@@ -905,23 +905,23 @@ def claim_paths(
     committed: dict[str, list[Path]] | None = None,
     session: str = "",
     began: int | None = None,
+    origin: claim_scope.Marks | None = None,
+    disputed: list[str] | None = None,
+    sources: Sequence[tuple[Path, list[str]]] = (),
+    stores: dict[Path, Path] | None = None,
     turn: _Turn | None = None,
     saved: Callable[[], None] | None = None,
 ) -> tuple[list[str], list[ClaimRecord]]:
     began = began or time.time_ns()
     ws = workspace.resolve()
-    normalized = sorted({p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None})
+    normal = cache(partial(normalize_claim_path, ws))
+    normalized = sorted({p for raw in raw_paths if (p := normal(raw)) is not None})
     if not normalized:
         return [], []
     ts = int(time.time()) if now is None else now
     clean_goal = " ".join(goal.split())[:200]
-    with open_db(config, ws, write=True) as conn:
-        assert conn is not None
-        if turn:
-            turn.opened.set()
-        cfg = effective_settings(conn)
-        if source == "auto" and not cfg["enabled"]:
-            return [], []
+
+    def record(conn: sqlite3.Connection, names: list[str], cfg: dict[str, Any], cutoff: int) -> tuple[list[ClaimRecord], str]:
         if (
             os.environ.get("T3CODE_THREAD_ID")
             and checkout_label(ws) != "root"
@@ -942,8 +942,7 @@ def claim_paths(
             )
         if source == "manual" and cfg["enabled"] and (native := direct_pairings(actor)):
             _observe_pairings(conn, actor, native, ts, cfg["lease_minutes"])
-        payload = json.dumps(normalized)
-        cutoff = ts - int(cfg["lease_minutes"]) * 60
+        payload = json.dumps(names)
         prune_claim_rows(conn, cutoff=cutoff)
         if source == "manual" and actor.steerable:
             conn.execute(
@@ -981,18 +980,69 @@ def claim_paths(
                ORDER BY c.path, c.updated_at DESC""",
             (payload, actor.thread_id, cutoff),
         ).fetchall()
-        peers, contact = _claim_records(conn, radar_sessions.visible(config.state, rows), ts, actor.thread_id)
-        if committed is not None:
+        return _claim_records(conn, radar_sessions.visible(config.state, rows), ts, actor.thread_id)
+
+    refused = disputed if disputed is not None else []
+    origin = claim_scope.capture(ws, normalized) if origin is None else origin
+    by_source: dict[Path, set[str]] = {}
+    if any(at != ws for at, _ in sources):
+        for at, names in sources:
+            by_source.setdefault(at, set()).update(p for name in names if (p := normal(name)))
+
+    def opted_in(at: Path) -> bool:
+        if at == ws:
+            return True
+        if not stores or at not in stores:
+            return _enabled(config, at)
+        with _open_store(config, stores[at]) as db:
+            return bool(effective_settings(db)["enabled"])
+
+    verified = claim_scope.verified(ws, normalized, origin, refused)
+    retried = False
+    peers, contact, cutoff = list[ClaimRecord](), "", 0
+    while verified:
+        with open_db(config, ws, write=True) as conn:
+            assert conn is not None
             if turn:
-                turn.previous.result()
-            conn.commit()
-            committed.setdefault(actor.thread_id, []).append(ws)
-            if saved:
-                saved()
-            if turn:
-                turn.saved.set_result(None)
+                turn.opened.set()
+            cfg = effective_settings(conn)
+            if source == "auto" and not cfg["enabled"]:
+                return [], []
+            normalized = claim_scope.current(ws, verified)
+            if len(normalized) == len(verified):
+                cutoff = ts - int(cfg["lease_minutes"]) * 60
+                peers, contact = record(conn, normalized, cfg, cutoff)
+                if turn:
+                    turn.previous.result()
+                if by_source:
+                    allowed = set[str]().union(*(names for at, names in by_source.items() if opted_in(at)))
+                    verified = {p: m for p, m in verified.items() if p in allowed}
+                confirmed = claim_scope.current(ws, verified)
+                if normalized == confirmed:
+                    break
+            else:
+                confirmed = normalized
+            conn.rollback()
+        if not retried:
+            verified = claim_scope.verified(ws, list(verified), origin, refused)
+            retried = True
+        else:
+            stable = set(confirmed)
+            refused.extend(p for p in verified if p not in stable)
+            verified = {p: m for p, m in verified.items() if p in stable}
+    normalized = list(verified)
+    if disputed is None and refused:
+        print(claim_scope.warning(ws, refused), file=sys.stderr)
+    if not normalized:
+        return [], []
     if committed is None:
         _record_thread_workspaces(config, actor.thread_id, [ws])
+    else:
+        committed.setdefault(actor.thread_id, []).append(ws)
+        if saved:
+            saved()
+        if turn:
+            turn.saved.set_result(None)
     mine = actor_ids(actor)
     peers += [c for c in _around_for_a_hook(config, ws, ts) if c.path in normalized and c.thread_id not in mine]
     peers = [c for c in _let_go(peers, cutoff) if c.updated_at >= cutoff]
@@ -2580,6 +2630,48 @@ def _edit_target(cfg: paths.HarnessPaths, ws: Path, parent: Path) -> Path:
     return target if _db_path(cfg, target).exists() else ws
 
 
+def edit_folders(calls: Sequence[dict[str, Any]]) -> Generator[str]:
+    for call in calls:
+        if names := edited_paths(call):
+            for name in names:
+                yield os.path.dirname(name)
+        elif (cmd := _shell_command_text(call)) and not _READONLY_CMD_RE.match(cmd):
+            with suppress(HarnessError, OSError, ValueError, RuntimeError):
+                yield from map(str, discover_repos(resolve_workspace(_start(call))))
+
+
+@one_look()
+def edit_origins(calls: Sequence[dict[str, Any]], bound: claim_scope.Bound | None = None) -> claim_scope.Marks:
+    cfg = paths.resolve()
+    workspace = cache(resolve_workspace)
+    destination = cache(partial(_edit_target, cfg))
+    groups: dict[Path, set[str]] = {}
+    origins: claim_scope.Marks = {}
+    for call in calls:
+        if tool_failed(call):
+            continue
+        with suppress(HarnessError, OSError, ValueError, RuntimeError):
+            start = _start(call)
+            ws = workspace(start)
+            if not (names := edited_paths(call)):
+                if (cmd := _shell_command_text(call)) and not _READONLY_CMD_RE.match(cmd):
+                    repos = [str(repo.relative_to(ws)) for repo in discover_repos(ws)]
+                    origins.update((key, key) for key in claim_scope.capture(ws, repos, bound=bound).values() if key)
+                continue
+            parent = Path(names[0]).parent
+            target = ws if parent == start else destination(ws, parent)
+            group = groups.setdefault(target, set())
+            for name in names:
+                path = Path(name)
+                if path.parent == target and not path.is_symlink():
+                    group.add(path.name)
+                elif normal := normalize_claim_path(target, path):
+                    group.add(normal)
+    for target, names in groups.items():
+        origins.update(claim_scope.capture(target, names, bound=bound))
+    return origins
+
+
 def _new_collisions(cfg: paths.HarnessPaths, target: Path, actor: Actor, collisions: list[ClaimRecord]) -> list[ClaimRecord]:
     if not collisions:
         return []
@@ -2616,8 +2708,11 @@ def edit_batch(
     *,
     resume: tuple[str, int, int] | None = None,
 ) -> str:
-    began = resume[1] if resume else time.time_ns()
+    arrived = claim_scope.arrival()
+    began = resume[1] if resume else arrived or time.time_ns()
     cfg = paths.resolve()
+    origin = claim_scope.original(calls)
+    refused: dict[tuple[Path, str], list[str]] = {}
     workspace = cache(resolve_workspace)
     enabled = cache(partial(_enabled, cfg))
     destination = cache(partial(_edit_target, cfg))
@@ -2626,7 +2721,7 @@ def edit_batch(
         (str(_start(call)), inbox.native_session(call.get("session_id")), names) for call in calls if not tool_failed(call) and (names := edited_paths(call))
     ]
     if same_batch and edits and all(session for _, session, _ in edits):
-        same_batch(hashlib.sha256(json.dumps(edits).encode()).hexdigest(), began)
+        same_batch(hashlib.sha256(json.dumps([edits, origin]).encode()).hexdigest(), began)
     else:
         same_batch = None
     for start, session, names in edits:
@@ -2638,6 +2733,11 @@ def edit_batch(
             sources.setdefault((target, session), []).append((ws, names))
     groups = {key: [name for _, names in entries for name in names] for key, entries in sources.items()}
     actors = cache(current_actor)
+    if arrived or resume:
+        owners = {s: radar_sessions.key(actors(session_id=s).thread_id, s) for _, s in groups if s}
+        ended = radar_sessions.ended_since(cfg.state, set(owners.values()), began)
+        groups = {pair: names for pair, names in groups.items() if owners.get(pair[1]) not in ended}
+        sources = {pair: entries for pair, entries in sources.items() if pair in groups}
     committed: dict[str, list[Path]] = {}
     collisions: list[tuple[Path, Actor, list[ClaimRecord]]] = []
     order: dict[tuple[Path, str], int] = {}
@@ -2646,18 +2746,16 @@ def edit_batch(
         for (target, session), entries in sources.items():
             scope = str(target), str(canonical_workspace(target)), session
             marks[target, session] = [
-                hashlib.sha256(json.dumps((*scope, str(ws), name, normalize_claim_path(target, name))).encode()).hexdigest()
+                hashlib.sha256(json.dumps((*scope, str(ws), name, normalize_claim_path(target, name), origin.get(str(Path(name))))).encode()).hexdigest()
                 for ws, names in entries
                 for name in names
             ]
         if resume:
             original = {mark: n for n, batch in enumerate(resume[0].split(), 1) for mark in batch.split(",")}
-            owners = {s: radar_sessions.key(actors(session_id=s).thread_id, s) for _, s in groups}
-            ended = radar_sessions.ended_since(cfg.state, set(owners.values()), began)
             for key, stamps in marks.items():
                 target, session = key
                 matched = [(name, original[mark]) for name, mark in zip(groups.pop(key), stamps, strict=True) if mark in original]
-                if not matched or owners[session] in ended:
+                if not matched:
                     continue
                 if matched[0][1] > resume[2]:
                     groups[key] = [name for name, _ in matched]
@@ -2681,12 +2779,29 @@ def edit_batch(
             for key, entries in sources.items():
                 groups[key] = [name for ws, names in entries if ws == key[0] or still_enabled(ws) for name in names]
 
+    stores = {ws: _db_path(cfg, ws) for ws in {at for (target, _), entries in sources.items() for at, _ in entries if at != target}}
+
     @one_look()
     def claim(key: tuple[Path, str], turn: _Turn | None = None) -> list[ClaimRecord]:
         target, session = key
         actor = actors(session_id=session)
         saved = partial(progress, order[key]) if progress and order else None
-        return claim_paths(cfg, target, actor, groups[key], source="auto", committed=committed, session=session, began=began, turn=turn, saved=saved)[1]
+        return claim_paths(
+            cfg,
+            target,
+            actor,
+            groups[key],
+            sources=sources[key],
+            stores=stores,
+            origin=origin,
+            disputed=refused.setdefault(key, []),
+            source="auto",
+            committed=committed,
+            session=session,
+            began=began,
+            turn=turn,
+            saved=saved,
+        )[1]
 
     try:
         with ThreadPoolExecutor(max_workers=_STORES_IN_FLIGHT) as pool:
@@ -2700,7 +2815,7 @@ def edit_batch(
     finally:
         for thread, roots in committed.items():
             _record_thread_workspaces(cfg, thread, roots)
-    notices: list[str] = []
+    notices = [claim_scope.warning(at, names) for (at, _), names in refused.items() if names]
     for target, actor, peers in collisions:
         by_path: dict[str, list[ClaimRecord]] = {}
         for record in _new_collisions(cfg, target, actor, peers):
@@ -2720,7 +2835,8 @@ def context(
 ) -> str:
     if data.get("hook_event_name") != event:
         return ""
-    began = time.time_ns()
+    arrived = claim_scope.arrival() if event == "PostToolUse" else 0
+    began = arrived or time.time_ns()
     cfg = paths.resolve() if config is None else config
     session = inbox.native_session(data.get("session_id"))
     actor = current_actor(session_id=session)
@@ -2736,7 +2852,10 @@ def context(
         _session_end_hygiene(cfg, ws)
         return ""
 
+    if arrived and session and radar_sessions.ended_since(cfg.state, {radar_sessions.key(actor.thread_id, session)}, began):
+        return ""
     paths_list = edited_paths(data) if event == "PostToolUse" else []
+    origin = claim_scope.original([data]) if paths_list else None
     target_ws = _edit_target(cfg, ws, Path(paths_list[0]).parent) if paths_list else ws
     helper = bool(data.get("agent_id")) or is_native_child(conversation=data.get("conversationId"), root=data.get("rootConversationId"))
     if not _enabled(cfg, ws) or (target_ws != ws and not _enabled(cfg, target_ws)):
@@ -2770,14 +2889,18 @@ def context(
         cmd_text = _shell_command_text(data)
         if cmd_text is None or _READONLY_CMD_RE.match(cmd_text):
             return ""
+        origin = claim_scope.original([data])
         paths_list = _recent_shell_dirty_paths(cfg, ws, actor)
         if not paths_list:
             return ""
-    _, peers = claim_paths(cfg, target_ws, actor, paths_list, source="auto", session=session, began=began)
+    refused: list[str] = []
+    _, peers = claim_paths(
+        cfg, target_ws, actor, paths_list, source="auto", session=session, began=began, origin=origin, disputed=refused, sources=[(ws, paths_list)]
+    )
     collisions = _new_collisions(cfg, target_ws, actor, peers)
-    if not collisions:
+    if not collisions and not refused:
         return ""
-    collision_text = _format_collision_hint(collisions)
+    collision_text = "\n".join(filter(None, (claim_scope.warning(target_ws, refused), _format_collision_hint(collisions) if collisions else "")))
     if defer:
         _merge_pending_notice(_pending_slot(state, actor.thread_id), state, collision_text)
         return ""

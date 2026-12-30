@@ -18,6 +18,7 @@ from typing import Any, Final, NamedTuple, cast
 from weakref import WeakValueDictionary
 
 from harness_core import (
+    claim_scope,
     files,
     improve,
     inbox,
@@ -210,7 +211,7 @@ class _Edits:
         pending = (self.scope, self.began, self.saved) if self.scope else self.earlier
         if current is self:
             return pending
-        if not current.scope and pending and self.asked < current.asked and self.began < current.began:
+        if pending and current.scope in ("", pending[0]) and self.asked < current.asked and self.began < current.began:
             current.earlier = pending
         return None
 
@@ -221,6 +222,19 @@ class _Compaction:
     reported_at: float = 0
     used: bool = False
     kept: set[str] = field(default_factory=set[str])
+
+
+def _bind(provider: str, body: bytes) -> claim_scope.Bound:
+    from harness_core import listener_work, radar
+
+    return claim_scope.at_entry(radar.edit_folders(listener_work.edit_calls(provider, body)))
+
+
+def _edit_head(head: Row, body: bytes, bound: claim_scope.Bound) -> bytes:
+    from harness_core import listener_work
+
+    head["claim_origins"] = listener_work.claim_origins(head["provider"], body, bound)
+    return json.dumps(head).encode() + b"\n"
 
 
 class Front:
@@ -271,6 +285,14 @@ class Front:
         self.jobs.add(job)
         job.add_done_callback(self.jobs.discard)
         return job
+
+    async def _prepare(self, asked: Asked, head: Row, bound: claim_scope.Bound) -> None:
+        self.waiting += 1
+        try:
+            asked.head = await asyncio.to_thread(_edit_head, head, asked.body, bound)
+        finally:
+            self.waiting -= 1
+        self.begin(asked)
 
     async def work(self, asked: Asked) -> None:
         self.waiting += 1
@@ -342,6 +364,8 @@ class Front:
                     late = "said" in row and asked.answered and asked.limit.says and asked.event not in _APART
                     came = row["part"]
                     if batch is not None and not batch.done.done() and "claims_saved" in row:
+                        if not row["claims_saved"] and batch.earlier and batch.scope == batch.earlier[0]:
+                            resume = batch.interrupted(self.edits.get(edit))
                         batch.done.set_result(batch.scope if row["claims_saved"] else "")
                     self.costs.part(came, row["ms"], late)
                     told += row["ms"]
@@ -396,13 +420,15 @@ class Front:
                     batch.done.set_result("")
                 if self.edits.get(edit) is batch:
                     del self.edits[edit]
+                    if resume:
+                        head = json.loads(asked.head) | {"remaining_claims": resume}
+                        self.begin(
+                            Asked("remaining claims", asked.provider, asked.limit, asked.who, json.dumps(head).encode() + b"\n", asked.body, answered=True)
+                        )
         with suppress(ProcessLookupError):
             os.killpg(worker.pid, signal.SIGKILL)
         worker.writes.close()
         self.there -= 1
-        if resume:
-            head = json.loads(asked.head) | {"remaining_claims": resume}
-            self.begin(Asked("remaining claims", asked.provider, asked.limit, asked.who, json.dumps(head).encode() + b"\n", asked.body, answered=True))
         if self.there < WORKERS:
             await self.hire()
 
@@ -483,6 +509,7 @@ class Front:
         if provider == "antigravity" and event == "PreToolUse" and b"call_mcp_tool" in body and b"t3-code" not in body:
             return b"{}"
         began = time.monotonic()
+        received = time.time_ns()
         post = provider == "claude" and event == "PostCompact"
         session, agent, summary = _reported(body) if post else (*_who(body), "")
         identity = session or env.get("T3CODE_THREAD_ID", "")
@@ -514,15 +541,20 @@ class Front:
             deadline=began + soon,
             news=bool(news),
         )
-        window = self.said.open.get(who) if event in (STEP, "PostToolUse") else None
+        edit = event in (STEP, "PostToolUse")
+        window = self.said.open.get(who) if edit else None
         if window:
             head["looks"] = self.said.trial
+        if edit:
+            head["claim_began"] = received
+        bound = await asyncio.to_thread(_bind, provider, body) if edit else None
+        header = b"" if edit else json.dumps(head).encode() + b"\n"
         asked = Asked(
             event,
             provider,
             limit,
             who,
-            json.dumps(head).encode() + b"\n",
+            header,
             body,
             began=began,
             gone=gone,
@@ -547,10 +579,15 @@ class Front:
         checked = ""
         says_checks = limit.says and event not in _APART
         if self.waiting < CROWD:
-            self.begin(asked)
+            if bound is not None:
+                job = asyncio.create_task(self._prepare(asked, head, bound))
+                self.jobs.add(job)
+                job.add_done_callback(self.jobs.discard)
+            else:
+                self.begin(asked)
             if soon:
                 with suppress(TimeoutError):
-                    async with asyncio.timeout(soon):
+                    async with asyncio.timeout(began + soon - time.monotonic() if edit else soon):
                         await asked.ready.wait()
                         late = False
             if late and event in ("UserPromptSubmit", "PreInvocation") and "routed" not in asked.more and not asked.looked.is_set():
