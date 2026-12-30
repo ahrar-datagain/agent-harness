@@ -829,6 +829,7 @@ DOES: Final[Mapping[str, Callable[[Path, Row], Row]]] = {
     "ticket-thread": _of("ticket_starts", "begins"),
     "ticket-thread-stop": _of("ticket_starts", "ends"),
     "reader-begins": _of("fresh_readers", "begins"),
+    "reader-replacement": _of("fresh_readers", "begins"),
     "reader-stands": _of("fresh_readers", "stands"),
     "reader-ends": _of("fresh_readers", "ends"),
     "reader-waits": _of("fresh_readers", "tells"),

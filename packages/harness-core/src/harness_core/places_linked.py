@@ -303,6 +303,12 @@ def read(config: paths.HarnessPaths, machine: str, ask: Row) -> Row:
         peer = peers.get(name)
         if not peer or not peer.get("limited"):
             raise Stays("the destination has no current review route")
+        if evidence := ask.get("evidence"):
+            repo = evidence["repo"]
+            if evidence["machine"] != machine or not any(repo in p["repos"] for p in world.offers[machine]["projects"]):
+                raise Stays("the review project has changed")
+            if places_files.has_secret(json.dumps(evidence).encode()):
+                raise Stays("the review includes private material")
         if ask["do"] == "reader-begins":
             repo, project = ask["repo"], ask["new"]["project"]
             if places_files.has_secret(ask["new"]["text"].encode()):
