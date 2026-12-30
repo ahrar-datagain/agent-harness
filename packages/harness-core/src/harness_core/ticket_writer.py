@@ -650,23 +650,42 @@ class Run:
         items = {one["id"]: one for one in there.items}
         titles = {one["title"]: one["id"] for one in there.items if one["kind"] == "todo"} if not known else {}
         _same(known, want.points)
+        fields = ("title", "state", "note")
+        pending: Row = mine.pop("point_edits", {})
+        sent = there.sent
+        if pending.get("writes") == mine.get("writes", 0):
+            sent = {**pending.get("items", {}), **sent}
+        if sent:
+            for saved in known.values():
+                edit, current = sent.get(saved["id"]), items.get(saved["id"])
+                if edit and current and not saved.get("off"):
+                    saved.update({name: edit[name] for name in fields if name in edit and name in current and edit[name] == current[name]})
         ops: list[Row] = []
+        changed: dict[str, Row] = {}
         for one in want.points:
             last = known.get(one.key)
             own = str(uuid.uuid5(uuid.NAMESPACE_URL, f"harness ticket\n{key}\n{one.key}"))
             id_ = last["id"] if last else titles.get(self.clean(mine, one.title), own)
             stands = items.get(id_)
-            if last and not stands and id_ not in there.sent:
-                last["off"] = True
+            if last and not stands:
+                create = there.sent.get(id_, {})
+                reserved = not any(name in last for name in fields)
+                legacy = id_ == own and all(name in last and last[name] == create.get(name) for name in fields)
+                full = create.get("kind") == "todo" and all(name in create for name in fields)
+                if last.get("theirs") or not full or not (reserved or legacy):
+                    last["off"] = True
             if last and last.get("off"):
                 continue
             row = ticket_shows.row(one)
             row |= {"title": self.clean(mine, row["title"]), "note": self.clean(mine, row["note"] or "") or None}
-            op: Row = {name: value for name, value in row.items() if not stands or _free(name, value, stands, last, there.sent.get(id_))}
+            op: Row = {name: value for name, value in row.items() if not stands or name in stands and _free(name, value, stands, last, sent.get(id_))}
+            if last is None:
+                last = known[one.key] = {"id": id_, "theirs": stands is not None and id_ != own}
+                if stands:
+                    last.update({name: stands[name] for name in row if name in stands})
             if op:
                 ops.append({"id": id_, "kind": "todo", **op})
-            theirs = last.get("theirs", False) if last else stands is not None and id_ != own
-            known[one.key] = {"id": id_, "theirs": theirs, **{name: op.get(name, (last or stands or row).get(name)) for name in row}}
+                changed[id_] = last
         wanted = {one.key for one in want.points}
         gone = (
             [name for name, last in known.items() if name.startswith("step:") and name not in wanted and not last.get("off")]
@@ -684,7 +703,14 @@ class Run:
             known[name]["off"] = True
         ops += ticks
         if ops:
-            self.sends(key, mine, {"points": ops}, ["work", "update", key, "--file", "-"], there, ops)
+            edits = {op["id"]: op for op in ops if op.get("kind") == "todo"}
+            if edits:
+                mine["point_edits"] = {"writes": mine.get("writes", 0), "items": edits}
+            sending = [op for op in ops if op["id"] not in items or op["id"] not in edits]
+            self.sends(key, mine, {"points": sending}, ["work", "update", key, "--file", "-"], there, ops)
+            for id_, edit in edits.items():
+                changed[id_].update({name: edit[name] for name in fields if name in edit})
+            mine.pop("point_edits", None)
         mine.pop("sending", None)
         self.save(key)
 
