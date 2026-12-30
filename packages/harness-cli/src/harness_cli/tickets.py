@@ -49,7 +49,11 @@ def _closed(key: str) -> str:
 def _show(config: paths.HarnessPaths, key: str, now: float) -> int:
     world = desk.world(config.state, threads.machine())
     kept = ticket_writer.kept(config.state)
-    for page in kept.get(key, {}).get("pages", {}).values():
+    mine: Row = kept.get(key, {})
+    requests: dict[str, str] = mine.get("title_requests", {})
+    for item, title in requests.items():
+        print(f"Kept the title of {key} item {item}. Its history is unclear. Check the requested wording “{title}”.")
+    for page in mine.get("pages", {}).values():
         if why := page.get("refused"):
             outcome = f" for outcome {page['outcome']}" if page.get("outcome") else ""
             print(f"Page version {page['refused_version']}{outcome} was not linked to {key}. {why}")
@@ -65,6 +69,8 @@ def _show(config: paths.HarnessPaths, key: str, now: float) -> int:
         if text:
             print(f"{name.replace('_', ' ').capitalize()}\n  " + text.replace("\n", "\n  "))
     for one in want.points:
+        if mine.get("points", {}).get(one.key, {}).get("id") in requests:
+            continue
         print(f"  [{'x' if one.done else ' '}] {one.title}")
     return 0
 
@@ -94,6 +100,9 @@ def _status(config: paths.HarnessPaths, now: float, as_json: bool) -> int:
     print(f"This machine writes the tickets. {len(written)} have something from it.")
     for key, one in sorted(late.items()):
         print(f"  {key} hasn't taken what happened for {since(now - one['failed'])}: {one.get('why', '')}")
+    for key, one in mine.items():
+        if count := len(one.get("title_requests", {})):
+            print(f"  {key} has {count} title {'requests' if count != 1 else 'request'} to check. Run `harness tickets show {key}`.")
     _begun(kept)
     if alone := place.get("alone"):
         print(f"Left alone: {', '.join(alone)}. `harness tickets take KEY` ends that.")

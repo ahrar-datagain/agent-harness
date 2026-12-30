@@ -300,8 +300,11 @@ class Run:
             why = away
             if not away:
                 try:
+                    prior_requests = mine.get("title_requests")
                     self.ticket(key, mine, its, wanted.get(key))
                     mine |= {"soon": want.soon, "all": want.all_, "at": self.now}
+                    if want.points and (not mine.get("title_requests") or prior_requests == mine["title_requests"]):
+                        mine["titles_checked"] = self.now
                     for name in ("tries", "next", "failed", "why", "again"):
                         mine.pop(name, None)
                 except BROKEN as exc:
@@ -648,19 +651,23 @@ class Run:
     def points(self, key: str, mine: Row, want: Want, there: There, ticks: Sequence[Row]) -> None:
         known: dict[str, Row] = mine.setdefault("points", {})
         items = {one["id"]: one for one in there.items}
-        titles = {one["title"]: one["id"] for one in there.items if one["kind"] == "todo"} if not known else {}
+        titles = {one["title"]: one["id"] for one in there.items if one["kind"] == "todo" and "title" in one} if not known else {}
         _same(known, want.points)
         fields = ("title", "state", "note")
         pending: Row = mine.pop("point_edits", {})
         sent = there.sent
-        if pending.get("writes") == mine.get("writes", 0):
+        if pending.get("writes") != mine.get("writes", 0):
+            pending = {}
+        else:
             sent = {**pending.get("items", {}), **sent}
         if sent:
             for saved in known.values():
                 edit, current = sent.get(saved["id"]), items.get(saved["id"])
                 if edit and current and not saved.get("off"):
                     saved.update({name: edit[name] for name in fields if name in edit and name in current and edit[name] == current[name]})
-        ops: list[Row] = []
+        drafts: dict[str, Row] = {}
+        check: dict[str, str] = {}
+        retries: set[str] = set()
         changed: dict[str, Row] = {}
         for one in want.points:
             last = known.get(one.key)
@@ -682,10 +689,40 @@ class Run:
             if last is None:
                 last = known[one.key] = {"id": id_, "theirs": stands is not None and id_ != own}
                 if stands:
-                    last.update({name: stands[name] for name in row if name in stands})
-            if op:
-                ops.append({"id": id_, "kind": "todo", **op})
+                    last.update({name: stands[name] for name in row if name != "title" and name in stands})
+            retry = last.pop("title_retry", None)
+            if stands and stands.get("title") != row["title"]:
+                if last.get("theirs") or stands.get("kind") != "todo" or (one.key.startswith("found:") and id_ != own):
+                    op.pop("title", None)
+                elif last.get("title_version") != there.version or "title" not in op:
+                    op.pop("title", None)
+                    check[id_] = row["title"]
+                    attempt: Row = pending.get("items", {}).get(id_, {})
+                    if attempt.get("id") == id_ and attempt.get("kind") == "todo" and last.get("title_version") == pending.get("version"):
+                        retry = [pending.get("version"), last.get("title"), attempt.get("title")]
+                    if id_ == own and stands.get("title") and retry == [there.version - 1, stands["title"], row["title"]]:
+                        retries.add(id_)
+            if op or id_ in check:
+                drafts[id_] = op
                 changed[id_] = last
+        unresolved: dict[str, str] = {}
+        if check:
+            authors = _title_authors(there, {id_: items[id_] for id_ in check}, self.place.get("user", ""), retries)
+            for id_, title in check.items():
+                saved = changed[id_]
+                if authors.get(id_):
+                    saved["title"] = items[id_]["title"]
+                    saved["title_version"] = there.version
+                    drafts[id_]["title"] = title
+                    continue
+                if saved.get("title") == items[id_].get("title"):
+                    saved.pop("title", None)
+                    saved.pop("title_version", None)
+                if id_ not in authors:
+                    unresolved[id_] = title
+                    if id_ in retries:
+                        saved["title_retry"] = [there.version - 1, items[id_]["title"], title]
+        ops: list[Row] = [{"id": id_, "kind": "todo", **op} for id_, op in drafts.items() if op]
         wanted = {one.key for one in want.points}
         gone = (
             [name for name, last in known.items() if name.startswith("step:") and name not in wanted and not last.get("off")]
@@ -701,15 +738,22 @@ class Run:
                 ops = [op for op in ops if op["id"] != stands["id"]]
                 ops.append({"id": stands["id"], "remove": True})
             known[name]["off"] = True
+            unresolved.pop(known[name]["id"], None)
+        if unresolved:
+            mine["title_requests"] = unresolved
+        elif want.points:
+            mine.pop("title_requests", None)
         ops += ticks
         if ops:
             edits = {op["id"]: op for op in ops if op.get("kind") == "todo"}
             if edits:
-                mine["point_edits"] = {"writes": mine.get("writes", 0), "items": edits}
+                mine["point_edits"] = {"writes": mine.get("writes", 0), "version": there.version, "items": edits}
             sending = [op for op in ops if op["id"] not in items or op["id"] not in edits]
             self.sends(key, mine, {"points": sending}, ["work", "update", key, "--file", "-"], there, ops)
             for id_, edit in edits.items():
                 changed[id_].update({name: edit[name] for name in fields if name in edit})
+                if "title" in edit:
+                    changed[id_]["title_version"] = there.version
             mine.pop("point_edits", None)
         mine.pop("sending", None)
         self.save(key)
@@ -793,7 +837,8 @@ def _due(mine: Row, want: Want, now: float, answers: bool) -> bool:
         return False
     if answers or mine.get("sending") or mine.get("again") or mine.get("failed") or want.soon != mine.get("soon"):
         return True
-    return want.all_ != mine.get("all") and now - mine.get("at", 0) >= CALM_S
+    unchecked = bool(want.points and mine.get("points")) and mine.get("titles_checked") != mine.get("at")
+    return (unchecked or want.all_ != mine.get("all")) and now - mine.get("at", 0) >= CALM_S
 
 
 def _page_time(value: str | None) -> float | None:
@@ -818,6 +863,58 @@ def _by_us(one: Row) -> bool:
     actor: Row = one.get("actor") or {}
     agent: Row = actor.get("agent") or {}
     return str(agent.get("session") or "").startswith(AGENT)
+
+
+def _title_authors(there: There, items: Mapping[str, Row], user: str, retries: set[str]) -> dict[str, bool]:
+    authors: dict[str, bool] = {}
+    version = there.version
+    if not user:
+        return {}
+    try:
+        for event in there.past():
+            if type(event["version"]) is not int or event["version"] != version:
+                return {}
+            version -= 1
+            if not isinstance(event.get("fields"), list) or not isinstance(event.get("changes"), dict):
+                return {}
+            fields: list[str] = event["fields"]
+            detail: Row = event["changes"]
+            if not fields or not set(fields) <= detail.keys() or ("work" in detail and "work" not in fields):
+                return {}
+            changes: list[Row] = detail["work"]["items"] if "work" in fields else []
+            if "work" in fields and not changes:
+                return {}
+            touched: set[str] = set()
+            actor: Row = event.get("actor") or {}
+            agent: Row = actor.get("agent") or {}
+            person: Row = actor.get("person") or {}
+            ours = person.get("id") == user and agent.get("provider") == "harness" and agent.get("session") == AGENT
+            for change in changes:
+                id_ = change["id"]
+                if not id_ or id_ in touched or any(change[side]["id"] != id_ for side in ("from", "to") if side in change):
+                    return {}
+                touched.add(id_)
+                if id_ in authors or id_ not in items:
+                    continue
+                after: Row = change["to"]
+                if after["kind"] != "todo" or not after["title"] or after["title"] != items[id_]["title"]:
+                    return {}
+                if "from" in change:
+                    before: Row = change["from"]
+                    if before["kind"] != "todo" or not before["title"]:
+                        return {}
+                    if before["title"] == after["title"]:
+                        continue
+                if not person.get("id") or event.get("kind") != "updated" or event.get("via") not in ("mcp", "cli", ticket_back.SCREEN):
+                    return {}
+                authors[id_] = ours and event["via"] != ticket_back.SCREEN
+            if event["version"] == there.version:
+                authors.update(dict.fromkeys(retries - touched, True))
+            if len(authors) == len(items):
+                break
+    except BROKEN:
+        return {}
+    return authors
 
 
 def _same(known: dict[str, Row], points: Iterable[Point]) -> None:
