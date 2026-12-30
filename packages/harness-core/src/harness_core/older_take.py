@@ -48,7 +48,6 @@ def look(state: Path, world: desk.World, now: float) -> None:
     at = older.store(state).with_suffix(".lock")
     with files.exclusive_lock(at, timeout_s=0), repository.within(30):
         read: Row = older.kept(state, "read")["read"]
-        new: list[Word] = []
         said, read["cursor"] = older_read.messages(world.here, read.get("cursor", {}), now, MARKS)
         texts = [one for one in said if not one.first]
         pages, _ = older_read.pages(read.setdefault("pages", {}), said, world.here, now)
@@ -60,15 +59,14 @@ def look(state: Path, world: desk.World, now: float) -> None:
         ]
         found, odd = take(state, world, texts, now, automatic=True, pending=read.setdefault("pending_reports", {}))
         collected, delivered = _collected(state)
-        new += _fresh(read, [*found, *collected], now)
         _odd(state, world, read, odd, now)
         live = named(state, world, now)
-        had = older.over(state, world, live["of"], now)
+        tickets: dict[str, str] = {}
+        had = older.over(state, world, live["of"], now, tickets=tickets)
+        new = _fresh(read, [*found, *collected], now, tickets)
         with migration_view.writing(state, older.store(state), 1) as db:
-            out: Row = migration_view.kept(db, "out").get("out", {})
-            out |= {digest(older.short(word)): older.short(word) for word in new}
-            out = {key: word for key, word in out.items() if key not in had}
-            neighbours_list.keep(db, now, out=out, read=read, live=live)
+            older.stage(db, now, new, tickets, had)
+            neighbours_list.keep(db, now, read=read, live=live)
         older_linked.delivered(state, delivered)
     older_told.places(state, world)
 
@@ -95,12 +93,15 @@ def report_key(number: str, who: Sequence[str], base: str, piece: str = "", grou
     return digest([kind, number, piece, who, base, group])
 
 
-def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
+def _fresh(read: Row, found: Collection[Word], now: float, tickets: Mapping[str, str] | None = None) -> list[Word]:
     known: Row = {key: at for key, at in read.get("said", {}).items() if now - at < KEPT_S}
     read["said"] = known
     new: list[Word] = []
     for word in found:
-        key = report_key(word.id, word.who, word.base, word.piece, word.group, word.kind)
+        if tickets and not word.verified and older.repaired(word, tickets):
+            key = older.observation(word)
+        else:
+            key = report_key(word.id, word.who, word.base, word.piece, word.group, word.kind)
         if key not in known:
             known[key] = now
             new.append(word)
@@ -369,7 +370,7 @@ def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str,
     projects: dict[Path, str] = {}
     for n, (word, one, options) in enumerate(rows):
         only = options[0] if len(options) == 1 else ""
-        _, repo, path, place, base = found.get(n) or (False, "" if word.path else only, word.path, "", word.base)
+        exact, repo, path, place, base = found.get(n) or (False, "" if word.path else only, word.path, "", word.base)
         if one.piece is not None:
             id_ = older.number(word.project, word.piece, word.what)
         else:
@@ -379,7 +380,20 @@ def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str,
         if home and home not in projects:
             projects[home] = (verified[home] or "") if verified is not None else older.project(home)
         said = projects[home] if home else ""
-        words_.append(word._replace(id=id_, repo=repo, name=root.name if root else "", path=path, place=place, base=base, project=said or word.project))
+        checked = base if exact and older_git.COMMIT.fullmatch(word.base) and base.startswith(word.base) and repository.OID.fullmatch(base) else ""
+        words_.append(
+            word._replace(
+                id=id_,
+                repo=repo,
+                name=root.name if root else "",
+                path=path,
+                place=place,
+                base=base,
+                checked_base=checked,
+                abbreviation=word.base if checked and word.base != checked else "",
+                project=said or word.project,
+            )
+        )
     return words_
 
 

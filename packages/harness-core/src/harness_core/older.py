@@ -23,6 +23,7 @@ from harness_core import (
     work,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import OID
 from harness_core.neighbours_list import digest
 
 type Row = dict[str, Any]
@@ -117,6 +118,14 @@ class Word(NamedTuple):
     cause: str = ""
     ticket: str = ""
     told: bool = False
+    checked_base: str = ""
+    abbreviation: str = ""
+
+    @property
+    def verified(self) -> bool:
+        if self.abbreviation and not (7 <= len(self.abbreviation) < len(self.base) and self.base.startswith(self.abbreviation)):
+            return False
+        return bool(self.repo and self.base == self.checked_base and OID.fullmatch(self.base))
 
 
 def cut(text: str, most: int) -> str:
@@ -230,13 +239,10 @@ def keeps(state: Path, now: float, **said: Row) -> None:
         neighbours_list.keep_all(db, now, said)
 
 
-def says(state: Path, now: float, words: Iterable[Word]) -> list[str]:
-    rows = [short(word) for word in words]
-    new = {digest(row): row for row in rows}
+def says(state: Path, now: float, words: Iterable[Word], *, world: desk.World | None = None) -> list[str]:
+    tickets = repairs(next(iter(parts(state, world).values())).get("board", {})) if world else {}
     with migration_view.writing(state, store(state), 1) as db:
-        out: Row = migration_view.kept(db, "out").get("out", {})
-        neighbours_list.keep(db, now, out={**new, **out})
-    return [*new]
+        return stage(db, now, words, tickets)
 
 
 def first_time(state: Path, now: float, ids: Iterable[str]) -> list[str]:
@@ -427,14 +433,73 @@ def past(state: Path, world: desk.World) -> list[Past]:
     return [Past(key, *row) for key, row in board.get("past", {}).items()]
 
 
+def repairs(board: Row) -> dict[str, str]:
+    closed = (Past(key, *row) for key, row in board.get("past", {}).items() if len(row) in (3, 4))
+    tickets = {number: one.ticket for one in closed if one.how == LIVE for number in one.numbers}
+    if tickets:
+        for key, row in board.get("open", {}).items():
+            for number in Open(key, *row).numbers:
+                tickets.pop(number, None)
+    return tickets
+
+
+def repaired(word: Word, tickets: Mapping[str, str]) -> str:
+    ticket = tickets.get(word.id, "")
+    return ticket if word.kind == FOUND and word.project == ticket.rpartition("-")[0] else ""
+
+
+def source(word: Word) -> str:
+    return digest(short(word._replace(checked_base="", abbreviation="")))
+
+
+def observation(word: Word) -> str:
+    return source(word._replace(at=0, by="" if word.who else word.by, told=False))
+
+
+def observe(pending: Row, word: Word, ticket: str) -> None:
+    if not word.verified:
+        pending.setdefault(observation(word), {"ticket": ticket, "word": short(word)})
+    elif pending:
+        for base in {word.base, word.abbreviation, ""}:
+            key = observation(word._replace(base=base))
+            previous = pending.get(key)
+            if previous and previous["ticket"] == ticket and previous["word"]["at"] <= word.at:
+                del pending[key]
+
+
+def stage(db: sqlite3.Connection, now: float, words: Iterable[Word], tickets: Mapping[str, str], had: Collection[str] = ()) -> list[str]:
+    out: Row = migration_view.kept(db, "out").get("out", {})
+    new: dict[str, None] = {}
+    for word in words:
+        key = source(word)
+        new[key] = None
+        if word.verified or key not in out:
+            out[key] = short(word)
+    if out and tickets:
+        changes = [(key, word, ticket) for key, word in told({"out": out}).items() if (not word.verified or key in had) and (ticket := repaired(word, tickets))]
+        if changes:
+            pending: Row = migration_view.kept(db, "unverified").get("unverified", {})
+            for key, word, ticket in sorted(changes, key=lambda one: one[1].at):
+                observe(pending, word, ticket)
+                out.pop(key)
+            neighbours_list.keep(db, now, unverified=pending)
+    for key in had:
+        out.pop(key, None)
+    neighbours_list.keep(db, now, out=out)
+    return [key for key in new if key in out]
+
+
 def open_(state: Path, world: desk.World) -> list[Open]:
     all_ = parts(state, world)
     first: Row = [*all_.values()][0].get("board", {})
     found = {key: Open(key, _weighs(row[0]), *row[1:]) for key, row in first.get("open", {}).items()}
     had = first.get("had", {})
+    tickets = repairs(first)
     words = [word for part in all_.values() for key, word in told(part).items() if key not in had]
     for word in sorted(words, key=lambda word: (word.kind != FOUND, word.at)):
         if word.kind == FOUND and word.id not in found:
+            if repaired(word, tickets):
+                continue
             found[word.id] = Open(word.id, word.weight, cut(word.what, 120), word.repo, word.path, word.line, word.place, "")
         elif word.kind == NO:
             found.pop(word.id, None)
@@ -455,12 +520,16 @@ def project(at: Path) -> str:
     return ""
 
 
-def over(state: Path, world: desk.World, live: Collection[str], now: float) -> set[str]:
+def over(state: Path, world: desk.World, live: Collection[str], now: float, *, tickets: dict[str, str] | None = None) -> set[str]:
     own = told({"out": kept(state, "out")["out"]})
     all_ = parts(state, world)
-    had = all_[by]["board"].get("had", {}).keys() if (by := turn(state, world)[0]) else set[str]()
+    board: Row = all_[by]["board"] if (by := turn(state, world)[0]) else {}
+    had = board.get("had", {})
+    closed = repairs(board)
+    if tickets is not None:
+        tickets.update(closed)
     gone = {word.id for part in all_.values() for word in told(part).values() if word.kind == NO}
-    gone.update(live)
+    gone.update(board.get("open", {}).keys() & set(live))
 
     def old(word: Word) -> bool:
         found = word.kind == FOUND
