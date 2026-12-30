@@ -1643,19 +1643,55 @@ def _leaves(its: Known, one: Reading) -> str:
     return said
 
 
+def _received_units(world: World, mine: Address) -> dict[str, list[desk.Line]]:
+    if world.trouble:
+        return {}
+    current = [line for line in world.lines if world.now(line.sender) == mine and line.said == world.newest[mine, line.unit].said]
+    copies = Counter(line.unit for line in current)
+    units = defaultdict[str, list[desk.Line]](list)
+    uncertain: set[str] = set()
+    for line in current:
+        machine = line.sender[0]
+        if machine == mine[0] or not line.ready or not line.tip or world.dealt(line) or world.at - line.when >= desk.KEPT_S:
+            continue
+        if copies[line.unit] != 1 or not line.unit.strip() or machine in world.lost or machine in world.unseen or world.machines.get(machine, "unknown"):
+            uncertain.add(line.tip)
+        units[line.tip].append(line)
+    return {tip: lines for tip, lines in units.items() if tip not in uncertain}
+
+
 def _from_before(state: Path, mine: Address, now: float, room: int) -> str:
     world = desk.glimpse(state, mine[0])
     if mine not in {world.now(old) for old in world.moved}:
         return ""
-    its = known(state, world, now)
+    units = _received_units(world, mine)
+    its = known(state, world, now, units)
     with migration_view.opened(store(state)) as db:
         ask = "SELECT id FROM reading_heard WHERE thread = ?"
         had = {row[0] for row in db.execute(ask, (mine[1],))} if db else set[str]()
-    tips = {x.tip for x in world.lines if x.ready and x.tip and x.sender[0] != mine[0] and world.now(x.sender) == mine}
-    came = [x for x in its.readings if (x.writer[0] != mine[0] if world.now(x.writer) == mine else x.tip in tips and x.state in (GO, FIX))]
-    came = [x for x in came if x.state != OPEN and x.id not in had and now - x.when < desk.KEPT_S]
+    by_id = Counter(x.id for x in its.readings)
+    by_tip = Counter(x.tip for x in its.readings if x.state != VOID)
+    came: list[Reading] = []
+    for review in its.readings:
+        if review.state == OPEN or review.id in had or now - review.when >= desk.KEPT_S:
+            continue
+        if world.now(review.writer) == mine:
+            if review.writer[0] != mine[0]:
+                came.append(review)
+            continue
+        if review.state not in (GO, FIX) or review.tip not in units or by_tip[review.tip] != 1 or by_id[review.id] != 1:
+            continue
+        if all(desk.repo_of(world, line) in ("", review.repo) for line in units[review.tip]):
+            came.append(review)
     one = max(came, key=lambda x: x.when, default=None)
-    if not one or len(said := shared(its, one, mine) or heard(its, one)) >= room:
+    if not one:
+        return ""
+    if said := shared(its, one, mine):
+        names = " · ".join(sorted(line.unit for line in units[one.tip]))
+        said = f"This review covers {names}.\n{said}"
+    else:
+        said = heard(its, one)
+    if len(said) >= room:
         return ""
     with writing(state, desk.HOOK_S, reads=True) as db:
         db.execute("INSERT OR IGNORE INTO reading_heard(thread, id, at) VALUES(?, ?, ?)", (mine[1], one.id, now))
