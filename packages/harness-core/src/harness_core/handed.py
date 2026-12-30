@@ -149,6 +149,8 @@ class World:
     kept: set[str] = field(default_factory=set[str])
     lost: dict[str, tuple[float, str]] = field(default_factory=dict[str, tuple[float, str]])
     unreached: dict[str, tuple[float, str]] = field(default_factory=dict[str, tuple[float, str]])
+    observed: dict[str, float] = field(default_factory=dict[str, float])
+    complete: bool = True
 
     @property
     def here(self) -> str:
@@ -267,47 +269,126 @@ def everywhere(state: Path, now: float) -> list[Row]:
 _parts: desk.Reports = {}
 
 
-def world(state: Path, here: str, now: float, board: desk.World | None = None, since: float = 0) -> World:
+def _listed_part(found: World, said: Row) -> Row:
+    from harness_core.neighbours_list import plain
+
+    fields: Row = {"jobs": said.get("jobs"), "read": said.get("read", [])}
+    for key, value in fields.items():
+        if not isinstance(value, list):
+            found.complete = False
+            fields[key] = []
+    clean = plain(PART, fields)
+    if any(len(clean[key]) != len(value) for key, value in fields.items()):
+        found.complete = False
+    return clean
+
+
+def _copies(found: World, home: list[Row], listing: bool) -> Generator[tuple[Row, Row | None]]:
+    if not listing:
+        for one in home:
+            yield one, json.loads(one["said"])
+        return
+
+    from harness_core.neighbours_list import plain_jobs
+
+    copies: dict[str, Row] = {}
+    rows: list[Row] = []
+    for one in home:
+        try:
+            row = json.loads(one["said"])
+            if not math.isfinite(one["at"]) or not math.isfinite(one["shift"]):
+                raise ValueError
+            if row is None:
+                yield one, None
+            elif row["id"] == one["id"]:
+                copies[one["id"]] = one
+                rows.append(row)
+            else:
+                found.complete = False
+        except ValueError, LookupError, TypeError, RecursionError:
+            found.complete = False
+    valid = plain_jobs(rows)
+    if len(valid) != len(rows):
+        found.complete = False
+    for row in valid:
+        yield copies[row["id"]], row
+
+
+def world(state: Path, here: str, now: float, board: desk.World | None = None, since: float = 0, *, listing: bool = False) -> World:
     global _parts
     current: desk.Reports = {}
     found = World(board or desk.world(state, here))
 
-    def add(machine: str, row: Row, shift: float) -> None:
+    def add(machine: str, row: Row, shift: float, at: float) -> None:
         about = {key: row[key] for key in _SAID}
         about["giver"] = neighbours.address(row["giver"])
-        found.jobs[row["id"]] = Job(**about, machine=machine, when=row["ended"] + shift)
+        job = Job(**about, machine=machine, when=row["ended"] + shift)
+        if listing:
+            if bool(job.ended) != bool(job.how) or (job.ended and job.how not in HOW):
+                found.complete = False
+                return
+            if not job.ended and (found.ended(job.id) or found.observed.get(job.id, 0) > at):
+                return
+            found.observed[job.id] = at
+        found.jobs[job.id] = job
 
-    with suppress(*neighbours.broken(), zlib.error, LookupError, TypeError):
+    broken = (*neighbours.broken(), zlib.error, LookupError, TypeError, AttributeError, ArithmeticError, RecursionError)
+    try:
         with neighbours.opened(state, 0.2) as db:
             if db:
                 machines = db.execute("SELECT id, name, heard FROM machines").fetchall()
                 found.names = {id_: name for id_, name, _ in machines}
                 found.heard = {id_: heard for id_, _, heard in machines}
-                ask = "SELECT id, tried, problem FROM lines WHERE problem <> '' AND id <> ''"
-                found.lost = {id_: (tried, why) for id_, tried, why in db.execute(ask)}
+                ask = "SELECT id, tried, problem FROM lines WHERE problem <> ''"
+                for id_, tried, why in db.execute(ask):
+                    if id_:
+                        found.lost[id_] = tried, why
+                    elif listing:
+                        found.complete = False
+                received: dict[str, float] = {}
                 ask = "SELECT machine, at, said FROM parts WHERE name = ?"
                 for machine, at, packed in db.execute(ask, (PART,)).fetchall():
-                    with suppress(*neighbours.broken(), zlib.error, LookupError, TypeError, AttributeError):
+                    if machine == here:
+                        continue
+                    try:
                         said = desk.decoded(_parts, current, machine, packed)
                         shift = at - said["made"]
-                        for row in said.get("jobs", ()) if machine != here else ():
-                            add(machine, row, shift)
-                        for id_, thread in said.get("read", ()) if machine != here else ():
+                        if listing:
+                            if not math.isfinite(shift) or not math.isfinite(at):
+                                raise ValueError
+                            said = _listed_part(found, said)
+                            received[machine] = at
+                        for row in said.get("jobs", ()):
+                            add(machine, row, shift, at)
+                        for id_, thread in said.get("read", ()):
                             found.read[id_].add((machine, thread))
+                    except broken:
+                        found.complete = False
+                if listing:
+                    refused = migration_view.kept(db, "refused").get("refused", {})
+                    if found.names.keys() - received.keys() - {here} or any(PART in parts for machine, parts in refused.items() if machine != here):
+                        found.complete = False
+                    if any(tried >= received.get(machine, 0) for machine, (tried, _) in found.lost.items()):
+                        found.complete = False
+    except broken:
+        found.complete = False
     _parts = current
     jobs, out, home, read, found.unreached = _own(state, since)
     _reads(found, read)
-    for one in home:
+    for one, row in _copies(found, home, listing):
         found.heard[one["machine"]] = max(found.heard.get(one["machine"], 0), one["at"])
-        row = json.loads(one["said"])
+        id_ = one["id"]
         if row and row["ended"]:
-            found.kept.add(one["id"])
+            found.kept.add(id_)
         if not row:
-            found.none.add(one["id"])
-        elif not found.ended(one["id"]):
-            add(one["machine"], row, one["shift"])
+            found.none.add(id_)
+            if listing and not found.ended(id_) and one["at"] >= found.observed.get(id_, 0):
+                found.jobs.pop(id_, None)
+                found.observed[id_] = one["at"]
+        elif not found.ended(id_):
+            add(one["machine"], row, one["shift"], one["at"])
     for row in jobs:
-        add(here, row, 0)
+        add(here, row, 0, now)
     found.out, found.heard[here] = {one.id: one for one in out}, now
     began = [((here, one.thread), one.begun) for one in out]
     began += [(job.giver, job.begun + job.when - job.ended) for job in found.jobs.values() if job.ended]
@@ -1356,15 +1437,48 @@ def stands(one: Out, found: World, now: float) -> str:
     return f"running for {for_}{lately}"
 
 
-def listed(state: Path, mine: Address, now: float) -> tuple[list[tuple[Out, str]], list[Job], World]:
+class Observation(NamedTuple):
+    stands: str
+    observed_at: float | None
+    age_s: float | None
+
+
+def elapsed(seconds: float) -> str:
+    minutes, rest = divmod(max(0, int(seconds)), 60)
+    hours, minutes = divmod(minutes, 60)
+    return " ".join(f"{n} {unit}" for n, unit in ((hours, "h"), (minutes, "min"), (rest, "s")) if n) or "0 s"
+
+
+def _observed(one: Out, found: World, now: float) -> Observation:
+    job = found.jobs.get(one.id)
+    at = found.observed.get(one.id)
+    if at is None or found.unreached.get(one.place, (0, ""))[0] > at:
+        found.complete = False
+    if at is None and not one.sure:
+        return Observation(f"out for {elapsed(now - one.begun)}. Nobody knows whether it began", None, None)
+    at = one.sure if at is None else at
+    age = max(0.0, now - at)
+    ago = f"{elapsed(age)} ago"
+    if not job:
+        what = f"no record when checked {ago}" if one.id in found.none else f"start acknowledged {ago}"
+        return Observation(f"{what}. No result yet", at, age)
+    if job.waits:
+        waited = elapsed(at - (job.waits + job.when))
+        what = f"last seen waiting for room {ago} ({waited} waiting): {job.why}"
+    else:
+        what = f"last seen running {ago}, {elapsed(at - one.begun)} after handoff"
+    return Observation(what, at, age)
+
+
+def listed(state: Path, mine: Address, now: float) -> tuple[list[tuple[Out, Observation]], list[Job], World]:
     settle(state, now)
-    found = world(state, mine[0], now)
+    found = world(state, mine[0], now, listing=True)
     back = [job for job in found.jobs.values() if job.ended and (found.giver(job) == mine or found.has_read(job.id, mine))]
     back.sort(key=lambda job: -job.when)
     ids = {job.id for job in back}
     still = [one for one in found.out.values() if found.giver(one) == mine and one.id not in ids and not one.over and not found.told(one.id)]
     still.sort(key=lambda one: one.begun)
-    return [(one, stands(one, found, now)) for one in still], back, found
+    return [(one, _observed(one, found, now)) for one in still], back, found
 
 
 def pick(state: Path, mine: Address, name: str, now: float, *, showing: bool = False) -> tuple[str, str]:
