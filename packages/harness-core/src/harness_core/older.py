@@ -20,6 +20,7 @@ from harness_core import (
     paths,
     pieces,
     readings,
+    threads,
     work,
 )
 from harness_core.errors import HarnessError
@@ -308,6 +309,24 @@ def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[
                 found[id_(key)] = form(row)
         return found
 
+    def number(value: str) -> str:
+        if not re.fullmatch("[a-f0-9]{8}", value):
+            raise ValueError("invalid finding number")
+        return value
+
+    def notice(row: Any) -> list[Any]:
+        alias, item, filed, repo, ticket, observed, at, weight, evidence, order = row
+        if not (
+            threads.TICKET.fullmatch(filed)
+            and (ticket == "" or threads.TICKET.fullmatch(ticket))
+            and weight in WEIGHTS
+            and re.fullmatch("[a-f0-9]{16}", observed)
+            and re.fullmatch("[a-f0-9]{16}", evidence)
+            and (order == "" or re.fullmatch("[a-f0-9]{16}", order))
+        ):
+            raise ValueError("invalid finding notice")
+        return [number(alias), number(item), filed, id_(repo) if repo != "" else "", ticket, observed, time_(at), weight, evidence, order]
+
     board: Row = said.get("board") or {}
     return {
         "out": each("out", one),
@@ -316,6 +335,8 @@ def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[
             "list": board.get("list") is True,
             **({"turn": int(time_(board["turn"]))} if "turn" in board else {}),
             **({"had": each("had", time_, board)} if "had" in board else {}),
+            "pending": each("pending", notice, board) if isinstance(board.get("pending"), dict) else {},
+            "sent": each("sent", number, board) if isinstance(board.get("sent"), dict) else {},
             "open": each("open", open__, board),
             "separate": each("separate", texts(64), board),
             "who": each("who", address, board),
@@ -349,7 +370,11 @@ def everywhere(state: Path) -> Row:
     if has_list():
         noted = writes(state)
         trouble = [f"The known faults don't reach their tickets: {why}"] if (why := noted.get("trouble")) else []
-        board = {"list": True, "turn": int(noted.get("turn") or 0), **{name: noted.get(name, {}) for name in ("had", "open", "who", "past", "separate")}}
+        board = {
+            "list": True,
+            "turn": int(noted.get("turn") or 0),
+            **{name: noted.get(name, {}) for name in ("had", "open", "who", "past", "separate", "pending", "sent")},
+        }
     return {"out": own["out"], "live": own["live"].get("of", {}), "board": board, "trouble": trouble}
 
 
