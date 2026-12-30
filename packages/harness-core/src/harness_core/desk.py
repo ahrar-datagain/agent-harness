@@ -10,7 +10,7 @@ import time
 import zlib
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cache
@@ -26,6 +26,7 @@ from harness_core.neighbours import Row, since
 from harness_core.threads import Address
 
 if TYPE_CHECKING:
+    from harness_core import live, older_git, running
     from harness_core.who_hears import Hears
 
 WORD: Final = "word"
@@ -1799,6 +1800,160 @@ def landed(state: Path, lines: Collection[Line], now: float) -> None:
     _set(state, [(x.key, 0.0, x.at, LANDED, now) for x in lines])
 
 
+def _landing_check(line: Line, seen: float, at: float) -> str:
+    return key(line.short, f"{line.tip} {float(seen)} {float(at)}")
+
+
+def _release_check(state: Path, repo: Path, identity: str, runs: running.Runs) -> str:
+    from harness_core import change_page, paths
+
+    if not runs.history_only:
+        native, _ = change_page.histories(paths.resolve(state_dir=str(state)), repo, identity)
+        with suppress(OSError):
+            info = native.stat()
+            return key(f"{info.st_ino} {info.st_mtime_ns}", f"{runs.at} {runs.versions}")
+    return ""
+
+
+def _releases(history: Sequence[live.Run], runs: running.Runs, positions: Mapping[str, int], now: float) -> dict[float, tuple[str, float]]:
+    from harness_core import live
+
+    if not history or history[-1].ended != runs.at or runs.versions != ((history[0].old, 0.0), *((one.new, one.seen_at) for one in history)):
+        return {}
+    observed: dict[float, tuple[str, float]] = {}
+    following, until = "", math.nextafter(now, math.inf)
+    for one in reversed(history):
+        if one.state != live.LIVE or one.unsure or not 0 < one.at <= one.seen_at <= one.ended < until:
+            return {}
+        if (following and one.new != following) or positions.get(one.old, -1) <= positions.get(one.new, math.inf):
+            return {}
+        if one.away or one.outstanding or one.diverged or one.missed or (one.was.keys() | set(one.had)) - one.places.keys():
+            return {}
+        if set(one.places.values()) - {one.new} or set(one.was.values()) - {one.old}:
+            return {}
+        observed[one.ended] = one.new, until
+        following, until = one.old, one.seen_at
+    return observed
+
+
+def _after_release(repo: Path, missed: Mapping[Line, Mark], observed: Mapping[float, tuple[str, float]], positions: Mapping[str, int]) -> set[Line]:
+    from harness_core import older_git, parity
+    from harness_core.leak.repository import lines
+
+    wanted = {x: observed[m.seen][0] for x, m in missed.items() if m.said == LIVE and m.seen in observed and m.first < observed[m.seen][1]}
+    if not wanted:
+        return set()
+    raw = parity.read(repo, "rev-list", "--no-walk", "--parents", "--stdin", data=lines([x.tip for x in wanted]))
+    parents = {tip: rest for tip, *rest in map(str.split, raw.decode().splitlines())}
+    wanted = {x: base for x, base in wanted.items() if parents.get(x.tip) == [base]}
+    names = older_git.files_of(repo, {x.tip for x in wanted})
+    changed: dict[str, int] = {}
+    depth = max((positions[base] for x, base in wanted.items() if names.get(x.tip)), default=0)
+    if depth:
+        later = older_git.line_of(repo, next(iter(positions)), depth)
+        if len(later) != depth:
+            return set()
+        for n, (oid, _, paths) in enumerate(later):
+            if positions.get(oid) != n:
+                return set()
+            for path in paths:
+                changed.setdefault(path, n)
+    return {x for x, base in wanted.items() if names.get(x.tip) and all(changed.get(p, depth) >= positions[base] for p in names[x.tip])}
+
+
+def _reported(db: sqlite3.Connection, here: str, identity: str, remote: Mapping[Line, Mark]) -> set[Line]:
+    from harness_core import neighbours_list
+
+    now = time.time()
+    refused = migration_view.kept(db, "refused").get("refused", {})
+    heard = dict(db.execute("SELECT id, heard FROM machines"))
+    current: dict[tuple[Address, str, float, str], float] = {}
+    closed = set[str]()
+    origins = {x.sender[0] for x in remote}
+    keys = {x.key for x in remote}
+    for part in neighbours_list.parts(db, neighbours_list.THREADS):
+        machine, said = part.machine, part.said
+        if machine == here:
+            continue
+        marks = said["desk"].get("marks", {})
+        closed.update(k for k in keys & marks.keys() if marks[k][1])
+        if machine not in origins or said["trouble"] or NO_DESK in said["unread"] or "threads" in refused.get(machine, {}):
+            continue
+        at = said["made"] + part.shift
+        if not now - neighbours.SILENT_S <= at <= now or heard.get(machine, 0) < now - neighbours.SILENT_S:
+            continue
+        origin = World(here, now)
+        _add(origin, machine, said["desk"], part.shift)
+        for line in origin.lines:
+            own = origin.mark(_itself(line))
+            if line.ready and own.said == identity and own.seen > own.over and line.sender[1] not in said["moved"]:
+                current[line.sender, line.unit, line.at, line.tip] = at
+    return {x for x, mark in remote.items() if x.key not in closed and current.get((x.sender, x.unit, x.at, x.tip), 0) >= mark.first}
+
+
+def _unlanded(
+    state: Path,
+    repo: Path,
+    identity: str,
+    head: older_git.Version,
+    record: Row,
+    missed: Mapping[Line, Mark],
+    found: World,
+    runs: running.Runs,
+    positions: Mapping[str, int],
+) -> None:
+    from harness_core import files, landing, live, older_git, own_changes, parity, paths, running, who_has
+
+    if parity.history_cut(repo) or own_changes.identity(repo) != identity:
+        return
+    config = paths.resolve(state_dir=str(state))
+    source = landing.of(config, repo)
+    if not source.ref or isinstance(source, landing.Pulls) or not live.goes_by_itself(source.how):
+        return
+    candidates = {x for x, m in missed.items() if m.said == LANDED}
+    history = list[live.Run]()
+    native = bool(source.how.seen) and not (source.how.staging or source.how.via)
+    if len(candidates) < len(missed) and native:
+        history = live.runs(config, repo)
+        candidates.update(_after_release(repo, missed, _releases(history, runs, positions, found.at), positions))
+    if not candidates:
+        return
+    with ExitStack() as stack:
+        stack.enter_context(files.exclusive_lock(source.folder / "landing.lock", timeout_s=0))
+        if native:
+            stack.enter_context(files.exclusive_lock(source.folder / "runs.lock", timeout_s=0))
+        remote = {x: missed[x] for x in candidates if x.sender[0] != found.here}
+        if remote:
+            peers = stack.enter_context(neighbours.writing(state, HOOK_S))
+            candidates.difference_update(remote.keys() - _reported(peers, found.here, identity, remote))
+        if not candidates:
+            return
+        db = stack.enter_context(writing(state, HOOK_S))
+        latest = landing.of(config, repo)
+        if latest.how != source.how or latest.kept != record or not live.mine(config, latest.how):
+            return
+        if history and live.runs(config, repo) != history:
+            return
+        if any(missed[x].said == LANDED for x in candidates) and running.of(state, repo, older_git.Version(""), identity=identity) != runs:
+            return
+        if who_has.commits_of(repo, [source.ref, head.ref]) != [head.tip, head.tip]:
+            return
+        rows = [(x.sender[1], x.unit, x.tip, x.at, _itself(x), x.key, m.seen, m.first, m.said, x in remote) for x, m in missed.items() if x in candidates]
+        db.execute(
+            """DELETE FROM desk_marks WHERE what IN (
+                 SELECT m.what FROM json_each(?) j
+                 LEFT JOIN desk_lines l ON l.thread = j.value ->> 0 AND l.unit = j.value ->> 1
+                 LEFT JOIN desk_marks own ON own.what = j.value ->> 4
+                 JOIN desk_marks m ON m.what = j.value ->> 5 AND m.said = j.value ->> 8
+                 WHERE m.over = j.value ->> 3 AND m.seen = j.value ->> 6 AND m.at = j.value ->> 7
+                   AND CASE WHEN j.value ->> 9 THEN l.thread IS NULL AND own.what IS NULL
+                            ELSE l.ready AND l.tip = j.value ->> 2 AND l.at = m.over AND own.said = ?
+                                 AND (m.said = ? OR own.seen > own.over) END
+            )""",
+            (json.dumps(rows), identity, LANDED),
+        )
+
+
 def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> Row:
     from harness_core import landing, older_git, parity, running, who_has
 
@@ -1820,17 +1975,42 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         repo = Path(git).parent if Path(git).name == ".git" else Path(git)
         runs = running.of(state, repo, older_git.Version(""), identity=about["id"]) if mine or said_ else None
         gone = [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]
-        came = cast(dict[str, str], lands.get(about["id"], {}).get("came_as", {}))
-        begins = lands.get(about["id"], {}).get("since", math.inf)
+        record = lands.get(about["id"], {})
+        came = cast(dict[str, str], record.get("came_as", {}))
+        begins = record.get("since", math.inf)
         heads = [*about["lines"], *([runs.tip] if runs and runs.sees else []), *[*came.values()][-1:]]
         at, known = seen.get(git, ([], []))
-        checked = mine.keys() & set(known) if at == heads else set[str]()
+        inferred: dict[str, str] = {}
+        release = ""
+        if found.here and record and runs and runs.sees and runs.tip:
+            release = _release_check(state, repo, about["id"], runs)
+            returned = {*record.get("back", {}), *record.get("replaced", ())}
+            for name, x in mine.items():
+                mark = found.mark(x.key)
+                if x.said < begins or mark.over != x.at or not 0 < mark.seen <= runs.at or repo_of(found, x) != about["id"] or x.tip in returned:
+                    continue
+                if mark.said == LANDED and x.sender[0] == found.here:
+                    inferred[name] = _landing_check(x, mark.seen, mark.first)
+                elif mark.said == LIVE and release and mark.seen <= mark.first:
+                    machine = x.sender[0]
+                    if machine != found.here:
+                        heard = found.told.get(machine, ("", 0))[1]
+                        if heard < mark.first or heard < found.at - neighbours.SILENT_S or found.machines.get(machine) or machine in found.lost:
+                            continue
+                    inferred[name] = key(release, _landing_check(x, mark.seen, mark.first))
+        prior = set(known) if at == heads else set[str]()
+        checked = {name for name in mine if inferred.get(name, name) in prior}
         new = sorted((x for id_, x in mine.items() if id_ not in checked), key=lambda x: x.when, reverse=True)[:40]
-        result = [heads, sorted(checked | {x.short for x in new})]
+        checked.update(x.short for x in new)
+
+        def result() -> tuple[list[list[str]], list[str]]:
+            return [heads, sorted(checked | {inferred[name] for name in inferred.keys() & checked})], gone
+
         full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}
-        if not runs or not any(full.values()) or not (live := older_git.version(repo).tip):
-            return result, gone
-        itself = {*parity.read(repo, "rev-list", "--first-parent", live).decode().split()}
+        if not runs or not any(full.values()) or not (published := older_git.version(repo)).tip:
+            return result()
+        live = published.tip
+        itself = {oid: n for n, oid in enumerate(parity.read(repo, "rev-list", "--first-parent", live).decode().split())}
         said_new = {x for x in full if found.mark(_itself(x)).said}
         squashed = [oid for oid in full.values() if came.get(oid)]
         here = dict(zip(squashed, who_has.commits_of(repo, [came[oid] for oid in squashed]), strict=True)) if squashed else {}
@@ -1843,14 +2023,24 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         there = {oid for oid in there if not running.taken_back(repo, oid, version)}
         back = {oid for oid in on - there if running.taken_back(repo, oid, live)}
         rows, when = list[_Row](), running.looked(runs, live)
+        missed = dict[Line, Mark]()
         for x, oid in full.items():
             mark = found.mark(x.key)
             before = mark.said if mark.over >= x.at else ""
             said = LIVE if sees and oid in there else BACK if oid in back else LANDED if oid in on else ""
             if said and said != before and (when >= mark.seen if before else said != BACK):
                 rows.append((x.key, when, x.at, said, now))
+                if said == LANDED and when and x.said >= begins and x.sender[0] == found.here:
+                    inferred[x.short] = _landing_check(x, when, now)
+                elif said == LIVE and when and x.said >= begins and release:
+                    inferred[x.short] = key(release, _landing_check(x, when, now))
+            elif not said and x.short in inferred and oid == x.tip and not found.dropped(x):
+                if oid not in came and oid not in record.get("merged", ()) and oid not in record.get("numbers", {}):
+                    missed[x] = mark
         _set(state, rows)
-        return result, gone
+        if missed and runs.tip in itself and record.get("watch", live) in itself and live in about["lines"]:
+            _unlanded(state, repo, about["id"], published, record, missed, found, runs, itself)
+        return result()
 
     now_: Row = {git: seen[git] for git in repos if git in seen}
     gone: list[str] = []
