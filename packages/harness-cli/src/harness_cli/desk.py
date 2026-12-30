@@ -552,6 +552,16 @@ def _take(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
 def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
     world, had, known = desk.world(state, mine[0]), set[Address](), True
     old = world.typed(desk.address(opts.at or mine[0], opts.thread))
+    if opts.keep is not None:
+        choices = desk.reconcile(state, world, mine, old, opts.keep)
+        if opts.keep:
+            machine, thread = choices[opts.keep]
+            head = f"{thread} on {machine} keeps the handover of {old[1]}. Both claims remain recorded."
+            return {"ok": True, "kept": choices[opts.keep], "said": head}, [head]
+        out = ["Two threads accepted this handover. Nothing changed. Confirm only the authorized recipient."]
+        for token, (machine, thread) in choices.items():
+            out.append(f"{thread} on {machine} — harness desk take-over {old[1]} --at {old[0]} --keep {token}")
+        return {"ok": True, "choices": choices}, out
     if opts.thread == "project":
         name, repos, unread = desk.project_there(mine, now)
         had = desk.leads(state, world, mine, repos, now)
@@ -852,6 +862,9 @@ def run(argv: Sequence[str]) -> int:
     over = sub.add_parser("take-over", allow_abbrev=False, help="lead in the place of another thread")
     over.add_argument("thread", metavar="THREAD")
     over.add_argument("--at", default="", metavar="MACHINE", help="its name or environment ID")
+    over.add_argument(
+        "--keep", nargs="?", const="", metavar="CHOICE", help="as project lead, inspect competing captain handovers or confirm the exact choice shown"
+    )
     yours = sub.add_parser("mine", allow_abbrev=False, help="preview eligible writers here, or name specific writers by ID")
     yours.add_argument(
         "names",

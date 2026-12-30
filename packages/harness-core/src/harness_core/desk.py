@@ -38,6 +38,8 @@ PARTS: Final = {"machines": "machines, room, disks, commits, notes, hooks and th
 ONCE: Final = "once"
 NOTE: Final = " (note)"
 FOLLOW: Final = "follow"
+HANDOVER: Final = "handover:"
+RETURNED: Final = HANDOVER + "returned:"
 LED: Final = "led:"
 HARNESS: Final[Address] = (PART, "b5d46474bfecf005c02371c2482df0486f8a4d52")
 LEADS: Final = "harness desk take-over project"
@@ -336,6 +338,9 @@ class World:
     told: dict[str, tuple[str, float]] = field(default_factory=dict[str, tuple[str, float]])
     listed_before_silence: dict[str, float] = field(default_factory=dict[str, float])
     thread_versions: set[tuple[str, int, float]] = field(default_factory=set[tuple[str, int, float]])
+    claimed_at: dict[tuple[Address, Address], float] = field(default_factory=dict[tuple[Address, Address], float])
+    decisions: dict[str, set[tuple[Address, str]]] = field(default_factory=dict[str, set[tuple[Address, str]]])
+    returned: dict[str, tuple[Address, str]] = field(default_factory=dict[str, tuple[Address, str]])
 
     def now(self, address: Address) -> Address:
         from harness_core import who_hears
@@ -498,13 +503,13 @@ class World:
         return [*newest.values()], [ask for ask in asks if not ask.over and ask.kind in KINDS]
 
     def on(self, one: Line | Ask, lead: Address) -> bool:
-        if not lead[1]:
-            from harness_core import who_hears
+        from harness_core import who_hears
 
+        if not lead[1]:
             return who_hears.nobody_yet(self, one)
         if self.now(one.sender) == lead:
             return False
-        return self.now(one.lead) == lead or self.hears(one).whom == lead
+        return self.now(who_hears.recipient(self, one)) == lead or self.hears(one).whom == lead
 
     def of(self, lead: Address) -> tuple[list[Line], list[Ask]]:
         reports = map(self._after_landing, self.latest(lead))
@@ -674,6 +679,14 @@ def _known(ask: Ask, kinds: Collection[str], usual: str) -> Ask:
     return ask if ask.kind in kinds else ask._replace(kind=usual, called=ask.kind)
 
 
+def claim_id(source: Address, target: Address, at: float) -> str:
+    return key("handover", json.dumps([source, target, at]))
+
+
+def pending_handover(who: Address) -> bool:
+    return not who[1] and who[0].startswith(HANDOVER)
+
+
 def _add(world: World, machine: str, said: Row, shift: float) -> None:
     def address(joined: str) -> Address:
         return neighbours.address(joined)
@@ -714,12 +727,23 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
             if machine == world.here:
                 world.local_words[word] = old
         else:
-            world.heirs.append((when + shift, address(old), address(new)))
+            source, target = address(old), address(new)
+            world.heirs.append((when + shift, source, target))
+            if source[0] != PART and target[0] == machine:
+                world.claimed_at[source, target] = when
     for when, thread, to in said.get("past", ()):
         world.past.append((when + shift, (machine, thread), address(to)))
     for when, thread, to in said.get("spoke", ()):
         world.reported.append((when + shift, (machine, thread), address(to), when))
     for what, (seen, over, text, first) in said.get("marks", {}).items():
+        if what.startswith(HANDOVER):
+            by, _, answer = text.partition(" ")
+            if what.startswith(RETURNED):
+                if by and seen == over == first and over:
+                    world.returned[what.removeprefix(RETURNED)] = (machine, by), answer
+            else:
+                world.decisions.setdefault(what, set()).add(((machine, by), answer if seen == over == first and over else ""))
+            continue
         if what.startswith(GOES):
             seen, over = seen + shift, over + shift
         last = world.mark(what)
@@ -1145,6 +1169,8 @@ def world(state: Path, here: str, wait: float = 1, *, discovered: bool = False, 
             return found
     else:
         who_hears.bring(found)
+    for old in who_hears.disputes(found):
+        found.moved[old] = found.now(old)
     _pieces(state, found, wait)
     if not prompt:
         _rests(found)
@@ -1196,6 +1222,8 @@ def glimpse(state: Path, here: str) -> World:
 
 
 def for_prompt(state: Path, mine: Address) -> World | None:
+    from harness_core import who_hears
+
     me = "\t".join(mine)
     with migration_view.opened(store(state), 0) as local:
         heirs = (
@@ -1240,6 +1268,9 @@ def for_prompt(state: Path, mine: Address) -> World | None:
             found.listed[machine] = heard
     _local_projects(found)
     found.moves = found.moved.copy()
+    repos = set(found.repos.get(mine, ()))
+    if any(mine in case.choices.values() or not repos.isdisjoint(found.repos.get(old, ())) for old, case in who_hears.disputes(found).items()):
+        return world(state, mine[0], HOOK_S)
     for line in found.lines:
         who = found.now(line.sender)
         if not line.note and (who not in found.last_line or line.updated > found.last_line[who].updated):
@@ -1738,7 +1769,7 @@ def _put(db: sqlite3.Connection, rows: Collection[_Row]) -> None:
         (json.dumps(list(rows)),),
     )
     old = max(row[4] for row in rows) - PAST_S - OVER_S
-    db.execute("DELETE FROM desk_marks WHERE at < ?", (old,))
+    db.execute("DELETE FROM desk_marks WHERE at < ? AND what NOT GLOB ?", (old, HANDOVER + "*"))
 
 
 def _set(state: Path, rows: Collection[_Row], wait: float = 5) -> None:
@@ -2187,6 +2218,8 @@ def project_there(mine: Address, now: float) -> tuple[str, set[str], list[str]]:
 def leads(state: Path, world_: World, mine: Address, parts: Collection[str], now: float) -> set[Address]:
     its = [(PART, one) for one in parts]
     had = {who for one in its if (who := world_.now(one)) != one}
+    if any(map(pending_handover, had)):
+        raise No("desk_conflict", "This project has disputed leadership. An independent owner designation is needed.")
     if had == {mine} and all(world_.now(one) == mine for one in its):
         raise No("desk_yours", "You lead that already.")
     with writing(state) as db:
@@ -2216,6 +2249,9 @@ def take_over(state: Path, world_: World, mine: Address, old: Address, now: floa
     old = threads.follow(world_.moves, named)
     if (owner := world_.now(named)) == mine:
         raise No("desk_yours", "That is your own desk already.")
+    former = world_.now(mine)
+    if pending_handover(owner) or pending_handover(former):
+        raise No("desk_conflict", "This handover is disputed. Use take-over with --keep to inspect the claims.")
     if owner != old:
         raise No("desk_heir", "That desk has already been handed over. Check who leads now before requesting another handover.")
     known = old in world_.states or any(world_.of(old))
@@ -2226,12 +2262,106 @@ def take_over(state: Path, world_: World, mine: Address, old: Address, now: floa
     with writing(state) as db:
         if not _still_leads(state, db, world_, named, old):
             raise No("desk_changed", "That desk changed during the handover. Check who leads now.")
+        if former == old:
+            returned = [
+                (RETURNED + claim_id(source, target, at), f"{mine[1]} {key(*target)}")
+                for (source, target), at in world_.claimed_at.items()
+                if threads.follow(world_.moves, source) == mine
+            ]
+            db.execute(
+                """INSERT OR IGNORE INTO desk_marks(what,seen,over,said,first,at)
+                   SELECT value ->> 0, ?1, ?1, value ->> 1, ?1, ?1 FROM json_each(?2)""",
+                (now, json.dumps(returned)),
+            )
         db.execute(
             "INSERT OR REPLACE INTO desk_heirs(old, new, at) VALUES(?, ?, ?)",
             ("\t".join(old), "\t".join(mine), now),
         )
         db.execute("DELETE FROM desk_told WHERE thread = ? AND what LIKE 'heir:%'", (mine[1],))
     return known
+
+
+def _can_decide(world_: World, mine: Address, old: Address, candidates: Collection[Address]) -> bool:
+    from harness_core import who_hears
+
+    repos = set(world_.repos.get(old, ()))
+    if not repos or mine in (old, *candidates) or world_.trouble or world_.states.get(mine) not in WORKS:
+        return False
+    title = world_.titles.get(old, ("", 0))[0]
+    if not title.casefold().startswith("captain · ") or not who_hears.subject_name(title.partition(" · ")[2]):
+        return False
+    if world_.now(mine) != mine or who_hears.leads(world_, old) != mine or world_.now(world_.led.get(old, NOBODY)) != mine:
+        return False
+    parts = {(PART, repo) for repo in repos}
+    if any(not is_project(part) or world_.now(part) != mine for part in parts):
+        return False
+    if any(world_.now(lead) != mine for _, part, lead in world_.heirs if part in parts):
+        return False
+    for who in (mine, old, *candidates):
+        machine = who[0]
+        if (
+            set(world_.repos.get(who, ())) != repos
+            or who not in world_.states
+            or who in world_.children
+            or who in world_.moving
+            or who in world_.queue_held
+            or who in world_.done
+            or world_.states[who] in threads.BY_HAND
+            or machine in world_.unread
+            or machine in world_.lost
+            or machine in world_.unseen
+            or world_.machines.get(machine, "unknown")
+            or not 0 <= time.time() - world_.told.get(machine, ("", 0))[1] <= neighbours.SILENT_S
+        ):
+            return False
+    return all(world_.now(who) == who for who in candidates)
+
+
+def reconcile(state: Path, world_: World, mine: Address, named: Address, keep: str) -> dict[str, Address]:
+    from harness_core import review_successor, who_hears
+
+    changed = No("desk_changed", "The handover evidence changed or is incomplete. Check the claims again.")
+    denied = No("desk_conflict", "The handover remains pending. Only the verified project lead can settle a captain’s handover.")
+    old = threads.follow(world_.moves, named)
+    case = who_hears.disputes(world_).get(old)
+    if not case:
+        raise No("desk_no_conflict", "There are no competing handovers of that thread here.")
+    if any(world_.now(part) == (case.name, "") for _, part, _ in world_.heirs if is_project(part)):
+        raise No("desk_conflict", "Project leadership is disputed. An independent owner designation is needed. Neither claimant can decide.")
+    if not case.complete or not who_hears.fresh(world_) or who_hears.disputes(world_).get(old) != case:
+        raise changed
+    if not _can_decide(world_, mine, old, case.choices.values()):
+        raise denied
+    if case.name in world_.decisions and not case.chosen:
+        raise changed
+    if not keep:
+        if case.chosen:
+            raise No("desk_decided", "This handover has already been settled.")
+        return case.choices
+    if keep not in case.choices:
+        raise changed
+    if not (command := review_successor.command_origin(mine, "take-over")):
+        raise denied
+    if case.chosen == case.choices[keep]:
+        return {keep: case.choices[keep]}
+    if case.name in world_.decisions:
+        raise No("desk_decided", "A different or incomplete decision is already recorded. Nothing changed.")
+    with writing(state) as db:
+        current = world(state, mine[0])
+        if (
+            not who_hears.fresh(current)
+            or who_hears.disputes(current).get(old) != case
+            or case.name in current.decisions
+            or not _can_decide(current, mine, old, case.choices.values())
+            or review_successor.command_origin(mine, "take-over") != command
+        ):
+            raise changed
+        now = time.time()
+        receipt = key(mine[1], command)
+        said = f"{mine[1]} {keep} {receipt} {case.confirmation(mine, keep, receipt)}"
+        db.execute("INSERT INTO desk_marks(what,seen,over,said,first,at) VALUES (?,?,?,?,?,?)", (case.name, now, now, said, now, now))
+    spread(state, now)
+    return {keep: case.choices[keep]}
 
 
 def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Collection[Address], now: float) -> dict[Address, list[str]]:
@@ -2855,6 +2985,8 @@ def took_over(state: Path, since: Mapping[str, float]) -> set[str]:
 
 
 def heir_of(mine: Address, heir: Address) -> str:
+    if pending_handover(heir):
+        return "This handover is disputed. Neither claim has been confirmed."
     other = f" --at {heir[0]}" if heir[0] != mine[0] else ""
     return f"Thread {heir[1]} leads in your place now. To lead again yourself: `harness desk take-over {heir[1]}{other}`."
 
