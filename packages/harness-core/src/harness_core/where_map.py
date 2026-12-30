@@ -10,7 +10,7 @@ from typing import Final, NamedTuple, cast
 
 from harness_core import calm_git, reach, screen, where_facts, where_says
 
-FORM: Final = 9
+FORM: Final = 10
 SAID: Final = 4000
 _WORN: Final = 1.25
 _TOGETHER: Final = 30
@@ -26,7 +26,7 @@ CREATE INDEX places_last ON places(last, file);
 CREATE TABLE names(id INTEGER PRIMARY KEY, name TEXT UNIQUE, defined INT DEFAULT 0, used INT DEFAULT 0);
 CREATE TABLE uses(name INT, place INT, PRIMARY KEY(name, place)) WITHOUT ROWID;
 CREATE INDEX uses_place ON uses(place);
-CREATE TABLE through(place INT, name INT, of INT, via TEXT, PRIMARY KEY(place, name, of)) WITHOUT ROWID;
+CREATE TABLE through(place INT, name INT, of INT, via TEXT, parent INT, source TEXT, PRIMARY KEY(place, name, of, via, parent, source)) WITHOUT ROWID;
 CREATE INDEX loads ON through(of, place) WHERE name = 0;
 CREATE TABLE weak(place INT, name INT, PRIMARY KEY(place, name)) WITHOUT ROWID;
 CREATE TABLE does(place INT, what TEXT, name TEXT, more TEXT, PRIMARY KEY(place, what, name, more)) WITHOUT ROWID;
@@ -147,13 +147,20 @@ def replace(
     return many
 
 
+class _Binding(NamedTuple):
+    of: str
+    via: str = "*"
+    parent: str = ""
+    source: str = "*"
+
+
 class _Place(NamedTuple):
     name: str
     a: int
     b: int
     source: str
     names: frozenset[str]
-    through: frozenset[tuple[str, str]]
+    through: frozenset[tuple[str, _Binding]]
     weak: frozenset[str]
     facts: frozenset[where_facts.Fact]
     words: str
@@ -162,10 +169,9 @@ class _Place(NamedTuple):
 class _File(NamedTuple):
     lines: int
     exports: str
-    brings: frozenset[tuple[str, str]]
+    brings: frozenset[tuple[str, str, str]]
     places: tuple[_Place, ...]
     alone: frozenset[where_facts.Fact]
-    via: frozenset[tuple[str, str]]
 
 
 class _Refs(NamedTuple):
@@ -174,7 +180,7 @@ class _Refs(NamedTuple):
     hidden: set[str]
 
 
-def _python_refs(path: str, text: str, whole: reach.File, via: dict[str, str]) -> dict[str, _Refs]:
+def _python_refs(path: str, text: str, whole: reach.File, bindings: dict[str, _Binding]) -> dict[str, _Refs]:
     import ast
     import symtable
 
@@ -196,17 +202,25 @@ def _python_refs(path: str, text: str, whole: reach.File, via: dict[str, str]) -
                 else:
                     local[name].add(symbol.get_name())
     refs = {place.name: _Refs(set(), set(), local[place.name] - visible[place.name]) for place, _ in whole.places}
-    modules = set[str]()
+    exports = refs.get("__all__")
     for statement in tree.body:
-        if isinstance(statement, ast.ImportFrom) and statement.module and not statement.level:
-            modules.add(statement.module)
-            modules.update(f"{statement.module}.{a.name}" for a in statement.names if a.name != "*")
+        if isinstance(statement, ast.ImportFrom):
+            root = "/".join(("", *path.split("/")[: -statement.level])) if statement.level else "*"
+            module = (statement.module or "").replace(".", "/")
+            source = f"{root}/{module}" if module else root
+            for alias in statement.names:
+                if alias.name != "*":
+                    bindings[alias.asname or alias.name] = _Binding(alias.name, f"{source}/{alias.name}.py*", source.rpartition("/")[2], f"{source}.py*")
         elif isinstance(statement, ast.Import):
-            modules.update(a.name for a in statement.names)
-    for module in modules:
-        short = module.rpartition(".")[2]
-        via[short] = "*" if short in via or short == module else f"*/{module.replace('.', '/')}.py*"
-    aliases = {a.asname: a.name for s in tree.body if isinstance(s, ast.ImportFrom) for a in s.names if a.asname}
+            for alias in statement.names:
+                module = alias.name if alias.asname else alias.name.partition(".")[0]
+                bindings[alias.asname or module] = _Binding(module.rpartition(".")[2], f"*/{module.replace('.', '/')}.py*")
+        elif exports and isinstance(statement, (ast.Assign, ast.AnnAssign)) and isinstance(statement.value, (ast.List, ast.Tuple)):
+            targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+            if any(isinstance(t, ast.Name) and t.id == "__all__" for t in targets):
+                exports.plain.update(e.value for e in statement.value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str))
+    if exports:
+        exports.plain.intersection_update(refs.keys() | bindings.keys())
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (name := owner.get(node.lineno)) and name.rpartition(".")[2] == node.name:
             for expr in (*node.decorator_list, *node.args.defaults, *node.args.kw_defaults):
@@ -217,7 +231,7 @@ def _python_refs(path: str, text: str, whole: reach.File, via: dict[str, str]) -
         ref = refs[name]
         if isinstance(node, ast.Name):
             if isinstance(node.ctx, ast.Load) and node.id not in ref.hidden:
-                ref.plain.add(aliases.get(node.id, node.id))
+                ref.plain.add(node.id)
         else:
             ref.fields.add((node.value.id if isinstance(node.value, ast.Name) else "", node.attr))
     return refs
@@ -238,8 +252,12 @@ def _parse(path: str, text: str) -> _File:
     left = set(range(1, len(lines) + 1))
     own = {one.name for one, _ in whole.places}
     mine = stands.keys() | {name.rpartition(".")[2] for name in own}
-    via: dict[str, str] = {}
-    refs = _python_refs(path, text, whole, via) if path.lower().endswith((".py", ".pyi")) else {}
+    bindings: dict[str, _Binding] = {}
+    refs = _python_refs(path, text, whole, bindings) if path.lower().endswith((".py", ".pyi")) else {}
+    origins = {(v.of, v.parent): v.source for v in bindings.values() if v.parent}
+    brings = frozenset((name, of, origins.get((name, of), "*")) for name, of in some)
+    receivers = {m: {bindings[m]} if m in bindings else {_Binding(of) for of in modules if of} for m, modules in stands.items()}
+    aliased = {v.of for alias, v in bindings.items() if alias != v.of}
     for one, at, body, code in _bodies(path, lines, whole):
         a, b = at[0]
         left.difference_update(*(range(n, m + 1) for n, m in at))
@@ -248,38 +266,45 @@ def _parse(path: str, text: str) -> _File:
         if not ref:
             bare = reach.bare(path, body)
             ref = _Refs((set(_PLAINLY.findall(bare)) | set(_SHORT.findall(bare))) - one.local, set(_THROUGH.findall(bare)), set(one.local))
-        plain = mine & ref.plain
-        goes = {(n, of) for m, n in ref.fields if m not in ref.hidden for of in stands.get(m, ()) if of}
+        goes = {(n, of) for m, n in ref.fields if m not in ref.hidden for of in receivers.get(m, ())}
         if "getattr(" in body:
-            goes |= {(n, of) for m, n in _BY_NAME.findall(body) if m not in ref.hidden for of in stands.get(m, ()) if of}
+            goes |= {(n, of) for m, n in _BY_NAME.findall(body) if m not in ref.hidden for of in receivers.get(m, ())}
         for link in one.loads:
             members = {name for _, name in link.names}
             if link.namespace:
                 members.update(name for m, name in ref.fields if m == link.namespace)
-            goes.update((name, target) for target in link.targets() for name in members)
+            goes.update((name, _Binding(target)) for target in link.targets() for name in members)
         for alias in imported.keys() & ref.plain:
             name, targets = imported[alias]
-            goes.update((name, target) for target in targets)
+            goes.update((name, _Binding(target)) for target in targets)
         owner = one.name.rpartition(".")[0]
         for m, n in ref.fields:
             if m in ("self", "cls") and (method := f"{owner}.{n}") in own:
-                goes.add((n, method))
+                goes.add((n, _Binding(method)))
         qualified = {n for n, _ in goes}
-        for name in plain:
-            if name not in qualified and len(name) >= 4:
+        if one.name == "__all__" and refs:
+            qualified.update(ref.plain)
+        plain: set[str] = set()
+        for alias in mine & ref.plain:
+            binding = bindings.get(alias)
+            name = binding.of if binding else alias
+            plain.add(name)
+            if name not in qualified and name not in aliased and len(name) >= 4:
                 continue
-            if name in own:
-                goes.add((name, path))
+            if binding and binding.parent:
+                goes.add((name, _Binding(binding.parent, binding.source)))
+            elif name in own:
+                goes.add((name, _Binding(path)))
             else:
-                goes.update((name, of) for of in stands.get(name, ()) if of and of != name)
+                goes.update((name, _Binding(of)) for of in stands.get(name, ()) if of and of != name)
         names = (one.names - ref.hidden - mine) | plain | {n for _, n in ref.fields if n in mine} | {n for n, _ in goes}
         weak = names & mine - plain - qualified
-        goes.update(("", target) for link in one.loads for target in link.targets())
+        goes.update(("", _Binding(target)) for link in one.loads for target in link.targets())
         terms = _body_words(path, body[:60_000])
         places.append(_Place(one.name, a, b, source, names, frozenset(goes), weak, where_facts.of(path, body, some), terms))
     alone = where_facts.alone(path, "\n".join(lines[n - 1] for n in sorted(left) if lines[n - 1]))
     exports = where_says.exports({p.name: p.source for p in places if not p.name.startswith("import ")})
-    return _File(len(lines), exports, some, tuple(places), alone, frozenset(via.items()))
+    return _File(len(lines), exports, brings, tuple(places), alone)
 
 
 _KEEP_BYTES: Final = 16 * 1024 * 1024
@@ -313,9 +338,8 @@ def _take(
     rows: list[tuple[int, int, str, int, int, int, str]] = []
     uses: list[tuple[int, frozenset[str]]] = []
     known: list[tuple[int, str, str, str, int, str]] = []
-    brings: list[tuple[int, frozenset[tuple[str, str]]]] = []
-    through: list[tuple[int, str, str, str]] = []
-    via: dict[int, dict[str, str]] = {}
+    brings: list[tuple[int, frozenset[tuple[str, str, str]]]] = []
+    through: list[tuple[int, str, _Binding]] = []
     words: list[tuple[int, str, str, str]] = []
     does: list[tuple[int, str, str, str]] = []
     weak: list[tuple[int, str]] = []
@@ -335,7 +359,6 @@ def _take(
             left -= size
         known.append((file, path, reach.module(path), blob, parsed.lines, parsed.exports))
         brings.append((file, parsed.brings))
-        via[file] = dict(parsed.via)
         said_path = apart(path)
         for one in parsed.places:
             place += 1
@@ -351,7 +374,7 @@ def _take(
                 )
             )
             uses.append((place, one.names))
-            through += [(place, n, of, via[file].get(of, "*")) for n, of in one.through]
+            through += [(place, n, of) for n, of in one.through]
             weak += [(place, n) for n in one.weak]
             does += [(place, fact.what, fact.name, fact.more) for fact in one.facts]
             words.append((place, apart(one.name), said_path, one.words))
@@ -362,18 +385,18 @@ def _take(
         db,
         (
             *(n for _, names in uses for n in names),
-            *(n for _, some in brings for both in some for n in both if n),
-            *(n for _, name, of, _ in through for n in (name, of) if n),
+            *(n for _, some in brings for name, of, _ in some for n in (name, of) if n),
+            *(n for _, name, target in through for n in (name, target.of, target.parent) if n),
             *(row[2].rpartition(".")[2] for row in rows),
             *(row[2] for row in known),
         ),
     )
     db.executemany("INSERT INTO files VALUES(?,?,?,?,?,?)", [(i, path, ids[module], *rest) for i, path, module, *rest in known])
-    db.executemany("INSERT INTO brings VALUES(?,?,?,?)", [(i, ids[n], ids[of] if of else 0, via[i].get(of, "*")) for i, some in brings for n, of in some])
+    db.executemany("INSERT INTO brings VALUES(?,?,?,?)", [(i, ids[n], ids.get(of, 0), via) for i, some in brings for n, of, via in some])
     named = [(i, f, name, ids[name.rpartition(".")[2]], a, b, size, source) for i, f, name, a, b, size, source in rows]
     db.executemany("INSERT INTO places VALUES(?,?,?,?,?,?,?,?)", named)
     db.executemany("INSERT INTO uses VALUES(?,?)", sorted((ids[n], i) for i, names in uses for n in names))
-    db.executemany("INSERT INTO through VALUES(?,?,?,?)", [(i, ids[n] if n else 0, ids[of], pattern) for i, n, of, pattern in through])
+    db.executemany("INSERT INTO through VALUES(?,?,?,?,?,?)", [(i, ids.get(n, 0), ids[t.of], t.via, ids.get(t.parent, 0), t.source) for i, n, t in through])
     db.executemany("INSERT INTO weak VALUES(?,?)", [(i, ids[n]) for i, n in weak])
     db.executemany("INSERT INTO does VALUES(?,?,?,?)", does)
     db.executemany("INSERT INTO words(rowid, name, path, body) VALUES(?,?,?,?)", words)
@@ -424,13 +447,20 @@ def make(db: sqlite3.Connection, repo: Path, commit: str) -> None:
     db.execute("COMMIT")
 
 
-_FROM_B: Final = """(x.of = f.module AND '/' || replace(f.path, '/__init__.py', '.py') GLOB x.via OR x.of = (SELECT id FROM names WHERE name = f.path)
-    OR EXISTS(SELECT 1 FROM files g JOIN brings v ON v.file = g.id AND v.name = n.id AND v.of = f.module
-    WHERE g.module = x.of AND '/' || replace(g.path, '/__init__.py', '.py') GLOB x.via AND '/' || replace(f.path, '/__init__.py', '.py') GLOB v.via
-    AND NOT EXISTS(SELECT 1 FROM places o WHERE o.last = n.id AND o.file = g.id)))"""
+def _from_b(module: str, via: str, name: str) -> str:
+    return f"""({module} = f.module AND '/' || replace(f.path, '/__init__.py', '.py') GLOB {via} OR {module} = (SELECT id FROM names WHERE name = f.path)
+    OR EXISTS(SELECT 1 FROM files g JOIN brings v ON v.file = g.id AND v.name = {name} AND v.of = f.module
+    WHERE g.module = {module} AND '/' || replace(g.path, '/__init__.py', '.py') GLOB {via} AND '/' || replace(f.path, '/__init__.py', '.py') GLOB v.via
+    AND NOT EXISTS(SELECT 1 FROM places o WHERE o.last = {name} AND o.file = g.id)))"""
+
+
+_FROM_B: Final = _from_b("x.of", "x.via", "n.id")
+_CLASS: Final = _from_b("x.parent", "x.source", "x.of")
 SURE: Final = f"""(CASE WHEN EXISTS(SELECT 1 FROM through x WHERE x.place = a.id AND x.name = n.id)
 THEN EXISTS(SELECT 1 FROM through x JOIN files f ON f.id = b.file WHERE x.place = a.id AND x.name = n.id
-    AND (b.name = n.name AND {_FROM_B} OR b.name <> n.name AND a.file = b.file AND x.of = (SELECT id FROM names WHERE name = b.name)))
+    AND (b.name = n.name AND {_FROM_B} OR b.name <> n.name AND (
+        a.file = b.file AND x.of = (SELECT id FROM names WHERE name = b.name)
+        OR x.parent <> 0 AND b.name = (SELECT name FROM names WHERE id = x.of) || '.' || n.name AND {_CLASS})))
 ELSE a.file = b.file AND b.name <> n.name
 OR b.name = n.name AND NOT EXISTS(SELECT 1 FROM weak w WHERE w.place = a.id AND w.name = n.id) AND (
     a.file = b.file
