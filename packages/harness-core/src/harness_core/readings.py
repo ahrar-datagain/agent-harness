@@ -1148,6 +1148,12 @@ def _for_people(lines: list[str]) -> board.Shown:
 
 
 SHORT_FORM: Final = "short"
+REPRODUCE_FORM: Final = "short-reproduce-v1"
+REPRODUCTION: Final = (
+    "INPUT: <data or state> · ACTION: <steps> · EXPECTED: <result> · "
+    "OBSERVED: <one status word, a number with optional unit and commas between groups of three digits (2 jobs or 1,024 bytes), "
+    'HTTP <code>, exit <number>, or OUTPUT "<exact text from this run>" as one JSON string. Put this field last.>'
+)
 ORDINARY_FORM: Final = "ordinary"
 UNKNOWN_FORM: Final = "the recorded review format is unknown"
 
@@ -1155,7 +1161,9 @@ UNKNOWN_FORM: Final = "the recorded review format is unknown"
 def short_order(form: str, answer: str) -> bool | None:
     if form == "":
         return f"## {TOO_MUCH}" in answer
-    return form == SHORT_FORM if form in (SHORT_FORM, ORDINARY_FORM) else None
+    if form in (SHORT_FORM, REPRODUCE_FORM):
+        return True
+    return False if form == ORDINARY_FORM else None
 
 
 def verdict_lines(answer: str) -> tuple[list[str], list[tuple[int, re.Match[str]]]]:
@@ -1163,8 +1171,9 @@ def verdict_lines(answer: str) -> tuple[list[str], list[tuple[int, re.Match[str]
     return rows, [(n, hit) for n, row in enumerate(rows) if (hit := _VERDICT.fullmatch(row))]
 
 
-def verdict(answer: str, id_: str, tip: str, form: str = "", *, complete: bool = False) -> Verdict:
+def verdict(answer: str, id_: str, tip: str, form: str = "", *, complete: bool = False, base: str = "") -> Verdict:
     rows, hits = verdict_lines(answer)
+    reproduce_on = (base if len(hits) == 1 else "") if form == REPRODUCE_FORM else None
     hits = [(n, hit) for n, hit in hits if hit[1] == id_]
     if not hits:
         return Verdict(VOID, [], NOTHING)
@@ -1182,7 +1191,7 @@ def verdict(answer: str, id_: str, tip: str, form: str = "", *, complete: bool =
     return Verdict(
         GO if hit[2] == "GO" and not open_ else FIX,
         open_ if complete else open_[:FOUND],
-        _beside(answer, short),
+        _beside(answer, short, reproduce_on),
         shown=_for_people(answer.splitlines()[:at]),
     )
 
@@ -1191,8 +1200,15 @@ def real(short: bool, finding: str, beside: bool = False) -> bool:
     return not short or bool((_TWICE if beside else _REAL).search(finding))
 
 
-def _beside(answer: str, short: bool) -> str:
-    today, older = ([one for one in _under(answer, name) if real(short, one, True)] for name in (SAME_DAY, OLDER))
+def _beside(answer: str, short: bool, reproduce_on: str | None) -> str:
+    today = [one for one in _under(answer, SAME_DAY) if real(short, one, True)]
+    if reproduce_on is None:
+        older = [one for one in _under(answer, OLDER) if real(short, one, True)]
+    else:
+        from harness_core import older_read
+
+        report = older_read.parse(answer, reproduce_on=reproduce_on)
+        older = [f"{one.weight} {one.what} · {one.path}:{one.line}" + (f" With: {one.came}" if one.came else "") for one in report.faults if one.piece is None]
     today += _under(answer, TOO_MUCH)
     live = [threads.one_line(one.partition(" ")[2], 160) for one in older if one.startswith(WEIGHTS[0]) and not _WITH.search(one)]
     said = [
@@ -1244,7 +1260,7 @@ def children(mine: Address) -> list[Child]:
     return found
 
 
-def judged(child: Child, tip: str, here: str, form: str) -> Verdict | None:
+def judged(child: Child, tip: str, here: str, form: str, base: str = "") -> Verdict | None:
     if why := _FAILED.get(child.status):
         from harness_core import credential_text
 
@@ -1260,7 +1276,7 @@ def judged(child: Child, tip: str, here: str, form: str) -> Verdict | None:
         return Verdict(VOID, [], f"{why}: {said}" if known_ else why)
     if child.status != "completed":
         return None
-    return verdict(child.answer, child.id, tip, form)
+    return verdict(child.answer, child.id, tip, form, base=base)
 
 
 def show(state: Path, titles: Mapping[str, Verdict], now: float) -> None:
@@ -1279,7 +1295,7 @@ def show(state: Path, titles: Mapping[str, Verdict], now: float) -> None:
 
 def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tuple[str, str]]:
     with migration_view.opened(store(state)) as db:
-        ask = f"SELECT id, tip, began, state FROM readings WHERE thread = ? AND {STILL}"
+        ask = f"SELECT id, tip, began, state, reader, base FROM readings WHERE thread = ? AND {STILL}"
         waits = {row[0]: row[1:] for row in db.execute(ask, (mine[1],))} if db else {}
         issued = orders(db, waits) if db else {}
     if not waits:
@@ -1289,8 +1305,9 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
     for child in children(mine):
         if child.id not in waits:
             continue
-        tip, began, was = waits[child.id]
-        said = judged(child, tip, mine[0], issued.get(child.id, Order()).form)
+        tip, began, was, reader, base = waits[child.id]
+        bound = reader and neighbours.address(reader) == child.address
+        said = judged(child, tip, mine[0], issued.get(child.id, Order()).form, base if bound else "")
         state_, found, why, until, _ = said or Verdict(OPEN, [], "")
         if state_ != was or (said and was == OPEN) or not began:
             if said:

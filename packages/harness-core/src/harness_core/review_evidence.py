@@ -99,7 +99,7 @@ def agrees(order: Order, id_: str, answer: str, form: str = "") -> bool:
     votes = re.findall(r"VERDICT ([a-f0-9]{8}) (GO|FIX) ([a-f0-9]{40,64})", answer.replace("*", "").replace("`", ""))
     if votes != [(id_, order.state.upper(), order.tip)]:
         return False
-    verdict = readings.verdict(answer, id_, order.tip, form, complete=True)
+    verdict = readings.verdict(answer, id_, order.tip, form, complete=True, base=order.base)
     return verdict.state == order.state and recorded(verdict.found, order.findings)
 
 
@@ -232,8 +232,15 @@ def _matches(
     for section in (readings.OLDER, readings.SAME_DAY, readings.TOO_MUCH):
         due = section != readings.OLDER
         part = _targets(pieces.below(clean, section), remote)
-        for item in older_read.entries(part, due, set(), [], out=section == readings.TOO_MUCH):
-            if form == readings.SHORT_FORM and not item.out and not readings.real(True, f"{item.what} {item.day}", True):
+        reproduce = form == readings.REPRODUCE_FORM and not due
+        items = older_read.reproduced(part, order.base, []) if reproduce else older_read.entries(part, due, set(), [], out=section == readings.TOO_MUCH)
+        for item in items:
+            if (
+                not reproduce
+                and form in (readings.SHORT_FORM, readings.REPRODUCE_FORM)
+                and not item.out
+                and not readings.real(True, f"{item.what} {item.day}", True)
+            ):
                 continue
             if item.base and not (order.tip if due else order.base).startswith(item.base):
                 continue
@@ -385,6 +392,7 @@ class _Hand(NamedTuple):
     lead: str
     said: float
     folder: str
+    form: str = ""
 
 
 class _Proof(NamedTuple):
@@ -438,7 +446,7 @@ def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mappi
             rows = db.execute(query, (json.dumps(keys),)).fetchall()
     found: dict[str, _Proof] = {}
     for id_, raw in rows:
-        machine, writer, project, repo, unit, order, lead, said, folder = candidates[id_]
+        machine, writer, project, repo, unit, order, lead, said, folder, form = candidates[id_]
         if (project, repo) not in projects:
             continue
         with suppress(*readings.broken()):
@@ -448,8 +456,8 @@ def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mappi
             piece = readings.Piece(**(fields | {"folder": Path(folder)}))
             if (piece.repo, piece.base, piece.tip) != (repo, order.base, order.tip):
                 continue
-            make = reading_order if repo in reading_order.HERE_FIRST else readings
-            prompt = make.task(id_, unit, piece, readings.Step(""), called)
+            supplied = form or (readings.SHORT_FORM if repo in reading_order.HERE_FIRST else readings.ORDINARY_FORM)
+            prompt = reading_order.task(id_, unit, piece, readings.Step(""), called, form=supplied)
             earlier = ""
             before = [past[oid] for oid in piece.older if oid != piece.base and oid in past]
             if before:
@@ -466,7 +474,15 @@ def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mappi
                 prompt = f"{head} Another reader has read {previous.order.tip} of it.\n{rest}"
             origin = join((here, writer))
             same_day = ""
-            if not earlier and make is reading_order and order.state == readings.GO and order.ticket and piece.asked and "mends" not in fields:
+            if (
+                not form
+                and not earlier
+                and supplied == readings.SHORT_FORM
+                and order.state == readings.GO
+                and order.ticket
+                and piece.asked
+                and "mends" not in fields
+            ):
                 title = known[writer, project, folder]
                 parts = prompt.split("\n\n")
                 if title and len(parts) == 12:
@@ -538,7 +554,7 @@ def recover(
         if not machine or not thread.startswith(readings.OURS) or not target or target.get("environmentId", machine) != machine:
             continue
         by[machine, repo][id_] = Order(thread, tip, base, vote, began, ticket, "" if ticket else unit, target.get("projectId", ""), digest(json.loads(found)))
-        given = _Hand(machine, writer, project, repo, unit, by[machine, repo][id_], lead, said, folder)
+        given = _Hand(machine, writer, project, repo, unit, by[machine, repo][id_], lead, said, folder, form)
         past[tip] = id_, given, ended
         if machine == world.here and folder:
             folders[id_] = (project, folder)
