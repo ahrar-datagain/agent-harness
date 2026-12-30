@@ -774,12 +774,13 @@ class Starts:
     def _launches(self, key: str, row: Row, its: Rules, *, retry: bool = False) -> None:
         now = time.time()
         wish = start_provider.read(self.config, now)
-        model = row["new"]["model"]
+        model: Row = row["new"]["model"]
         if wish.required:
             if retry or model.get("instanceId") != wish.provider:
                 offer = self.offers().offers.get(row["machine"], {})
-                target = places.writer(offer, wish.provider, now, required=True)
-                model = start_provider.model(target) if target else {}
+                call: Row = {"modelSelection": model} if model.get("instanceId") == wish.provider else {}
+                target = places.writer(offer, wish.provider, now, requested=start_provider.requested(call, False), required=True)
+                model = start_provider.apply(call, target, False)["modelSelection"] if target else {}
         elif retry:
             repos = self.repos(key.rpartition("-")[0])
             model = self._model(its, leads_of(self.world, repos))
