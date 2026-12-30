@@ -814,7 +814,7 @@ def chosen(
     failed = {
         one.target["providerInstanceId"]
         for one in its.readings
-        if one.tip == piece.tip and one.state == VOID and one.why not in (GIVEN_UP, FULL, STOPPED, NEEDLESS) and not one.why.startswith(TAKEN)
+        if one.tip == piece.tip and one.state == VOID and one.why not in (GIVEN_UP, FULL, STOPPED, NEEDLESS, *TRANSIENT) and not one.why.startswith(TAKEN)
     }
     verdicts = [one for one in before if one.state in (GO, FIX)]
     latest = verdicts[-1] if verdicts else None
@@ -1073,6 +1073,9 @@ def title(id_: str, unit: str, step: Step, writer: str = "") -> str:
 
 
 NOTHING: Final = "it ended without a verdict"
+EMPTY_REPLY: Final = "its completed reply was empty"
+DISCONNECTED: Final = "it ended with an error in the connection"
+TRANSIENT: Final = (EMPTY_REPLY, DISCONNECTED)
 NAMELESS: Final = "its FIX names nothing that stops the piece"
 FULL: Final = "its account is empty"
 _LIMIT: Final = re.compile(r"\b(?:quota|(?:rate|usage) limit)\b", re.IGNORECASE)
