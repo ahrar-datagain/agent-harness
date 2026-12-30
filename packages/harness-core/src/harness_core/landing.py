@@ -307,13 +307,21 @@ def _prior_refusals(reads: readings.Known, parent: readings.Reading, older: Coll
 
 
 def to_read(
-    state: Path, reads: readings.Known, piece: readings.Piece, *, mends: dict[str, list[str]] | None = None, integration: Row | None = None
+    state: Path,
+    reads: readings.Known,
+    piece: readings.Piece,
+    *,
+    mends: dict[str, list[str]] | None = None,
+    integration: Row | None = None,
+    checking: Sequence[who_read.Word] | None = None,
 ) -> tuple[dict[str, tuple[str, ...]], set[str]]:
     root, now = piece.folder, reads.world.at
     new = {x: part for x, part in live.between(root, piece.base, piece.tip).items() if x == piece.tip or x in piece.older}
-    words, _ = who_read.known(state, now)
+    words = who_read.known(state, now)[0] if checking is None else checking
     its = Said(reads.world, reads, who_read.with_verdicts(words, reads), {})
-    answers = who_read.answers(state, root, [*new], [piece.base], its.verdicts(), now, lets_in=True, answered=reads.with_history(words).answered())
+    answers = who_read.answers(
+        state, root, [*new], [piece.base], its.verdicts(), now, lets_in=True, answered=reads.with_history(words).answered(), cache_patches=checking is None
+    )
     needed = {
         x: tuple(part.files) if len(part.parents) == 2 else ()
         for x, part in new.items()
@@ -366,7 +374,8 @@ def to_read(
     if not needed:
         if live.plan(root).line.startswith(live.REMOTE) and (not (read := reads.of(piece.tip)) or read.state != readings.GO):
             return {piece.tip: ()}, set()
-        desk.note(state, [f"covered.{piece.tip}"], now)
+        if checking is None:
+            desk.note(state, [f"covered.{piece.tip}"], now)
     merged, at = set(needed), piece.tip
     while at in new:
         merged.discard(at)
