@@ -585,8 +585,12 @@ class Look:
         for machine, (shift, said) in boards.items():
             for row in said.get("said", ()):
                 key = threads.follow(world.moves, (machine, row["thread"])), row["unit"]
-                if self.says.get(key, (0.0, ""))[0] < row["at"] + shift:
-                    self.says[key] = row["at"] + shift, row["text"]
+                when, text = row["at"] + shift, row["text"]
+                last, previous = self.says.get(key, (0.0, ""))
+                if when > last:
+                    self.says[key] = when, text
+                elif when == last and previous != text:
+                    self.says[key] = when, ""
         for ask in world.asks:
             if world.open(ask) and ask.kind != desk.WENT:
                 self.asks[threads.follow(world.moves, ask.sender)].setdefault(ask.unit, []).append(ask)
