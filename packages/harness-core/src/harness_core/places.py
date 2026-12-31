@@ -3,7 +3,7 @@ import re
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import ContextVar
@@ -1350,6 +1350,7 @@ def reader(
     barred: Collection[str],
     avoid: Mapping[tuple[str, str], float],
     now: float,
+    clock: Callable[[], float] | None = None,
     project: str = "",
     continuing: bool = False,
 ) -> Place:
@@ -1381,6 +1382,8 @@ def reader(
             "reader_slots": places_files.rules(config).reader_slots,
         }
         peers = places_linked.routes(config, all_, ways)
+        if clock is not None:
+            now = clock()
         chosen: list[_Choice] = []
         for machine, said in all_.offers.items():
             if not said or not (machine == here or said.get("takes") or said.get("reader_slots")):

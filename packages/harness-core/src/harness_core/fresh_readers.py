@@ -252,7 +252,9 @@ def _piece(hand: Hand) -> Piece:
     return Piece(**its)
 
 
-def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float, *, full_desk: bool = False) -> Callable[[Row, set[str], Reading | None], Place]:
+def asks(
+    config: paths.HarnessPaths, its: Known, hand: Hand, now: float, *, full_desk: bool = False, clock: Callable[[], float] | None = None
+) -> Callable[[Row, set[str], Reading | None], Place]:
     about = hand.about
     models = about.get("models")
     if models is None:
@@ -274,10 +276,10 @@ def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float, *, full
     for machine, who, until, at in chain(hand.avoid, failed):
         if machine and until is None:
             if at >= renewed:
-                avoid[machine, who] = now
+                avoid[machine, who] = float("inf")
         elif not machine or not until or until > now:
             key = machine, who
-            avoid[key] = max(avoid.get(key, 0), now if until else at)
+            avoid[key] = max(avoid.get(key, 0), float("inf") if until else at)
 
     if full_desk:
         with neighbours.opened(config.state) as db:
@@ -296,6 +298,7 @@ def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float, *, full
             barred=barred,
             avoid=avoid,
             now=now,
+            clock=clock or time.time,
             project=about["project"],
             continuing=old is not None,
         )
@@ -764,13 +767,14 @@ class Beside:
 
 def look(config: paths.HarnessPaths, now: float | None = None) -> None:
     state, here = config.state, threads.machine()
+    fixed = now is not None
     now = time.time() if now is None else now
     if not here:
         return
     from harness_core import review_older
 
     with suppress(*readings.broken()):
-        current = _Go(config, here, now)
+        current = _Go(config, here, now, choice_clock=(lambda: now) if fixed else None)
 
         with suppress(*readings.broken()):
             if due := _hands(state, review_older.DUE, now):
@@ -806,6 +810,7 @@ class _Go:
     previous_shares: set[str] | None = field(default_factory=set[str])
     sharing: dict[review_repairs.Key, Hand] = field(default_factory=dict[review_repairs.Key, Hand])
     older: dict[review_repairs.Key, OlderProof] = field(default_factory=dict[review_repairs.Key, OlderProof])
+    choice_clock: Callable[[], float] | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         self.state = self.config.state
@@ -1546,12 +1551,12 @@ class _Go:
                 history = checked
         old = self.its.of(hand.tip)
         required = self.required
-        choose = asks(self.config, self.its, hand, self.now, full_desk=bool(history))
+        choose = asks(self.config, self.its, hand, self.now, full_desk=bool(history), clock=self.choice_clock)
         select = choose
         if replacing:
             previous = hand.next["place"]
             avoiding = hand._replace(avoid=[*hand.avoid, [previous["machine"], "", self.now + AGAIN_S, self.now]])
-            elsewhere = asks(self.config, self.its, avoiding, self.now)
+            elsewhere = asks(self.config, self.its, avoiding, self.now, clock=self.choice_clock)
 
             def another(prefer: Row, barred: set[str], prior: Reading | None) -> Place:
                 if prior or prefer and not _portable(prefer, Place(**previous)):
@@ -1745,7 +1750,7 @@ class _Go:
         machine = its["place"]["machine"]
         prefer = {"environmentId": machine, "providerInstanceId": required, "model": model}
         self.lets_go(hand)
-        place = asks(self.config, self.its, hand, self.now)(prefer, set(), prior)
+        place = asks(self.config, self.its, hand, self.now, clock=self.choice_clock)(prefer, set(), prior)
         if (place.machine, place.target.get("providerInstanceId"), place.target.get("model")) != (machine, required, model):
             if place.reservation:
                 places.release(self.config, place.reservation)
