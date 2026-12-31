@@ -948,6 +948,10 @@ class _Go:
                     tips.update(hand.about["piece"]["mends"])
                     tips.update(hand.about["piece"]["older"])
         self.its = readings.known(self.state, world, self.now, tips)
+        for hand in hands:
+            piece = hand.about["piece"]
+            if piece.get("base") and piece.get("repo"):
+                self.its.bases[(self.here, hand.thread), hand.tip] = piece["repo"], piece["base"]
         self.its.issuer_projects = issuer_projects
         with suppress(*readings.broken()):
             links.update(review_archive.recover(self.state, self.its, hands, self.marks, links, self.there))
@@ -1032,7 +1036,7 @@ class _Go:
         resubmitted: dict[review_repairs.Key, Hand] = {}
         for hand in hands:
             key = hand.thread, hand.tip
-            if _reserved(hand) and (hand.ends or hand.over or not self.still(hand) or self.word(hand.lead, hand.unit)):
+            if _reserved(hand) and (hand.ends or hand.over or not self.still(hand) or self.word(hand)):
                 retiring[key] = hand
             elif not hand.began and hand.about.get("retired") and not hand.next.get("begun"):
                 if not hand.next or (hand.next["place"]["machine"], hand.next["new"]["thread"]) not in self.asked:
@@ -1413,28 +1417,29 @@ class _Go:
         self.lets_go(hand)
         return self.tells_ends(_notes(self.state, hand, next={}, ends=[*hand.ends, _its(hand.next)]))
 
-    def word(self, lead: Address, unit: str) -> str:
-        lead = self.its.world.now(lead)
+    def word(self, hand: Hand, lead: Address | None = None, unit: str = "") -> str:
+        lead = self.its.world.now(lead or hand.lead)
+        unit = unit or hand.unit
         if self.its.stopped(lead, unit):
             return readings.STOPPED
-        plan = self.its.plan(lead, unit)
+        plan = self.its.review_plan(lead, unit, hand)
         return readings.NEEDLESS if plan and (plan.joined or not plan.target) else ""
 
     def ends_it(self, hand: Hand) -> str:
-        word = self.word(hand.lead, hand.unit)
+        word = self.word(hand)
         others = (x for x in self.its.world.lines if x.sender != (self.here, hand.thread) and self.ready(x, hand.tip))
-        return "" if word == readings.NEEDLESS and any(not self.word(x.lead, x.unit) for x in others) else word
+        return "" if word == readings.NEEDLESS and any(not self.word(hand, x.lead, x.unit) for x in others) else word
 
     def for_a_unit(self, hand: Hand) -> Hand:
         mine = (x for x in self.its.world.lines if x.sender == (self.here, hand.thread))
         lie = [line.unit for line in mine if self.ready(line, hand.tip)]
-        wants = [unit for unit in lie if not self.word(hand.lead, unit)]
+        wants = [unit for unit in lie if not self.word(hand, hand.lead, unit)]
         among = wants or lie or [hand.unit]
         return hand if hand.unit in among else _notes(self.state, hand, unit=among[0])
 
     def unwanted(self, hand: Hand) -> str | None:
         lead = self.its.world.now(hand.lead)
-        if self.word(hand.lead, hand.unit):
+        if self.word(hand):
             return ""
         approved = self.comparison
         scoped = approved and (hand.thread, hand.tip, hand.at, hand.about, hand.unit, lead) == (
@@ -1494,7 +1499,7 @@ class _Go:
     def tells_ends(self, hand: Hand) -> Hand:
         left: list[list[str]] = []
         own = self.own(hand) if hand.ends else None
-        repair = own and (own.state == GO and own.id in self.keep or own.state == FIX and own.round < readings.ROUNDS and not self.word(hand.lead, hand.unit))
+        repair = own and (own.state == GO and own.id in self.keep or own.state == FIX and own.round < readings.ROUNDS and not self.word(hand))
         for machine, thread, mark in hand.ends:
             if repair and own and own.reader == (machine, thread) and mark == readings.mark(own.id):
                 continue
@@ -1511,7 +1516,7 @@ class _Go:
         its, now = self.its, self.now
         lead, one = its.world.now(hand.lead), its.of(hand.tip)
         if (why := self.unwanted(hand)) is not None:
-            needless = self.word(hand.lead, hand.unit) == readings.NEEDLESS
+            needless = self.word(hand) == readings.NEEDLESS
             return "", why, self.late(hand) if needless else self.soon(hand)
         if one and one.state == OPEN:
             late = one.when + BEGINS_S
@@ -1522,7 +1527,7 @@ class _Go:
         own = self.own(hand)
         if own and not (own.why == readings.STOPPED and own.ended < said):
             return self.ended(own, hand)
-        if not its.plan(lead, hand.unit):
+        if not its.review_plan(lead, hand.unit, hand):
             if UNNAMED in hand.causes or not (grace := hand.about["piece"].get("by_hand_s")):
                 return "", hand.why, self.late(hand)
             if now < (by := hand.at + grace):
@@ -1588,7 +1593,7 @@ class _Go:
         return ""
 
     def ordinary(self, hand: Hand, place: Place | None = None) -> bool:
-        plan = self.its.plan(self.its.world.now(hand.lead), hand.unit)
+        plan = self.its.review_plan(self.its.world.now(hand.lead), hand.unit, hand)
         return (
             not hand.began
             and not hand.over
@@ -1952,7 +1957,8 @@ class _Go:
         if legacy and not stand:
             if (self.unwanted(hand) is not None if scoped else self.held(hand)) or not self.still(hand):
                 return self.postpones(hand, ORIGINAL)
-            plan = self.its.plan(self.its.world.now(hand.lead), hand.unit)
+            lead = self.its.world.now(hand.lead)
+            plan = self.its.plan(lead, hand.unit) if scoped else self.its.review_plan(lead, hand.unit, hand)
             if plan and not _fits_plan(hand, plan, required):
                 return self.postpones(hand, ORIGINAL)
         if not its["begun"] and not stand:

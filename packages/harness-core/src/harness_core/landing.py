@@ -630,13 +630,19 @@ class Lands:
         remote = self.how.line.startswith(live.REMOTE)
         picked = set[str]()
         low: dict[str, tuple[Piece, list[str]]] = {}
-        for one in some:
+        waived = [all((plan := its.reads.plan(its.world.now(x.lead), x.unit)) and not plan.target and not plan.joined for x in one.lines) for one in some]
+        tips = {one.tip for one, skip in zip(some, waived, strict=True) if skip and one.lines}
+        paths = readings.review_paths(self.root, line, tips) if self.how.packaged else {}
+        for one, skip in zip(some, waived, strict=True):
             if all(x.key in picked for x in one.lines):
                 continue
+            nobody = skip and not self.how.packaged
             new, read = live.between(self.root, line, one.tip), its.reads.of(one.tip)
+            if skip and self.how.packaged:
+                if any(oid not in paths or paths[oid].parents != part.parents for oid, part in new.items()):
+                    continue
+                new = {oid: part._replace(files=paths[oid].files) if len(part.parents) <= 2 else part for oid, part in new.items()}
             state = read.state if read else readings.VOID
-            plans = [its.reads.plan(its.world.now(x.lead), x.unit) for x in one.lines]
-            nobody = all(x and not x.target and not x.joined for x in plans)
             if one.prior and one.tip != one.prior.tip and self._git("merge-base", one.tip, one.prior.tip) != one.prior.tip:
                 one = one._replace(prior=None)
             if not one.prior and state in (readings.OPEN, readings.FIX):

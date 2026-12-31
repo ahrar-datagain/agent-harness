@@ -275,6 +275,7 @@ class Known:
     retained: tuple[Assignment, ...] = ()
     reviewed: Reviewed = field(default_factory=dict[tuple[str, str], ReviewedHand])
     issuer_projects: dict[str, str] = field(default_factory=dict[str, str])
+    bases: dict[tuple[Address, str], tuple[str, str]] = field(default_factory=dict[tuple[Address, str], tuple[str, str]])
 
     def of(self, tip: str, writer: Address | None = None) -> Reading | None:
         return self.tips.get((tip, writer))
@@ -302,6 +303,66 @@ class Known:
         its = [one for one in self.plans if self.world.now(one.lead) == lead]
         its = [one for one in its if one.unit in (unit, "")]
         return max(its, key=lambda one: (one.unit != "", one.when), default=None)
+
+    @cached_property
+    def _waivers(self) -> dict[tuple[Path, str], dict[tuple[str, str], bool | None]]:
+        return {}
+
+    @cached_property
+    def _checkouts(self) -> dict[str, set[Path]]:
+        from harness_core import radar
+
+        roots = defaultdict[str, set[Path]](set)
+        for folder, repos in self.world.roots.items():
+            if len(repos) == 1 and (root := radar.repo_owner(Path(folder))):
+                roots[next(iter(repos))].add(root)
+        return roots
+
+    def review_plan(self, lead: Address, unit: str, piece: Piece | Hand | desk.Line) -> Plan | None:
+        plan = self.plan(lead, unit)
+        if not plan or plan.target or plan.joined:
+            return plan
+        if isinstance(piece, desk.Line):
+            scope = self.bases.get((threads.follow(self.world.moves, piece.sender), piece.tip))
+            if not scope:
+                return plan
+            repo, base = scope
+            roots = self._checkouts.get(repo)
+            if not roots or len(roots) != 1:
+                return None
+            folder = next(iter(roots))
+        elif isinstance(piece, Hand):
+            data = piece.about["piece"]
+            if piece.tip != data["tip"]:
+                raise No("reading_scope", "The hand-in has changed.")
+            folder, repo, base = Path(data["folder"]), data["repo"], data["base"]
+        else:
+            folder, repo, base = piece.folder, piece.repo, piece.base
+        try:
+            allowed = self._waivable(folder, repo, base, piece.tip)
+        except broken():
+            if isinstance(piece, desk.Line):
+                return None
+            raise
+        return plan if allowed else None
+
+    def _waivable(self, folder: Path, repo: str, base: str, tip: str) -> bool:
+        from harness_core import parity, radar
+
+        root = radar.repo_owner(folder)
+        if not root or not root.is_absolute() or not repo or self._checkouts.get(repo) != {root}:
+            raise No("reading_scope", "Waiting for the owning checkout of this hand-in.")
+        if folder != root:
+            parity.checked_checkout(folder, main=root)
+        decisions = self._waivers.setdefault((root, repo), {})
+        if (base, tip) not in decisions:
+            pairs = {(start, end) for (_, end), (identity, start) in self.bases.items() if identity == repo}
+            pairs.add((base, tip))
+            decisions.update(dict.fromkeys(pairs))
+            decisions.update(_presentations(root, repo, pairs))
+        if (allowed := decisions[base, tip]) is None:
+            raise No("reading_scope", "Waiting for the exact changes of this hand-in.")
+        return allowed
 
     def read_with(self, lead: Address, unit: str, own: Reading | None) -> tuple[str, Reading | None]:
         plan = self.plan(lead, unit)
@@ -580,6 +641,8 @@ def _add(known: Known, machine: str, said: Row, shift: float) -> None:
             continue
         writer = threads.follow(world.moves, (machine, row["thread"]))
         lead = world.now(neighbours.address(row["lead"]))
+        if row.get("base"):
+            known.bases[writer, row["tip"]] = row["repo"], row["base"]
         known.repositories.setdefault((writer, row["tip"]), set()).add((row["unit"], lead, row["said"] + shift, row["repo"]))
 
 
@@ -764,6 +827,82 @@ def since_when(piece: Piece, step: Step) -> Reading | None:
     return step.last
 
 
+def review_paths(root: Path, start: str, tips: Collection[str]):
+    from harness_core import calm_git
+    from harness_core.live import _Commit  # pyright: ignore[reportPrivateUsage]
+
+    changes = dict[str, _Commit]()
+    if not tips:
+        return changes
+    raw = calm_git.look(
+        root,
+        "--no-replace-objects",
+        "log",
+        "--stdin",
+        "--topo-order",
+        "--remerge-diff",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        "--format=%x00%H %P",
+        data=("\n".join([*tips, "^" + start]) + "\n").encode(),
+    )
+    for row in raw[1:-1].split(b"\0\0") if raw else ():
+        header, _, names = row.partition(b"\0")
+        oid, *parents = header.decode("ascii").split()
+        paths = os.fsdecode(names.removeprefix(b"\n")).split("\0") if names else []
+        changes[oid] = _Commit(parents, "", "", paths, 0)
+    return changes
+
+
+def _presentations(root: Path, repo: str, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], bool]:
+    from harness_core import calm_git, live, own_changes, parity, who_has
+
+    if own_changes.identity(root) != repo:
+        return {}
+    how = live.plan(root)
+    if not how.packaged:
+        return dict.fromkeys(pairs, True)
+    if parity.history_cut(root):
+        return {}
+    wanted = {oid for pair in pairs for oid in pair if re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", oid)}
+    present = set(own_changes.here(root, wanted))
+    valid = sorted((base, tip) for base, tip in pairs if base in present and tip in present and base != tip)
+    line = who_has.commits_of(root, [how.line])[0] if how.line else ""
+    if not valid or how.line and not line:
+        return {}
+    anchors = {base for base, _ in valid}
+    if line:
+        anchors.add(line)
+    floor = (
+        next(iter(anchors))
+        if len(anchors) == 1
+        else calm_git.look(root, "--no-replace-objects", "merge-base", "--octopus", *sorted(anchors), missing=True).decode().strip()
+    )
+    if not floor:
+        return {}
+    tips, bases = defaultdict[str, int](int), defaultdict[str, int](int)
+    for i, (base, tip) in enumerate(valid):
+        tips[tip] |= 1 << i
+        bases[base] |= 1 << i
+    on_line = {line}
+    changed = behavior = 0
+    presentation = live.Plan()
+    for oid, change in review_paths(root, floor, tips.keys() | anchors).items():
+        in_scope = tips[oid]
+        if not line or oid in on_line:
+            in_scope &= ~bases[oid]
+            on_line.update(change.parents)
+        if change.files:
+            changed |= in_scope
+        if len(change.parents) > 2 or not live.needs_nobody(presentation, change):
+            behavior |= in_scope
+        for parent in change.parents:
+            tips[parent] |= tips[oid]
+            bases[parent] |= bases[oid]
+    return {pair: bool(changed & ~behavior & (1 << i)) for i, pair in enumerate(valid) if tips[pair[0]] & (1 << i)}
+
+
 def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece) -> Step:
     now = its.world.now
     if stop := its.stopped(now(lead), unit):
@@ -777,7 +916,7 @@ def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece)
         return Step(told(last), last)
     if its.world.trouble:
         return Step("What the other machines say can't be read right now, so nobody knows whether it was stopped. No reader begins until somebody does.")
-    plan = its.plan(now(lead), unit)
+    plan = its.review_plan(now(lead), unit, piece)
     if plan and plan.joined:
         return Step(f"It is read together with {plan.joined}, by the one reader for both. There is nothing for you to start.")
     if plan and not plan.target:
@@ -953,7 +1092,7 @@ def chosen(
     before = its.piece(mine, now(lead), unit, piece.repo, piece.older)
     if why := _decided(its, now(lead), unit, before):
         return Step(why)
-    plan, last = its.plan(now(lead), unit), its.of(piece.tip)
+    plan, last = its.review_plan(now(lead), unit, piece), its.of(piece.tip)
     named = plan.target if plan and plan.target != ANY else {}
     failed = {
         one.target["providerInstanceId"]
@@ -1493,7 +1632,7 @@ def note(its: Known, line: desk.Line, now: float) -> str:
         if joined:
             state_ = f", last {last.state.upper()} on {last.tip[:12]}" if last and last.state != VOID else ""
             return f"is read with {joined}{state_}"
-        plan = its.plan(lead, line.unit)
+        plan = its.review_plan(lead, line.unit, line)
         if plan and not plan.target:
             return "nobody has to read it"
         return "no reader has begun yet" if plan or its.queued(line.sender, line.tip) else ""
@@ -1525,7 +1664,7 @@ def broken() -> tuple[type[Exception], ...]:
 
 def _comes(its: Known, line: desk.Line) -> bool:
     lead = its.world.now(line.lead)
-    plan = its.plan(lead, line.unit)
+    plan = its.review_plan(lead, line.unit, line)
     pending = bool(plan.target) if plan else its.queued(line.sender, line.tip)
     return pending and not its.stopped(lead, line.unit)
 

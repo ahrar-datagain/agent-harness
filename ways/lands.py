@@ -252,12 +252,14 @@ def shop_root(name: str) -> Path:
     return shops / name / "Documents/shop"
 
 
-def command(name: str, *args: str) -> subprocess.CompletedProcess[str]:
+def command(name: str, *args: str, writer: str = "") -> subprocess.CompletedProcess[str]:
     argv = [sys.executable, "-m", "harness_cli", *args]
+    env, cwd = shop_env(name), shop_root(name)
+    if writer:
+        env["T3CODE_THREAD_ID"] = f"mcp:{writer}"
+        cwd = shops / name / ".t3/worktrees/shop" / writer
     end = time.monotonic() + 90
-    with subprocess.Popen(
-        argv, cwd=shop_root(name), env=shop_env(name), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
-    ) as proc:
+    with subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True) as proc:
         try:
             while True:
                 for origin in (east, west, counter, visitor):
@@ -277,7 +279,7 @@ def state_of(name: str) -> Path:
     return shops / name / ".local/state/agent-harness"
 
 
-def make_shop(name: str, *, prior: bool = False, packaged: bool = False) -> None:
+def make_shop(name: str, *, prior: bool = False, packaged: bool = False, writer: str = "") -> None:
     folder = shop_root(name)
     folder.parent.mkdir(parents=True)
     if name == east:
@@ -287,6 +289,8 @@ def make_shop(name: str, *, prior: bool = False, packaged: bool = False) -> None
             if packaged
             else f'check="git grep -q price $COMMIT"\nseen="cat {stage}"\nput="shop-put $COMMIT"'
         )
+        if writer:
+            release = release.replace("shop-put $COMMIT", "harness release put $COMMIT $PLACE")
         (folder / ".harness.toml").write_text(f"""[live]
 line="main"
 read="landed"
@@ -311,10 +315,13 @@ from harness_core import desk, paths, neighbours_look, machine_sample, own_chang
 ticket_stays.look=lambda *a,**kw:None
 import sys,time
 name = sys.argv[1]
-store = t3(("lead","LEAD · the Shop",""),("guard","GUARD","lead"),("reader","READER","lead"))
+store = t3(("lead","LEAD · the Shop",""),("guard","GUARD","lead"),("reader","READER","lead"),own=sys.argv[3])
 (store.parent/"environment-id").write_text(name)
 config = paths.resolve()
 machine_sample.tend(config)
+if sys.argv[3]:
+    from harness_core import landing
+    landing.begins(config, SHOP, time.time())
 live.begin = lambda *a, **kw: None
 if name == sys.argv[2]:
     desk.leads(config.state,desk.world(config.state,name),(name,"mcp:lead"),[own_changes.identity(SHOP)],time.time())
@@ -328,7 +335,7 @@ if not waits.until(caught_up, 10):
 neighbours_look.look(config,asked=())
 """
     subprocess.run(
-        [sys.executable, "-c", setup, name, west if prior else east],
+        [sys.executable, "-c", setup, name, west if prior and not writer else east, writer],
         check=True,
         cwd=folder,
         env=shop_env(name) | {"PYTHONPATH": os.pathsep.join([str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH", "")])},
@@ -536,7 +543,7 @@ if earlier["state"] != live.LIVE or earlier["new"] != candidate:
     raise RuntimeError("The previous publisher could not prove the price release.")
 
 
-def refresh(name: str) -> None:
+def refresh_local(name: str) -> None:
     code = """import time
 from harness_core import live,paths,neighbours_look,who_read,threads,ticket_stays
 ticket_stays.look=lambda *a,**kw:None
@@ -546,6 +553,10 @@ who_read.look(config.state,threads.machine(),time.time(),at_once=True)
 neighbours_look.look(config,asked=())
 """
     subprocess.run([sys.executable, "-c", code], check=True, cwd=shop_root(name), env=shop_env(name), timeout=15)
+
+
+def refresh(name: str) -> None:
+    refresh_local(name)
     comes(name, state_of(east if name == west else west), report_from(name))
 
 
@@ -626,6 +637,86 @@ published = go_live(east)
 note(
     "9-policy",
     f"Only then the next price went live: {published['new'] == following_revision and count.read_text().splitlines() == [candidate, guard, following_revision]}.",
+)
+
+
+shops = HOME / "appearance"
+shops.mkdir()
+stage = shops / "running"
+make_shop(east, prior=True, writer="guard")
+target = shop_root(east)
+at = shops / east / ".t3/worktrees/shop/guard"
+git("config", "user.name", "a", at=target)
+git("config", "user.email", "a@example.org", at=target)
+git("remote", "add", "origin", str(target), at=target)
+git("update-ref", "refs/remotes/origin/main", "main", at=target)
+git("remote", "set-head", "origin", "main", at=target)
+program = shops / east / ".local/bin/harness"
+program.write_text(f'#!/bin/sh\ntest "$1 $2" = "release put" && echo "$3" > "{stage}"\n')
+program.chmod(0o755)
+
+
+def main_price() -> str:
+    return subprocess.check_output(["git", "rev-parse", "main"], cwd=target, env=ENV, text=True, timeout=10).strip()
+
+
+stage.write_text(main_price())
+command(east, "desk", "plan", "--unit", "STYLE", "--nobody").check_returncode()
+
+
+def update_shop(path: str, text: str) -> tuple[bool, bool]:
+    (at / path).write_text(text)
+    git("add", path, at=at)
+    git("commit", "-qm", "Update the shop", at=at)
+    said = command(
+        east,
+        "desk",
+        "say",
+        "--json",
+        "--ready",
+        "--unit",
+        "STYLE",
+        "Updated the shop.",
+        "--asked",
+        "Update the shop.",
+        "--seen",
+        "Checked at 10:30.",
+        "--not-done",
+        "nothing",
+        "--different",
+        "nothing",
+        "--people",
+        "nothing",
+        writer="guard",
+    )
+    said.check_returncode()
+    before = main_price()
+    command(east, "live", "go", "--by-itself", "--lands").check_returncode()
+    joined = main_price()
+    command(east, "live", "go", "--by-itself").check_returncode()
+    config = paths.resolve(env=shop_env(east))
+
+    def published() -> bool:
+        runs = live.runs(config, target)
+        return bool(runs and runs[-1].state == live.LIVE and runs[-1].new == joined and stage.read_text().strip() == joined)
+
+    if not waits.until(published, 30, pause=0.3):
+        raise RuntimeError("The shop has no completed receipt for the current price.")
+    return bool(json.loads(said.stdout)["reading"].get("reader")), joined != before
+
+
+style = update_shop("shop.css", "a { color: blue; }\n")
+delivered_style = stage.read_text().strip()
+git("update-ref", "refs/remotes/origin/main", "main", at=target)
+price = update_shop("price.py", "def price(n): return 3 * n if n <= 2 else 2 * n\n")
+refresh_local(east)
+command(east, "live", "go", "--by-itself", "--lands").check_returncode()
+command(east, "live", "go", "--by-itself").check_returncode()
+head = main_price()
+note("11-style", f"The style went live without a reader: {style == (False, True)}.")
+note(
+    "11-style",
+    f"The price waits for a reader, with the style still on main and live: {price == (True, False) and head == delivered_style == stage.read_text().strip()}.",
 )
 
 shops = HOME / "delivery"
