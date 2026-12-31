@@ -856,13 +856,13 @@ def greeting(said: Row) -> Row:
         raise ValueError(f"another form ({type(exc).__name__})") from None
 
 
-def keep_objections(db: Any, reports: Sequence[tuple[str, float, bytes]]) -> None:
+def keep_objections(db: Any, reports: Sequence[tuple[str, float, bytes]], previous: int | None = None) -> None:
     from harness_core import desk
 
     pending: Row = {}
     resolved: dict[str, float] = {}
     legacy: dict[str, float] = {}
-    for machine, at, packed in reports:
+    for index, (machine, at, packed) in enumerate(reports):
         part, error = _known(THREADS, packed)
         if error:
             continue
@@ -878,25 +878,18 @@ def keep_objections(db: Any, reports: Sequence[tuple[str, float, bytes]]) -> Non
         for name, (seen, over, _, _) in report.get("marks", {}).items():
             if desk.receipt_for(name, seen, over):
                 resolved[name] = over
-            elif len(name) == 6 and seen == over > 0:
-                legacy[f"dont:{name}:{float(over).hex()}"] = over
+            elif seen == over > 0 and re.fullmatch("[0-9a-f]{6}", name):
+                question = f"dont:{name}:{float(over).hex()}"
+                if previous is None or index < previous:
+                    legacy[question] = over
+                else:
+                    legacy.pop(question, None)
     if legacy:
-        untyped = legacy.keys() - {name.rpartition(":")[0] for name in resolved}
-        query = """SELECT substr(name, 6) FROM json_each(?) j CROSS JOIN kept
-                   WHERE name BETWEEN 'open:' || j.value || ':' AND 'open:' || j.value || ':~'"""
-        candidates = pending.keys() | {name for (name,) in db.execute(query, (json.dumps(list(untyped)),))}
-        by_question: dict[str, list[str]] = defaultdict(list)
-        for name in candidates:
-            by_question[name.rpartition(":")[0]].append(name)
-        unique = {matches[0]: legacy[q] for q, matches in by_question.items() if q in untyped and len(matches) == 1}
-        if unique:
-            db.execute("INSERT OR IGNORE INTO kept(name, at, said) SELECT key, value, '0' FROM json_each(?)", (json.dumps(unique),))
+        for name in resolved:
+            legacy.pop(name.rpartition(":")[0], None)
+        desk.stage_answers(db, "!peer:", legacy)
     if resolved:
-        db.execute(
-            """INSERT INTO kept(name, at, said) SELECT key, value, '1' FROM json_each(?) WHERE true
-               ON CONFLICT(name) DO UPDATE SET said = '1' WHERE kept.said = '0'""",
-            (json.dumps(resolved),),
-        )
+        db.execute("INSERT OR IGNORE INTO kept(name, at, said) SELECT key, value, '1' FROM json_each(?)", (json.dumps(resolved),))
         db.execute("DELETE FROM kept WHERE name IN (SELECT 'open:' || key FROM json_each(?))", (json.dumps(resolved),))
     if pending:
         db.execute(
@@ -962,8 +955,9 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
     if received := [machine for machine, name, *_ in better if name == THREADS]:
         old = "SELECT machine, at, said FROM parts WHERE name = ? AND machine IN (SELECT value FROM json_each(?))"
         reports = db.execute(old, (THREADS, text(received))).fetchall()
+        previous = len(reports)
         reports.extend((machine, at, packed_) for machine, name, _, at, packed_ in better if name == THREADS)
-        keep_objections(db, reports)
+        keep_objections(db, reports, previous)
     db.executemany(
         """INSERT INTO parts(machine, name, number, at, said) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
            DO UPDATE SET number = ?3, at = ?4, said = ?5 WHERE number <= ?3""",

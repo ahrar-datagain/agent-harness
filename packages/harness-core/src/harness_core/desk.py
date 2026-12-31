@@ -576,19 +576,37 @@ def _receipt(ask: Ask, now: float) -> _Row:
     return objection(ask.sender, ask.id, ask.at), ask.at, ask.at, "", now
 
 
+def stage_answers(db: sqlite3.Connection, source: str, answers: Mapping[str, float]) -> None:
+    if answers:
+        db.execute(
+            """INSERT INTO kept(name, at, said) SELECT ? || key, value, ? FROM json_each(?) WHERE true
+               ON CONFLICT(name) DO UPDATE SET said = excluded.said""",
+            (source, json.dumps(token_hex(8)), json.dumps(answers)),
+        )
+
+
+def _staged(db: sqlite3.Connection) -> dict[str, Mark]:
+    return {name: Mark(at, 0, version, 0) for name, at, version in db.execute("SELECT name, at, said FROM kept WHERE name GLOB '!*:dont:*'")}
+
+
+def _retire(db: sqlite3.Connection, versions: Mapping[str, str]) -> None:
+    db.execute("DELETE FROM kept WHERE (name, said) IN (SELECT key, value FROM json_each(?))", (json.dumps(versions),))
+
+
 def _resolved(found: World, ask: Ask) -> bool:
     receipt = objection(ask.sender, ask.id, ask.at)
     proof = found.mark(receipt)
     if proof.seen == proof.over == ask.at:
         return True
-    legacy = found.mark(ask.id).over == ask.at or (not proof.seen and proof.over == ask.at)
-    return legacy and receipt.rpartition(":")[0] not in found.marks
+    question = receipt.rpartition(":")[0]
+    return question not in found.marks and (
+        found.mark(ask.id).over == ask.at or found.mark("!local:" + question).seen == ask.at or found.mark("!peer:" + question).seen == ask.at
+    )
 
 
 def _proofs(db: sqlite3.Connection, wanted: Collection[str]) -> Row:
-    query = """SELECT name, at, said FROM json_each(?) j CROSS JOIN kept k
-               WHERE k.name BETWEEN j.value AND j.value || '~'"""
-    return {name: [at if exact == "1" else 0, at, "", at] for name, at, exact in db.execute(query, (json.dumps(list(wanted)),))}
+    query = "SELECT name, at FROM kept WHERE name IN (SELECT value FROM json_each(?)) AND said = '1'"
+    return {name: [at, at, "", at] for name, at in db.execute(query, (json.dumps(list(wanted)),))}
 
 
 def _own(state: Path, now: float, wait: float = 1, *, history: bool = False, wanted: Collection[str] = (), here: str = "") -> Row:
@@ -622,6 +640,7 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False, wan
                 with neighbours.opened(state, wait) as peers:
                     if peers:
                         found["marks"].update(_proofs(peers, keys - found["marks"].keys()))
+        found["marks"].update(_staged(db))
         for row in db.execute("SELECT * FROM desk_marks"):
             what, seen, over = row["what"], row["seen"], row["over"]
             taken = over and (over == seen or row["said"] in RUNS) and (len(what) == _KEY_SIZE or row["said"])
@@ -674,7 +693,7 @@ def _needed(marks: Mapping[str, Sequence[Any]], named: Collection[str], now: flo
     held = {name for name, mark in marks.items() if mark[1] or name.startswith(_OWN)} - pairs
     answered = {one for name in receipts if (one := name.split(":")[1]) in marks and marks[one][1] == marks[name][1]}
     whole = {name: marks[name] for name in held - receipts - answered if marks[name][3] > now - 86_400 or not gone(name)}
-    current = {name for name in receipts if marks[name][3] > now - PAST_S - OVER_S or name.split(":")[1] in named}
+    current = {name for name in receipts if marks[name][3] > now - PAST_S - OVER_S}
     wanted = batch(needed, SENT // 2)
     for name in wanted | batch((current | needed) - wanted, SENT - len(wanted)):
         if not marks[name][0]:
@@ -697,7 +716,7 @@ def _needed(marks: Mapping[str, Sequence[Any]], named: Collection[str], now: flo
                 if name := by_tip.get((line["tip"], seen)):
                     whole[name] = marks[name]
                     break
-    read = sorted(marks.keys() - held - pairs, key=lambda name: -marks[name][3])
+    read = sorted((name for name in marks.keys() - held - pairs if not name.startswith("!")), key=lambda name: -marks[name][3])
     return whole | {name: marks[name] for name in read[: max(2 * MOST, 4 * MOST - len(whole))]}
 
 
@@ -713,8 +732,6 @@ def everywhere(
 
     here = threads.machine()
     wanted = {name for name in named if name.startswith("dont:")}
-    if not wanted:
-        wanted.update(f"dont:{name}:" for name in named if len(name) == 6)
     said = _own(state, now, history=True, wanted=wanted, here=here)
     missing = {name for name in wanted if name in named and name not in said["marks"]}
     if missing:
@@ -1107,6 +1124,7 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
         rows = db.execute(ask).fetchall()
         heard = dict(db.execute("SELECT id, heard FROM machines"))
         pending = db.execute("SELECT name, said FROM kept WHERE name GLOB 'open:dont:*'").fetchall()
+        found.marks.update(_staged(db))
     finally:
         if own_snapshot:
             db.rollback()
@@ -1538,6 +1556,10 @@ def _expired(state: Path, found: World, names: Collection[str]) -> None:
 
 def above(state: Path, here: str, names: Collection[str], *, origins: Row | None = None, named: set[str] | None = None) -> set[str]:
     found = world(state, here, discovered=origins is not None)
+    available = not (found.trouble or found.unread or found.lost)
+    complete = available and not found.unseen
+    local = {name: mark.said for name, mark in found.marks.items() if name.startswith("!local:")} if complete else {}
+    peer = {name: mark.said for name, mark in found.marks.items() if name.startswith("!peer:")} if complete else {}
     closed: list[Ask] = []
     legacy: list[_Row] = []
     for one in found.asks:
@@ -1545,6 +1567,8 @@ def above(state: Path, here: str, names: Collection[str], *, origins: Row | None
             continue
         proof = objection(one.sender, one.id, one.at)
         if _resolved(found, one):
+            if not complete and not found.mark(proof).seen:
+                continue
             if one.sender[0] == here and one.at <= found.at - PAST_S:
                 closed.append(one)
             elif not found.mark(proof).seen:
@@ -1554,15 +1578,22 @@ def above(state: Path, here: str, names: Collection[str], *, origins: Row | None
             named.add("need:" + proof)
     if named is not None:
         named.update(name.removeprefix("need:") for name in found.marks if name.startswith("need:dont:"))
-    if closed or legacy:
+    if closed or legacy or local:
         with writing(state) as db:
-            db.execute(
-                """UPDATE desk_asks SET over = ? WHERE kind = ? AND over = 0 AND (id, thread, at) IN
-                   (SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?))""",
-                (found.at, DONT, json.dumps([(one.id, one.sender[1], one.at) for one in closed])),
-            )
-            _put(db, [*legacy, *(_receipt(one, found.at) for one in closed)])
-    if named is not None and not (found.trouble or found.unread or found.lost):
+            if closed:
+                db.execute(
+                    """UPDATE desk_asks SET over = ? WHERE kind = ? AND over = 0 AND (id, thread, at) IN
+                       (SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?))""",
+                    (found.at, DONT, json.dumps([(one.id, one.sender[1], one.at) for one in closed])),
+                )
+            if closed or legacy:
+                _put(db, [*legacy, *(_receipt(one, found.at) for one in closed)])
+            if local:
+                _retire(db, local)
+    if peer:
+        with neighbours.writing(state) as db:
+            _retire(db, peer)
+    if named is not None and available:
         named.update((line.key for line in found.lines), (ask.id for ask in found.asks if ask.kind != DONT or not _resolved(found, ask)))
         if not found.unseen and not any(found.machines.values()) and any(k.startswith("low.") for k in found.marks):
             from harness_core import review_captain
@@ -1985,15 +2016,12 @@ def _put(db: sqlite3.Connection, rows: Collection[_Row]) -> None:
         (old,),
     )
     legacy = db.execute(
-        """SELECT a.id, a.thread, a.at FROM desk_asks a JOIN desk_marks m ON m.what = a.id AND m.over = a.at
-           WHERE a.kind = ? AND a.over = 0 AND m.at < ? AND (a.id, a.at) NOT IN
+        """SELECT what, over FROM desk_marks
+           WHERE length(what) = 6 AND what NOT GLOB '*[^0-9a-f]*' AND seen = over AND over > 0 AND at < ? AND (what, over) NOT IN
              (SELECT substr(what, 6, 6), over FROM desk_marks WHERE what GLOB 'dont:*')""",
-        (DONT, old),
-    ).fetchall()
-    if legacy:
-        here = threads.machine()
-        receipts = {objection((here, thread), id_, at): at for id_, thread, at in legacy}
-        db.execute("INSERT OR IGNORE INTO kept(name, at, said) SELECT key, value, '0' FROM json_each(?)", (json.dumps(receipts),))
+        (old,),
+    )
+    stage_answers(db, "!local:", {f"dont:{id_}:{float(at).hex()}": at for id_, at in legacy})
     db.execute("DELETE FROM desk_marks WHERE at < ? AND what NOT GLOB ?", (old, HANDOVER + "*"))
 
 
