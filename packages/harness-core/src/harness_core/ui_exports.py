@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import posixpath
 import re
@@ -260,3 +261,192 @@ def independent_pages(
     except HarnessError, OSError, ValueError, IndexError, ImportError:
         return set()
     return set()
+
+
+type _Span = tuple[int, int]
+type _Imports = dict[_Span, tuple[str, set[str]]]
+
+
+class _Script(NamedTuple):
+    imports: _Imports
+    declared: set[str]
+
+
+def _static_imports(path: str, text: str) -> _Script | None:
+    root = _parse(path, text)
+    if not root or root.find(any=[{"kind": "import"}, {"kind": "meta_property"}]) or re.search(r"\b(?:require|eval|module|exports)\b", text):
+        return None
+    found: _Imports = {}
+    declared: set[str] = set()
+    bindings: set[str] = set()
+    namespaces: dict[str, set[str]] = {}
+    for node in root.named_children():
+        source = node.field("source")
+        if node.kind() != "import_statement":
+            if source:
+                return None
+            if (
+                node.kind() == "export_statement"
+                and (declaration := node.field("declaration"))
+                and declaration.kind() in ("type_alias_declaration", "interface_declaration", "class_declaration", "enum_declaration")
+                and (name := declaration.field("name"))
+            ):
+                declared.add("default" if any(token.kind() == "default" for token in node.children()) else name.text())
+            continue
+        if not source or source.kind() != "string":
+            return None
+        span = node.range().start.index, source.range().end.index
+        spec = source.text()[1:-1]
+        names: set[str] = set()
+        found[span] = spec, names
+        parts = [c.kind() for c in node.children() if c.kind() not in ("comment", ";")]
+        if parts != ["import", "type", "import_clause", "from", "string"]:
+            continue
+        clause = next(c for c in node.children() if c.kind() == "import_clause")
+        forms = clause.named_children()
+        if len(forms) != 1:
+            return None
+        form = forms[0]
+        if form.kind() in ("identifier", "namespace_import"):
+            local = form.text() if form.kind() == "identifier" else form.named_children()[-1].text()
+            if local in bindings:
+                return None
+            bindings.add(local)
+            if form.kind() == "identifier":
+                names.add("default")
+            else:
+                namespaces[local] = names
+            continue
+        if form.kind() != "named_imports":
+            return None
+        for item in form.find_all(kind="import_specifier"):
+            name = item.field("name")
+            if not name or item.children()[0].kind() != "identifier":
+                return None
+            local = (item.field("alias") or name).text()
+            if local in bindings:
+                return None
+            bindings.add(local)
+            names.add(name.text())
+    if bindings:
+        for use in root.find_all(any=[{"kind": "identifier"}, {"kind": "shorthand_property_identifier"}]):
+            if use.text() not in bindings or not (parent := use.parent()) or parent.kind() in ("import_clause", "namespace_import", "import_specifier"):
+                continue
+            if parent.kind() != "nested_type_identifier" or use.text() not in namespaces or not (field := parent.field("name")):
+                return None
+            namespaces[use.text()].add(field.text())
+    return _Script(found, declared)
+
+
+def _same_sources(repo: Path, base: str, tree_sha: str | None, wanted: set[str], changed: set[str], sources: Mapping[str, str]) -> bool:
+    from harness_core.copies_pieces import number
+
+    if tree_sha is not None:
+        if not OID.fullmatch(tree_sha) or receipts.git_tree_sha_for_commit(repo, tree_sha) != tree_sha:
+            return False
+        diff = calm_git.look(repo, "diff-tree", "-r", "-z", "--no-renames", "--name-only", base, tree_sha, "--")
+        if set(diff.split(b"\0")) != {b"", *map(os.fsencode, changed)}:
+            return False
+    blobs = dict(reach.programs(repo, tree_sha or base, wanted.__contains__))
+    if blobs.keys() != wanted:
+        return False
+    paths = sorted(wanted & changed)
+    data = os.fsencode("".join(json.dumps(path, ensure_ascii=False) + "\n" for path in paths))
+    live = calm_git.look(repo, "hash-object", "--no-filters", "--stdin-paths", data=data).decode("ascii").splitlines()
+    for path, oid in zip(paths, live, strict=True):
+        if tree_sha and blobs[path] != oid:
+            return False
+        blobs[path] = oid
+    return all(number(sources[path].encode(), len(base) == 64) == oid for path, oid in blobs.items())
+
+
+def remove_type_imports(
+    repo: Path,
+    tree_sha: str | None,
+    changed: Sequence[str],
+    sources: Mapping[str, str],
+    pages: Collection[str],
+    graph: dict[str, set[str]],
+    occurrences: Mapping[str, Mapping[_Span, str]],
+    extensions: Sequence[str],
+) -> None:
+    imports = cache(_static_imports)
+    targets = set(changed) & graph.keys() & sources.keys()
+
+    @cache
+    def checked(rel: str) -> set[str] | None:
+        script = imports(posixpath.basename(rel), sources[rel])
+        edges = occurrences.get(rel, {})
+        if script is None or script.imports.keys() != edges.keys():
+            return None
+        erased: set[str] = set()
+        runtime: set[str] = set()
+        for span, target in edges.items():
+            spec, names = script.imports[span]
+            stem, ext = posixpath.splitext(target)
+            if (
+                target not in sources
+                or not spec.startswith(("./", "../"))
+                or posixpath.normpath(posixpath.join(posixpath.dirname(rel), spec)) not in (target, stem)
+            ):
+                return None
+            if any((stem + e != target and stem + e in sources) or stem + "/index" + e in sources for e in extensions):
+                return None
+            if (
+                names
+                and target in targets
+                and ext in (".ts", ".tsx")
+                and (dependency := imports(posixpath.basename(target), sources[target]))
+                and names <= dependency.declared
+            ):
+                erased.add(target)
+            else:
+                runtime.add(target)
+        return erased - runtime
+
+    try:
+        possible = {
+            rel: erased
+            for rel, edges in occurrences.items()
+            if rel.endswith((".ts", ".tsx")) and "type" in sources[rel] and not targets.isdisjoint(edges.values()) and (erased := checked(rel))
+        }
+        if not possible:
+            return
+        with within(10):
+            base = receipts.git_tree_sha_for_commit(repo)
+            dirty = parity.dirty_entries(repo)
+            if not base or {name for name, code in dirty if code in (" M", "M ")} != set(changed) or len(dirty) != len(changed):
+                return
+            parents = {parent for page in pages for parent in Path(page).parents if "app" in parent.parts}
+            inputs, blocked = _render_inputs(repo, base, sources, parents)
+            if not inputs.issubset(sources):
+                return
+            for entry in inputs - possible.keys():
+                if not _plain_shell(entry, sources[entry]):
+                    blocked.add(Path(entry).parent)
+
+            shared = {rel for rel in possible if rel in graph or rel not in pages}
+            pending = list(possible)
+            if shared:
+                pending.extend(pages)
+            checked_sources: set[str] = set()
+            while pending:
+                rel = pending.pop()
+                if rel in checked_sources:
+                    continue
+                checked_sources.add(rel)
+                if checked(rel) is None:
+                    return
+                pending.extend(occurrences.get(rel, {}).values())
+            if shared and blocked:
+                return
+            if not _same_sources(repo, base, tree_sha, checked_sources | inputs, set(changed), sources):
+                return
+            if parity.dirty_entries(repo) != dirty or receipts.git_tree_sha_for_commit(repo) != base:
+                return
+    except HarnessError, OSError, ValueError, IndexError, ImportError:
+        return
+    for rel, erased in possible.items():
+        if blocked.isdisjoint(Path(rel).parents):
+            for target in erased:
+                graph[target].discard(rel)
