@@ -5,8 +5,12 @@ import re
 import shlex
 import sqlite3
 import time
+from bisect import bisect_right
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import chdir, suppress
+from dataclasses import replace
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -28,6 +32,7 @@ from harness_core import (
     workspace_policy,
 )
 from harness_core import readings as core
+from harness_core import words as desk_words
 from harness_core.errors import HarnessError
 from harness_core.neighbours import since
 from harness_core.threads import Address
@@ -736,6 +741,7 @@ def _shown(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
     out = out or ["Nothing lies on your desk, and nothing of yours is open."]
     out += filter(None, [whole := who_hears.says(world, mine)])
     if opts.action is None and not opts.json:
+        out += _subjects(state, world, mine, asks)
         out += _handover(state, world, mine, out, [*asks, *my_asks])
     found = {
         "ok": True,
@@ -748,6 +754,181 @@ def _shown(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
         },
     }
     return found, out
+
+
+def _subjects(state: Path, world: desk.World, mine: Address, asks: Sequence[desk.Ask]) -> list[str]:
+    repos = set(world.repos.get(mine, ()))
+    if not repos or world.now(mine) != mine or not who_hears.subjects(world, mine, repos):
+        return []
+    try:
+        return _summary(state, world, mine, repos, asks)
+    except (*core.broken(), OverflowError):
+        return ["Subject reports incomplete. The desk could not confirm the current records."]
+
+
+def _released_today(state: Path, repo: str, root: Path, start: float, now: float) -> dict[str, float]:
+    from harness_core import change_page, files, live, older_git, running, wish_to_live
+
+    native, _ = change_page.histories(paths.resolve(state_dir=str(state)), root, repo)
+    saved = cast(dict[str, Any], files.read_state(native))
+    history = [live.Run(**row) for row in saved.get("runs", ())]
+    first = next((i for i, run in enumerate(history) if run.seen_at >= start), None)
+    if first is None or parity.history_cut(root):
+        return {}
+    if first and history[first - 1].state == live.LIVE and history[first - 1].new != history[first].old:
+        return {}
+    history = history[first:]
+    head = older_git.version(root)
+    before = history[0].old
+    if not head.tip or not older_git.COMMIT.fullmatch(before):
+        return {}
+    path = parity.read(root, "rev-list", "--first-parent", "--parents", "--exclude-first-parent-only", head.tip, "^" + before, "--")
+    positions: dict[str, int] = {}
+    expected = head.tip
+    for index, row in enumerate(path.decode().splitlines()):
+        oid, *parents = row.split()
+        if oid != expected or not parents:
+            return {}
+        positions[oid], expected = index, parents[0]
+    if expected != before:
+        return {}
+    positions[before] = len(positions)
+    versions = tuple((run.new, run.seen_at) for run in history)
+    runs = running.Runs(root, head.tip, head.ref, sees=True, versions=((before, 0.0), *versions), at=max(run.ended for run in history))
+    if not desk._releases(history, runs, positions, now):  # pyright: ignore[reportPrivateUsage]
+        return {}
+    published = wish_to_live.first_live(versions, own_changes.commits(root, [runs.tip], [before]))
+    return {tip: at for tip, (_, at) in published.items()}
+
+
+def _summary(state: Path, world: desk.World, mine: Address, repos: set[str], asks: Sequence[desk.Ask]) -> list[str]:
+    from harness_core import older
+    from harness_core.work_graph import _Reporting  # pyright: ignore[reportPrivateUsage]
+
+    now = world.at
+    zone = desk_words.zone()
+    today = datetime.fromtimestamp(now, UTC).astimezone(zone)
+    start = datetime.combine(today.date(), datetime.min.time(), zone).timestamp()
+    partial = bool(world.blind or world.unseen or world.lost or world.unread or world.listed_before_silence or any(world.machines.values()))
+    try:
+        reads = core.known(state, world, now, {x.tip for x in world.newest.values() if x.ready and x.tip})
+    except core.broken():
+        reads, partial = core.Known(world), True
+    desk_view = world
+    if mine[0] == world.here and world.states.get(mine) == threads.RUNNING and mine in world.queue_held:
+        desk_view = replace(world, queue_held=world.queue_held - {mine})
+    team = _Reporting(desk_view, repos, reads)
+    if team.lead != mine:
+        return []
+    people = {who for who, places in team.places.items() if places and places <= repos}
+    local = desk_words.places_of([name for here, name in people if here == world.here], desk.HOOK_S)
+    own = local.get(mine[1])
+    if not own or own.child or own.gone or not own.project or not own.folder or not Path.cwd().is_relative_to(Path(own.folder).resolve()):
+        return []
+    people = {
+        who for who in people if who[0] != world.here or ((place := local.get(who[1])) and place.project == own.project and not place.child and not place.left)
+    }
+    subjects = {who: name for who, name in team.subjects.items() if who in people and (who[0] != world.here or not local[who[1]].gone)}
+    if not subjects:
+        return []
+    partial |= len(subjects) != len(team.subjects)
+    submissions: dict[Address, dict[str, int]] = {who: {} for who in subjects}
+    submitted = defaultdict[tuple[Address, str], set[str]](set)
+    updates = defaultdict[tuple[Address, str], dict[str, int]](dict)
+    waiting: dict[Address, Counter[str]] = {who: Counter() for who in subjects}
+    builds, handed, reviewing, released = range(4)
+    roots: dict[str, Path] | None = None
+    releases: dict[str, dict[str, float]] = {}
+    changes = defaultdict[Address, list[desk.Assignment]](list)
+    for word in sorted(world.words):
+        changes[threads.follow(world.moves, word.writer)].append(word)
+
+    def captain(who: Address, at: float) -> Address | None:
+        if who not in people or who in team.unclear:
+            return None
+        if who in subjects and at == now:
+            return who
+        if orders := changes.get(who):
+            index = bisect_right(orders, at, key=lambda order: order.when)
+            by = orders[index - 1].lead if index else orders[0].previous
+            if index < len(orders) and by != orders[index].previous:
+                return None
+        else:
+            by = who_hears.started_by(world, who)
+        if at == now and by != who_hears.leads(world, who):
+            return None
+        if who in subjects:
+            return who if by == mine else None
+        return by if by in subjects and not team.places[by].isdisjoint(team.places[who]) else None
+
+    for (who, unit), line in world.newest.items():
+        if who not in people or line.note or world.dropped(line) or line.sender != who or who == mine or who[1].startswith((desk.NOTICED, core.OURS)):
+            continue
+        at, kind = now, builds
+        mark = world.mark(line.key)
+        if line.ready and line.tip and mark.said == desk.LIVE and mark.over == line.at:
+            repo = desk.repo_of(world, line)
+            if 0 < mark.seen < start or 0 < mark.first < start:
+                continue
+            original = line.original or line.lead
+            sent_to = mine if who in subjects else captain(who, line.said)
+            if repo not in team.places[who] or (who, unit, line.said) in team.disputed or original != sent_to:
+                partial = True
+                continue
+            if repo not in releases:
+                releases[repo] = {}
+                with suppress(*core.broken(), AttributeError):
+                    if roots is None:
+                        roots = older.repositories(state)
+                    if repo in roots:
+                        releases[repo] = _released_today(state, repo, roots[repo], start, now)
+            at = releases[repo].get(line.tip, 0.0)
+            if not (0 < line.said <= line.when <= at <= mark.seen <= mark.first <= now and at >= start):
+                partial = True
+                continue
+            kind = released
+        elif world.dealt(line):
+            continue
+        elif who not in team.current or (who[0] == world.here and local[who[1]].gone) or not 0 <= now - line.updated <= who_hears.OLD_S:
+            partial = True
+            continue
+        elif line.ready:
+            read = team.direct(who, unit, line.tip, line)
+            kind = reviewing if read and read.state == core.OPEN and read.began and team.reader(line, read) in people else handed
+            if kind == handed and read and read.state == core.OPEN and read.began:
+                partial = True
+        owner = captain(who, at)
+        if not owner:
+            partial |= kind == released or who in team.unclear
+        elif line.ready and line.tip:
+            submitted[owner, unit].add(line.ticket)
+            hands = submissions[owner]
+            hands[line.tip] = max(hands.get(line.tip, handed), kind)
+        else:
+            reports = updates[owner, unit]
+            reports[line.ticket] = max(reports.get(line.ticket, builds), kind)
+    totals = {owner: Counter(hands.values()) for owner, hands in submissions.items()}
+    for (owner, unit), reports in updates.items():
+        tickets = submitted[owner, unit]
+        for ticket, kind in reports.items():
+            if ticket in tickets or (not ticket and (tickets or len(reports) > 1)):
+                continue
+            totals[owner][kind] += 1
+    for ask in asks:
+        if ask.kind not in (desk.RESTS, desk.WENT) and (owner := captain(threads.follow(world.moves, ask.sender), now)):
+            waiting[owner][ask.kind] += 1
+
+    out = [f"Subject reports · {today:%d %b %Z} · confirmed records only" + (" · stale or incomplete" if partial else "")]
+    labels = {desk.WORD: "to answer", desk.DONT: "on hold", desk.STUCK: "stuck"}
+    for who, name in sorted(subjects.items(), key=lambda pair: (pair[1].casefold(), pair[0])):
+        counts = totals[who]
+        work = [f"{counts[k]} {label}" for k, label in enumerate(("in progress", "handed in", "in review", "live today")) if counts[k]]
+        if len(work) > 1:
+            work.insert(0, f"{counts.total()} pieces")
+        needs = [f"{n} {labels.get(k, 'to check')}" for k, n in waiting[who].items()]
+        attention = "For you · " + ", ".join(needs) if needs else "no requests seen"
+        out.append(f"{threads.one_line(name)} · {', '.join(work) or 'no recent work reported'} · {attention}")
+    return out
 
 
 def _handover(state: Path, world: desk.World, mine: Address, shown: list[str], asks: list[desk.Ask]) -> list[str]:
