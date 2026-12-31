@@ -856,6 +856,57 @@ def greeting(said: Row) -> Row:
         raise ValueError(f"another form ({type(exc).__name__})") from None
 
 
+def keep_objections(db: Any, reports: Sequence[tuple[str, float, bytes]]) -> None:
+    from harness_core import desk
+
+    pending: Row = {}
+    resolved: dict[str, float] = {}
+    legacy: dict[str, float] = {}
+    for machine, at, packed in reports:
+        part, error = _known(THREADS, packed)
+        if error:
+            continue
+        report = part.get("desk", {})
+        for row in report.get("asks", ()):
+            if row["kind"] != desk.DONT:
+                continue
+            name = desk.objection((machine, row["thread"]), row["id"], row["at"])
+            if row["over"]:
+                resolved[name] = row["at"]
+            else:
+                pending[name] = [machine, row, at - part["made"]]
+        for name, (seen, over, _, _) in report.get("marks", {}).items():
+            if desk.receipt_for(name, seen, over):
+                resolved[name] = over
+            elif len(name) == 6 and seen == over > 0:
+                legacy[f"dont:{name}:{float(over).hex()}"] = over
+    if legacy:
+        untyped = legacy.keys() - {name.rpartition(":")[0] for name in resolved}
+        query = """SELECT substr(name, 6) FROM json_each(?) j CROSS JOIN kept
+                   WHERE name BETWEEN 'open:' || j.value || ':' AND 'open:' || j.value || ':~'"""
+        candidates = pending.keys() | {name for (name,) in db.execute(query, (json.dumps(list(untyped)),))}
+        by_question: dict[str, list[str]] = defaultdict(list)
+        for name in candidates:
+            by_question[name.rpartition(":")[0]].append(name)
+        unique = {matches[0]: legacy[q] for q, matches in by_question.items() if q in untyped and len(matches) == 1}
+        if unique:
+            db.execute("INSERT OR IGNORE INTO kept(name, at, said) SELECT key, value, '0' FROM json_each(?)", (json.dumps(unique),))
+    if resolved:
+        db.execute(
+            """INSERT INTO kept(name, at, said) SELECT key, value, '1' FROM json_each(?) WHERE true
+               ON CONFLICT(name) DO UPDATE SET said = '1' WHERE kept.said = '0'""",
+            (json.dumps(resolved),),
+        )
+        db.execute("DELETE FROM kept WHERE name IN (SELECT 'open:' || key FROM json_each(?))", (json.dumps(resolved),))
+    if pending:
+        db.execute(
+            """INSERT OR IGNORE INTO kept(name, at, said)
+               SELECT 'open:' || key, 0, value FROM json_each(?) j
+               WHERE NOT EXISTS (SELECT 1 FROM kept WHERE name = j.key AND said = '1')""",
+            (json.dumps(pending),),
+        )
+
+
 def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
     saved = migration_view.kept(db, "refused", "refused_threads")
     refused: dict[str, dict[str, str]] = saved.get("refused", {})
@@ -908,6 +959,11 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
             bad = refused.setdefault(whose, {})
             if len(bad) < MOST or name == THREADS:
                 bad[threads.one_line(name, 80)] = why
+    if received := [machine for machine, name, *_ in better if name == THREADS]:
+        old = "SELECT machine, at, said FROM parts WHERE name = ? AND machine IN (SELECT value FROM json_each(?))"
+        reports = db.execute(old, (THREADS, text(received))).fetchall()
+        reports.extend((machine, at, packed_) for machine, name, _, at, packed_ in better if name == THREADS)
+        keep_objections(db, reports)
     db.executemany(
         """INSERT INTO parts(machine, name, number, at, said) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
            DO UPDATE SET number = ?3, at = ?4, said = ?5 WHERE number <= ?3""",
@@ -916,7 +972,7 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
     changed = text((refused, rejected)) != before
     if changed:
         keep(db, now, refused={machine: of for machine, of in refused.items() if of}, refused_threads=rejected)
-    if received := [machine for machine, name, *_ in better if name == THREADS]:
+    if received:
         keep_roles(db, now, received)
     return bool(better) or changed
 

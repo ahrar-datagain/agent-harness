@@ -402,7 +402,12 @@ class World:
             )
         ):
             return False
-        if ask.over or self.mark(ask.id).over >= ask.at or self.dropped(ask):
+        if ask.over or self.dropped(ask):
+            return False
+        if ask.kind == DONT:
+            if _resolved(self, ask):
+                return False
+        elif self.mark(ask.id).over >= ask.at:
             return False
         if ask.kind == RESTS:
             return self.rests(ask.sender)
@@ -559,7 +564,34 @@ def writing(state: Path, wait: float = 5, also: str = "", reads: bool = False) -
 _LED: Final = "SELECT 1 FROM sqlite_master WHERE name = 'desk_led'"
 
 
-def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> Row:
+def objection(sender: Address, id_: str, at: float) -> str:
+    return f"dont:{id_}:{float(at).hex()}:{key(*sender)}"
+
+
+def receipt_for(name: str, seen: float, over: float) -> bool:
+    return name.startswith("dont:") and seen == over > 0 and name.split(":")[2:3] == [float(over).hex()]
+
+
+def _receipt(ask: Ask, now: float) -> _Row:
+    return objection(ask.sender, ask.id, ask.at), ask.at, ask.at, "", now
+
+
+def _resolved(found: World, ask: Ask) -> bool:
+    receipt = objection(ask.sender, ask.id, ask.at)
+    proof = found.mark(receipt)
+    if proof.seen == proof.over == ask.at:
+        return True
+    legacy = found.mark(ask.id).over == ask.at or (not proof.seen and proof.over == ask.at)
+    return legacy and receipt.rpartition(":")[0] not in found.marks
+
+
+def _proofs(db: sqlite3.Connection, wanted: Collection[str]) -> Row:
+    query = """SELECT name, at, said FROM json_each(?) j CROSS JOIN kept k
+               WHERE k.name BETWEEN j.value AND j.value || '~'"""
+    return {name: [at if exact == "1" else 0, at, "", at] for name, at, exact in db.execute(query, (json.dumps(list(wanted)),))}
+
+
+def _own(state: Path, now: float, wait: float = 1, *, history: bool = False, wanted: Collection[str] = (), here: str = "") -> Row:
     found: Row = {"lines": [], "asks": [], "marks": {}, "heirs": [], "blind": [], "led": {}}
     with migration_view.opened(store(state), wait) as db:
         if db is None:
@@ -571,19 +603,25 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
                 found["old_notices"] = True
             else:
                 found["lines"].append(dict(row))
-        ask = "SELECT * FROM desk_asks WHERE at > ?"
-        found["asks"] = [dict(row) for row in db.execute(ask, (now - PAST_S,))]
+        ask = "SELECT * FROM desk_asks WHERE at > ? OR (kind = ? AND over = 0)"
+        found["asks"] = [dict(row) for row in db.execute(ask, (now - PAST_S, DONT))]
         if found["asks"]:
             routes = {
-                kind.partition(":")[2]: kind.partition(":")[0]
-                for (kind,) in db.execute(
-                    "SELECT kind FROM desk_past WHERE at > ? AND (kind GLOB 'once:*' OR kind GLOB 'follow:*')",
-                    (now - PAST_S,),
-                )
+                (kind.partition(":")[2], at): kind.partition(":")[0]
+                for kind, at in db.execute("SELECT kind, at FROM desk_past WHERE kind GLOB 'once:*' OR kind GLOB 'follow:*'")
             }
             for ask_ in found["asks"]:
-                if route := routes.get(ask_["id"]):
+                if route := routes.get((ask_["id"], ask_["at"])):
                     ask_["route"] = route
+        local = [one for one in found["asks"] if one["kind"] == DONT and not one["over"]]
+        if local or wanted:
+            here = here or threads.machine()
+            keys = {objection((here, one["thread"]), one["id"], one["at"]) for one in local}
+            found["marks"].update(_proofs(db, keys.union(wanted)))
+            if keys:
+                with neighbours.opened(state, wait) as peers:
+                    if peers:
+                        found["marks"].update(_proofs(peers, keys - found["marks"].keys()))
         for row in db.execute("SELECT * FROM desk_marks"):
             what, seen, over = row["what"], row["seen"], row["over"]
             taken = over and (over == seen or row["said"] in RUNS) and (len(what) == _KEY_SIZE or row["said"])
@@ -614,7 +652,19 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
 _SUBJECT: Final = re.compile(rf"(?:own:|taken:)?([0-9a-f]{{{_KEY_SIZE}}}|[0-9a-f]{{6}})(?=\.|$)")
 
 
-def _needed(marks: Mapping[str, Sequence[Any]], named: Collection[str], now: float, lines: Sequence[Row] = ()) -> Row:
+def _needed(marks: Mapping[str, Sequence[Any]], named: Collection[str], now: float, lines: Sequence[Row] = (), turn: int = 0) -> Row:
+
+    def batch(keys: set[str], limit: int = SENT) -> set[str]:
+        if len(keys) <= limit:
+            return keys
+        start = turn * limit % len(keys)
+        ordered = sorted(keys)
+        return set((ordered[start:] + ordered[:start])[:limit])
+
+    requests = {name for name in named if name.startswith("need:dont:")}
+    receipts = {name for name in marks if name.startswith("dont:")}
+    needed = receipts.intersection(named)
+    named = {name for name in named if not name.startswith(("need:dont:", "dont:"))}
 
     def gone(name: str) -> bool:
         its = _SUBJECT.match(name)
@@ -622,7 +672,18 @@ def _needed(marks: Mapping[str, Sequence[Any]], named: Collection[str], now: flo
 
     pairs = {name for name in marks if name.startswith(PAIRED)}
     held = {name for name, mark in marks.items() if mark[1] or name.startswith(_OWN)} - pairs
-    whole = {name: marks[name] for name in held if marks[name][3] > now - 86_400 or not gone(name)}
+    answered = {one for name in receipts if (one := name.split(":")[1]) in marks and marks[one][1] == marks[name][1]}
+    whole = {name: marks[name] for name in held - receipts - answered if marks[name][3] > now - 86_400 or not gone(name)}
+    current = {name for name in receipts if marks[name][3] > now - PAST_S - OVER_S or name.split(":")[1] in named}
+    wanted = batch(needed, SENT // 2)
+    for name in wanted | batch((current | needed) - wanted, SENT - len(wanted)):
+        if not marks[name][0]:
+            continue
+        whole[name] = marks[name]
+        id_ = name.split(":")[1]
+        if id_ in marks and marks[id_][1] == marks[name][1]:
+            whole[id_] = marks[id_]
+    whole.update(dict.fromkeys(batch(requests), [1, 0, "", 1]))
     if "low." in named:
         whole = {name: mark for name, mark in whole.items() if not name.startswith("low.") or name in named}
     if pairs:
@@ -648,7 +709,18 @@ def everywhere(
     stops: Collection[Row] = (),
     named: Collection[str] = (),
 ) -> Row:
-    said = _own(state, now, history=True)
+    from harness_core import neighbours_list
+
+    here = threads.machine()
+    wanted = {name for name in named if name.startswith("dont:")}
+    if not wanted:
+        wanted.update(f"dont:{name}:" for name in named if len(name) == 6)
+    said = _own(state, now, history=True, wanted=wanted, here=here)
+    missing = {name for name in wanted if name in named and name not in said["marks"]}
+    if missing:
+        with neighbours.opened(state) as peers:
+            if peers:
+                said["marks"].update({name: mark for name, mark in _proofs(peers, missing).items() if mark[0]})
     active = set(names) | left.keys()
     lines = sorted(
         (row for row in said["lines"] if not row["thread"].startswith(NOTICED + LED)),
@@ -656,12 +728,36 @@ def everywhere(
     )[:SENT]
     lines.extend(row for row in said["lines"] if row["thread"].startswith(NOTICED + LED))
     current = {(line["thread"], line["lead"], line["at"]) for line in lines}
-    asks = [row for row in said["asks"] if not row["over"] or row["over"] > now - OVER_S]
+    turn = 0
+    if sum(name.startswith("need:dont:") for name in named) > SENT or sum(name.startswith("dont:") for name in said["marks"]) > SENT:
+        with writing(state) as db:
+            turn = db.execute(
+                """INSERT INTO kept(name, at, said) VALUES('desk:objections', 0, '1')
+                   ON CONFLICT(name) DO UPDATE SET at = at + 1 RETURNING CAST(at AS INTEGER)"""
+            ).fetchone()[0]
+    marks = _needed(said["marks"], named, now, lines, turn)
+    holds: list[Row] = []
+    other: list[Row] = []
+    for row in said["asks"]:
+        if row["kind"] == DONT and not row["over"]:
+            proof = objection((here, row["thread"]), row["id"], row["at"])
+            if not said["marks"].get(proof, _NONE)[0]:
+                holds.append(row)
+                continue
+            if proof not in marks:
+                continue
+        if not row["over"] or row["over"] > now - OVER_S:
+            other.append(row)
+    budget = neighbours_list.LARGEST // 2
+    smallest = len(neighbours_list.text(dict.fromkeys(("id", "thread", "lead", "kind", "text", "meanwhile", "unit", "at", "over"), "")))
+    if len(holds) > budget // smallest or len(neighbours_list.text(holds)) > budget:
+        raise No("desk_too_many_objections", "The open objections cannot all fit in one desk report.")
+    asks = holds + sorted(other, key=lambda row: -row["at"])[: max(0, SENT - len(holds))]
     return {
         "lines": lines,
         "past": [[at, thread, lead] for at, thread, lead in said.get("past", ()) if thread in active and (thread, lead, at) not in current],
         "spoke": [[*row] for row in said.get("spoke", ()) if row[1] in active][: 4 * MOST],
-        "asks": sorted(asks, key=lambda row: -row["at"])[:SENT],
+        "asks": asks,
         "led": dict(
             sorted(
                 ((id_, both) for id_, both in said["led"].items() if id_ in active),
@@ -670,7 +766,7 @@ def everywhere(
         ),
         "left": dict(sorted(left.items(), key=lambda one: -one[1])[: 4 * MOST]),
         "stops": [*stops][:MOST],
-        "marks": _needed(said["marks"], named, now, lines),
+        "marks": marks,
         "heirs": said["heirs"],
     }
 
@@ -717,6 +813,11 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
         whose = {"sender": (machine, row["thread"]), "when": row["at"] + shift}
         about = {"route": "", "original": None, "called": ""} | row | whose | {"lead": address(row["lead"]), "word": None}
         ask = Ask(**{name: about[name] for name in Ask._fields})
+        if ask.kind == DONT:
+            question, _, source = objection(ask.sender, ask.id, ask.at).rpartition(":")
+            first = world.marks.setdefault("from:" + question, Mark(0, 0, source, 0))
+            if first.said != source:
+                world.marks[question] = _NONE
         world.asks.append(_known(ask, KINDS, WORD))
     for old, new, when in said.get("heirs", ()):
         if old.startswith(LED):
@@ -736,6 +837,8 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
     for when, thread, to in said.get("spoke", ()):
         world.reported.append((when + shift, (machine, thread), address(to), when))
     for what, (seen, over, text, first) in said.get("marks", {}).items():
+        if receipt_for(what, seen, over):
+            world.marks[what.rpartition(":")[0]] = Mark(seen, over, "", first + shift)
         if what.startswith(HANDOVER):
             by, _, answer = text.partition(" ")
             if what.startswith(RETURNED):
@@ -1003,6 +1106,7 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
         refused: Row = migration_view.kept(db, "refused").get("refused", {})
         rows = db.execute(ask).fetchall()
         heard = dict(db.execute("SELECT id, heard FROM machines"))
+        pending = db.execute("SELECT name, said FROM kept WHERE name GLOB 'open:dont:*'").fetchall()
     finally:
         if own_snapshot:
             db.rollback()
@@ -1018,6 +1122,15 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
             found.machines[machine] = f"what it said can't be read ({type(exc).__name__})"
             found.unread.add(machine)
     _parts = current
+    if pending:
+        current_asks = {objection(one.sender, one.id, one.at) for one in found.asks if one.kind == DONT}
+        for name, data in pending:
+            if name.removeprefix("open:") not in current_asks:
+                machine, row, shift = json.loads(data)
+                _add(found, machine, {"asks": [row]}, shift)
+    needed = {objection(one.sender, one.id, one.at) for one in found.asks if one.kind == DONT}
+    if needed:
+        _add(found, found.here, {"marks": _proofs(db, needed)}, 0)
     for machine in sorted(rejected & (found.told.keys() | heard.keys())):
         why = "the latest thread list was rejected"
         found.unread.add(machine)
@@ -1148,7 +1261,7 @@ def world(state: Path, here: str, wait: float = 1, *, discovered: bool = False, 
             _others(found, db)
     except _broken() as exc:
         found.trouble = _TROUBLE.format(type(exc).__name__)
-    own = _own(state, found.at, wait, history=True)
+    own = _own(state, found.at, wait, history=True, here=here, wanted={objection(x.sender, x.id, x.at) for x in found.asks if x.kind == DONT})
     _add(found, here, own, 0)
     _local_projects(found, state if discovered else None)
     found.old_notices = bool(own.get("old_notices"))
@@ -1425,8 +1538,32 @@ def _expired(state: Path, found: World, names: Collection[str]) -> None:
 
 def above(state: Path, here: str, names: Collection[str], *, origins: Row | None = None, named: set[str] | None = None) -> set[str]:
     found = world(state, here, discovered=origins is not None)
+    closed: list[Ask] = []
+    legacy: list[_Row] = []
+    for one in found.asks:
+        if one.kind != DONT or one.over:
+            continue
+        proof = objection(one.sender, one.id, one.at)
+        if _resolved(found, one):
+            if one.sender[0] == here and one.at <= found.at - PAST_S:
+                closed.append(one)
+            elif not found.mark(proof).seen:
+                legacy.append(_receipt(one, found.at))
+        elif named is not None:
+            named.add(proof)
+            named.add("need:" + proof)
+    if named is not None:
+        named.update(name.removeprefix("need:") for name in found.marks if name.startswith("need:dont:"))
+    if closed or legacy:
+        with writing(state) as db:
+            db.execute(
+                """UPDATE desk_asks SET over = ? WHERE kind = ? AND over = 0 AND (id, thread, at) IN
+                   (SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?))""",
+                (found.at, DONT, json.dumps([(one.id, one.sender[1], one.at) for one in closed])),
+            )
+            _put(db, [*legacy, *(_receipt(one, found.at) for one in closed)])
     if named is not None and not (found.trouble or found.unread or found.lost):
-        named.update((line.key for line in found.lines), (ask.id for ask in found.asks))
+        named.update((line.key for line in found.lines), (ask.id for ask in found.asks if ask.kind != DONT or not _resolved(found, ask)))
         if not found.unseen and not any(found.machines.values()) and any(k.startswith("low.") for k in found.marks):
             from harness_core import review_captain
 
@@ -1733,14 +1870,16 @@ def _record(db: sqlite3.Connection, now: float, rows: list[_Question], past: lis
             (now, json.dumps(past)),
         )
     db.execute(
-        "DELETE FROM desk_past WHERE at < ? AND (at < ? OR instr(kind, ':') = 0)",
-        (now - 3 * KEPT_S, now - PAST_S),
+        """DELETE FROM desk_past WHERE at < ? AND (instr(kind, ':') = 0 OR (at < ? AND NOT EXISTS (
+               SELECT 1 FROM desk_asks a WHERE a.id = substr(desk_past.kind, instr(desk_past.kind, ':') + 1)
+               AND a.at = desk_past.at AND a.kind = ? AND a.over = 0)))""",
+        (now - 3 * KEPT_S, now - PAST_S, DONT),
     )
     db.execute(
         "DELETE FROM desk_lines WHERE at < ? AND (thread NOT GLOB ? OR thread GLOB ?)",
         (now - KEPT_S, NOTICED + "*", NOTICED + LED + "*"),
     )
-    db.execute("DELETE FROM desk_asks WHERE at < ?", (now - PAST_S,))
+    db.execute("DELETE FROM desk_asks WHERE at < ? AND (kind <> ? OR over <> 0)", (now - PAST_S, DONT))
     return ids
 
 
@@ -1808,14 +1947,23 @@ def close(state: Path, world_: World, mine: Address, id_: str, now: float) -> No
             f"Nothing open of yours is called {id_}. `harness desk` shows what is.",
         )
     if found.sender != mine:
-        _set(state, [(id_, found.at, found.at, "", now)])
+        _resolve(state, found, "", now)
         tell(state, mine[1], [f"answered:{id_}"], now)
         return
     with writing(state) as db:
-        db.execute("UPDATE desk_asks SET over = ? WHERE id = ?", (now, id_))
+        db.execute("UPDATE desk_asks SET over = ? WHERE id = ? AND at = ?", (now, id_, found.at))
+        if found.kind == DONT:
+            _put(db, [_receipt(found, now)])
 
 
 type _Row = tuple[str, float, float, str, float]
+
+
+def _resolve(state: Path, ask: Ask, text: str, now: float) -> None:
+    rows = [(ask.id, ask.at, ask.at, text, now)]
+    if ask.kind == DONT:
+        rows.append(_receipt(ask, now))
+    _set(state, rows)
 
 
 def _put(db: sqlite3.Connection, rows: Collection[_Row]) -> None:
@@ -1831,6 +1979,21 @@ def _put(db: sqlite3.Connection, rows: Collection[_Row]) -> None:
         (json.dumps(list(rows)),),
     )
     old = max(row[4] for row in rows) - PAST_S - OVER_S
+    db.execute(
+        """INSERT OR REPLACE INTO kept(name, at, said)
+           SELECT what, over, '1' FROM desk_marks WHERE what GLOB 'dont:*' AND at < ?""",
+        (old,),
+    )
+    legacy = db.execute(
+        """SELECT a.id, a.thread, a.at FROM desk_asks a JOIN desk_marks m ON m.what = a.id AND m.over = a.at
+           WHERE a.kind = ? AND a.over = 0 AND m.at < ? AND (a.id, a.at) NOT IN
+             (SELECT substr(what, 6, 6), over FROM desk_marks WHERE what GLOB 'dont:*')""",
+        (DONT, old),
+    ).fetchall()
+    if legacy:
+        here = threads.machine()
+        receipts = {objection((here, thread), id_, at): at for id_, thread, at in legacy}
+        db.execute("INSERT OR IGNORE INTO kept(name, at, said) SELECT key, value, '0' FROM json_each(?)", (json.dumps(receipts),))
     db.execute("DELETE FROM desk_marks WHERE at < ? AND what NOT GLOB ?", (old, HANDOVER + "*"))
 
 
@@ -2196,7 +2359,7 @@ _FEW, _DAYS, _LONG = 5, 30, 100
 
 def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: float) -> Ask:
     found = open_ask(world_, lead, id_)
-    _set(state, [(id_, found.at, found.at, text, now)])
+    _resolve(state, found, text, now)
     return found
 
 
