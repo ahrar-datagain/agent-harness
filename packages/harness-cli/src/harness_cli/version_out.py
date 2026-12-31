@@ -219,10 +219,8 @@ def _last(said: bytes) -> str:
     return threads.one_line(lines[-1], 200) if lines else ""
 
 
-def all_(
-    config: paths.HarnessPaths, words: Sequence[str], limit_s: float, package: bytes = b"", only: str = "", *, verified: list[Place] | None = None
-) -> dict[str, Said]:
-    those = [one for one in (everywhere(config) if verified is None else verified) if only in ("", one.name)]
+def all_(config: paths.HarnessPaths, words: Sequence[str], limit_s: float, package: bytes = b"", only: str = "") -> dict[str, Said]:
+    those = [one for one in everywhere(config) if only in ("", one.name)]
     if not those:
         raise Stopped(f"No machine is called {only}.")
 

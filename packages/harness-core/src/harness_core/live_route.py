@@ -128,9 +128,9 @@ def _local(config: HarnessPaths, repo: str) -> tuple[Endpoint, Path]:
     return Endpoint(here, sample["id"], project, tuple(sorted(choices[0]["repos"])), repo, stamp, proof["tip"]), root
 
 
-def endpoint(config: HarnessPaths, repo: str, *, root: Path | None = None) -> Endpoint:
+def endpoint(config: HarnessPaths, repo: str, *, root: Path) -> Endpoint:
     local, registered = _local(config, repo)
-    _require(root is None or root.resolve() == registered, "This is not the registered checkout.")
+    _require(root.resolve() == registered, "This is not the registered checkout.")
     return local
 
 
