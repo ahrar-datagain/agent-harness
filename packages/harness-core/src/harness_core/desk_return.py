@@ -154,11 +154,11 @@ def _line(n: Nomination, text: str) -> desk.Line:
     return desk.Line(n.writer, n.unit, n.captain, True, text, "", n.branch, n.tip, "", n.at, n.at, route=desk.FOLLOW, said=n.at, ticket=n.ticket)
 
 
-def _shown(state: Path, n: Nomination) -> board.Shown:
+def _shown(state: Path, n: Nomination) -> tuple[board.Shown, float]:
     with migration_view.opened(desk.store(state)) as db:
         if not db:
             raise desk.No("return_unknown", WAIT)
-        sql = """SELECT s.people, s.before, s.now, e.rows FROM desk_handed h
+        sql = """SELECT s.people, s.before, s.now, e.rows, s.at, e.at FROM desk_handed h
                  JOIN desk_shown s USING (thread,unit,tip)
                  LEFT JOIN desk_examples e USING (thread,unit,tip)
                  WHERE h.thread=? AND h.unit=? AND h.tip=? AND h.at=? AND s.at>=h.at"""
@@ -174,7 +174,7 @@ def _shown(state: Path, n: Nomination) -> board.Shown:
                 for text in shown[1:3]
             )
         )
-        return shown
+        return shown, row[4] if row[4] == row[5] else 0.0
 
 
 def _decisions(state: Path, n: Nomination, its: readings.Known, hand: readings.Hand) -> Row:
@@ -260,12 +260,15 @@ def _source(config: paths.HarnessPaths, project: str, n: Nomination) -> tuple[Pa
     mends = review_repairs.from_commits(root, n.repo, [hand])[writer, n.tip]
     require(not any(mends.values()) and piece.get("mends") == mends)
     review = _decisions(state, n, its, hand)
+    shown, recorded = _shown(state, n)
+    if review.get("state") == readings.GO and recorded == review["ended"]:
+        review["example"] = _stamp([shown.people, shown.rows])
     return (
         root,
         {
-            "shown": _shown(state, n),
+            "shown": shown,
             "review": review,
-            "record": _stamp([line._replace(at=n.at, when=n.at), own, about["piece"], about["models"], world.noted[n.writer]]),
+            "record": _stamp([line._replace(at=n.at, when=n.at), own, about["piece"], about["models"], world.noted[n.writer], shown.before, shown.now]),
         },
         hand,
     )
@@ -307,6 +310,7 @@ def _review(state: Path, project: str, n: Nomination, vote: Row) -> str:
     require(status == world.states.get(reader) == "completed" and vote["began"] <= readings.seconds(completed) <= vote["ended"] <= time.time())
     outcome = readings.verdict(answer, vote["id"], n.tip, vote["form"], complete=True, base=n.scope.base)
     require(outcome.state == readings.GO and _stamp(outcome.found) == vote["findings"])
+    require(vote.get("example") == (_stamp([outcome.shown.people, outcome.shown.rows]) if outcome.shown.people else None))
     order = review_evidence.Order(name, n.tip, n.scope.base, readings.GO, vote["began"], n.ticket, n.unit, project, "")
     require(review_evidence.marked(prompt, vote["id"], order))
     require(re.findall(r"VERDICT ([a-f0-9]{8}) (GO|FIX) ([0-9a-f]{40,64})", answer.replace("*", "").replace("`", "")) == [(vote["id"], "GO", n.tip)])
@@ -507,7 +511,8 @@ def _respond(config: paths.HarnessPaths, project: Project, n: Nomination, reques
     root, result, hand = _source(config, project.local.project, n)
     require(content.common(root) == content.common(project.root))
     if values:
-        require(values["source"] == _stamp([_endpoint(project), result["record"], result["shown"]]))
+        require(values["source"] == _stamp([_endpoint(project), result["record"]]))
+        require(values["shown"] == _stamp(result["shown"]) or result["review"].get("example"))
         require(not values["issued"] or result["review"].get("id") == values["issued"])
     raw = return_range.pack(root, n.scope) if action == "source" else b""
     if not result["review"] and action == "source":
@@ -552,6 +557,9 @@ def serve() -> None:
 def _remember(state: Path, n: Nomination, evidence: Row) -> None:
     from harness_core import files
 
+    shown, review = evidence["shown"], evidence["review"]
+    if "example" in review:
+        require(evidence["proof"] and review["state"] == readings.GO and review["example"] == _stamp([shown[0], shown[3]]))
     files.ensure_private_dir(state / "desk" / "requests", base=state)
     with desk.writing(state) as db:
         records = migration_view.kept(db, n.name)
@@ -565,11 +573,13 @@ def _remember(state: Path, n: Nomination, evidence: Row) -> None:
                 and (not last["proof"] or last["proof"] == evidence["proof"])
             )
             if prior := last["review"]:
-                current = evidence["review"]
-                require(current and all(current[k] == v for k, v in prior.items() if k not in ("ended", "state", "findings")))
-                require(prior["state"] == readings.OPEN or prior == current)
+                require(review and all(review[k] == v for k, v in prior.items() if k not in ("ended", "state", "findings")))
+                require(prior["state"] == readings.OPEN or prior == review)
             if last == evidence:
                 return
+            if last["shown"] != shown:
+                require("example" in review and not last["proof"] and last["shown"][1:3] == shown[1:3])
+                new["writer"] = last["shown"]
         neighbours_list.keep_all(db, time.time(), {n.name: new})
 
 
@@ -643,41 +653,54 @@ class Checked(NamedTuple):
     def current(self, config: paths.HarnessPaths, *, saved: bool = True) -> None:
         require(_gate(config, self.project, self.nomination) == self.epoch)
         if saved:
+            n = self.nomination
+            job = _pending(n.repo) + n.key
             with migration_view.opened(desk.store(config.state)) as db:
-                current = migration_view.kept(db, self.nomination.name).get(self.nomination.name) if db else None
-                require(current and current["evidence"] == self.evidence)
+                current = migration_view.kept(db, n.name, job) if db else {}
+                require(current[n.name]["evidence"] == self.evidence and current[job]["line"] == self.project.local.head)
         require(0 <= time.monotonic() - self.before < shared.ANSWER_S)
 
 
 def collect(config: paths.HarnessPaths, n: Nomination, *, again: Checked | None = None, resuming: bool = False) -> tuple[Checked, bytes]:
     project = _project(config, n.repo)
     epoch = _gate(config, project, n)
-    require(not again or again.nomination == n and epoch == again.epoch)
-    grant = _stamp([n, _endpoint(project), epoch, project.scope, project.resources])
+    gate = _endpoint(project)
+    line = gate.pop("head")
+    grant = _stamp([n, gate, epoch, _policy(project), project.resources])
+    job = _pending(n.repo) + n.key
     with migration_view.opened(desk.store(config.state)) as db:
-        old = migration_view.kept(db, n.name).get(n.name) if db else None
-        if old:
-            require(old["evidence"]["request"] == grant)
-    if not again:
+        saved = migration_view.kept(db, n.name, job) if db else {}
+    old, pending = saved.get(n.name), saved.get(job)
+    if old:
+        require(pending and old["evidence"]["request"] == grant)
+    if again:
+        require(again.nomination == n and epoch == again.epoch and project.scope == again.project.scope and line == again.project.local.head)
+        require(pending and pending["line"] == line and old and old["evidence"] == again.evidence)
+    else:
         require(resuming or project.root == Path.cwd())
-        _reserve(config.state, n, grant, resuming)
+        if pending:
+            require(pending["request"] == grant and nominated(pending["scope"]) == n)
+            require(return_range.on_line(project.root, pending["line"], line))
+        else:
+            require(not resuming)
+        _reserve(config.state, n, grant, line, pending)
     require(_route(config, project, n.writer[0]).limited)
     captain, _ = _ask(config, project, n, epoch, n.captain, "captain")
     prior: Row = {}
     if old:
         last = old["evidence"]
-        require(last["identity"] == _stamp([_endpoint(project), epoch, captain["endpoint"], last["source"]]))
-        prior = {"source": last["source"], "issued": last["review"].get("id", "")}
+        require(last["identity"] == _stamp([grant, captain["endpoint"], last["source"]]))
+        prior = {"source": last["source"], "shown": _stamp(last["shown"]), "issued": last["review"].get("id", "")}
     source, data = _ask(config, project, n, epoch, n.writer, "again" if again else "source", **prior)
     before = time.monotonic()
     if source.get("ended") is True and not data:
         with desk.writing(config.state) as db:
-            consume(db, n, grant)
+            consume(db, n, grant, line=line)
         raise desk.No("return_ended", WAIT)
     report = source["result"]
     shown, vote = report["shown"], report["review"]
-    origin = _stamp([source["endpoint"], report["record"], shown])
-    identity = _stamp([_endpoint(project), epoch, captain["endpoint"], origin])
+    origin = _stamp([source["endpoint"], report["record"]])
+    identity = _stamp([grant, captain["endpoint"], origin])
     proof = ""
     if vote:
         reader = _address(vote["reader"])
@@ -728,25 +751,21 @@ def _pending(repo: str) -> str:
     return f"awaiting-comparison.{oid(repo)}."
 
 
-def _reserve(state: Path, n: Nomination, grant: str, resuming: bool) -> None:
+def _reserve(state: Path, n: Nomination, grant: str, line: str, prior: Row | None) -> None:
     from harness_core import files, live
 
     files.ensure_private_dir(state / "desk" / "requests", base=state)
     name = _pending(n.repo) + n.key
-    value = {"scope": n.fields(), "request": grant}
+    value = {"scope": n.fields(), "request": grant, "line": line}
     with desk.writing(state) as db:
-        existing = migration_view.kept(db, name).get(name)
-        if existing:
-            require(existing["request"] == grant and nominated(existing["scope"]) == n)
-        else:
-            require(not resuming)
+        require(migration_view.kept(db, name).get(name) == prior)
         neighbours_list.keep_all(db, time.time() + live.AWAY_S, {name: value})
 
 
-def consume(db: sqlite3.Connection, n: Nomination, grant: str) -> None:
+def consume(db: sqlite3.Connection, n: Nomination, grant: str, *, line: str = "") -> None:
     name = _pending(n.repo) + n.key
     previous = migration_view.kept(db, name).get(name)
-    require(previous and previous["request"] == grant and nominated(previous["scope"]) == n)
+    require(previous and previous["request"] == grant and nominated(previous["scope"]) == n and (not line or previous["line"] == line))
     db.execute("DELETE FROM kept WHERE name=?", (name,))
 
 
