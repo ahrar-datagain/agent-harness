@@ -455,6 +455,19 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float, *, ex
         out = [f"This cannot wait, so send it now as well: {call}", *close]
     elif not found.whom:
         out = [_IN_TICKET if mine[1].startswith(desk.MADE) else f"It lies on the desk. {_nobody(found)}"]
+        if not opts.ready:
+            warning = out[0]
+    elif not opts.ready and (held or to in world.queue_held or found.how not in (who_hears.STEP, who_hears.WAKE)):
+        if found.how == who_hears.UNKNOWN:
+            why = world.machines.get(to[0]) or found.why
+        elif to in world.queue_held:
+            why = "T3 is holding the recipient's queue"
+        elif held:
+            why = "the recipient is waiting for a person"
+        else:
+            why = "the recipient's last turn failed"
+        warning = f"The report is on the desk. Delivery is unconfirmed ({why}). There is nothing to send."
+        out = [warning]
     elif held:
         out = [f"It lies on the desk. Your lead {held}"]
     else:
