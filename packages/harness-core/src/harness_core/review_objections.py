@@ -539,9 +539,13 @@ def _paired(provider: sqlite3.Row, native: str, run: Row) -> bool:
 
 
 def _live(shell: sqlite3.Row, run: Row) -> bool:
+    if "manualContinuationOfRunId" in run:
+        previous = run["manualContinuationOfRunId"]
+        if not isinstance(previous, str) or not previous or previous != previous.strip() or previous == run["id"]:
+            return False
     item = _payload(shell)
     return (
-        _RUN_FIELDS <= run.keys() <= _RUN_FIELDS | {"workStartedAt"}
+        _RUN_FIELDS <= run.keys() <= _RUN_FIELDS | {"workStartedAt", "manualContinuationOfRunId"}
         and run["status"] == "running"
         and run["queuePosition"] is None
         and run["completedAt"] is None
