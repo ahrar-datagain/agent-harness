@@ -91,7 +91,13 @@ def _parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     allow = those.add_parser("allow", help="As the project lead, approve the settings requested on your desk.")
-    allow.add_argument("--coordinate", action="store_true", help="Commission the first verified lead after the previous release jobs have drained.")
+    allow.add_argument(
+        "--coordinate",
+        nargs="?",
+        const="",
+        metavar="DIGEST",
+        help="Preview the verified project inventory. Confirm that exact proposal with its digest to coordinate releases.",
+    )
     go = those.add_parser("go", help="Bring out what is ready on the main line.")
     go.add_argument("--visit", default="", help=argparse.SUPPRESS)
     go.add_argument("--by-itself", action="store_true", help="As the harness calls it: only what has its reader's yes.")
@@ -122,10 +128,10 @@ def _me() -> str:
         return "somebody at a shell"
 
 
-def _targets(config: paths.HarnessPaths) -> list[str]:
+def _targets(config: paths.HarnessPaths) -> dict[str, str]:
     from harness_cli import version_out
 
-    return [place.name for place in version_out.everywhere(config)]
+    return version_out.destinations(config)
 
 
 def run(argv: Sequence[str]) -> int:
@@ -141,10 +147,10 @@ def run(argv: Sequence[str]) -> int:
     if not workspace_policy.load_section(root, live.SECTION):
         print(json.dumps({"live": None}) if args.json else _BEGIN)
         return 2 if args.action and not getattr(args, "by_itself", False) else 0
-    if args.action == "allow" and args.coordinate:
+    if args.action == "allow" and args.coordinate is not None:
         from harness_core import live_route
 
-        return live_route.run(config, root, targets=_targets, commission=True, as_json=args.json)
+        return live_route.run(config, root, targets=_targets, commission=True, confirm=args.coordinate, as_json=args.json)
     if args.action == "allow":
         try:
             live_setup.allow(config, root)

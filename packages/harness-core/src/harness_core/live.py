@@ -244,6 +244,42 @@ def committed_guard(root: Path, revision: str) -> bool:
         raise _wrong("coordination", "cannot_confirm_committed_policy") from None
 
 
+def previous_publishers(root: Path, tip: str, published: str) -> tuple[list[str], bool, int]:
+    if calm_git.look(root, "rev-parse", "--is-shallow-repository").strip() != b"false":
+        raise Unseen("live_history", "The complete release history is required.")
+    history = calm_git.look(
+        root,
+        "--no-replace-objects",
+        "log",
+        "--full-history",
+        "-m",
+        "--no-renames",
+        "--format=",
+        "--raw",
+        "--no-abbrev",
+        *sorted({tip, published} - {""}),
+        "--",
+        ".harness.toml",
+    )
+    blobs = sorted({line.split()[3] for line in history.splitlines() if line.startswith(b":")} - {b"0" * 40})
+    if not blobs:
+        raise Unseen("live_history", "No committed project policy was found.")
+    raw = calm_git.look(root, "cat-file", "--batch", data=b"\n".join(blobs) + b"\n")
+    names = set[str]()
+    offset = 0
+    for blob in blobs:
+        end = raw.index(b"\n", offset)
+        identity, kind, size = raw[offset:end].split()
+        if identity != blob or kind != b"blob":
+            raise Unseen("live_history", "An earlier project policy is unreadable.")
+        offset = end + 1 + int(size)
+        table = tomllib.loads(raw[end + 1 : offset].decode()).get(SECTION, {})
+        if table.get("put") and (table.get("on") or table.get("coordination") != "required"):
+            names.add(table.get("on", ""))
+        offset += 1
+    return sorted(names - {""}), "" in names, len(blobs)
+
+
 def coordinated(root: Path, *, repo: str = "") -> bool:
     if workspace_policy.load_section(root, SECTION).get("coordination") == "required":
         return True
@@ -252,7 +288,7 @@ def coordinated(root: Path, *, repo: str = "") -> bool:
     private = config.config / "live"
     history = config.state / "live" / repo[:16]
     evidence = [private / f"{repo}.{ext}" for ext in ("json", "first", "spent")]
-    evidence.extend(history / name for name in ("coordinated", "decision.json", "publishing.json", "result.json"))
+    evidence.extend(history / name for name in ("coordinated", "participation.json", "decision.json", "publishing.json", "result.json"))
     for file in evidence:
         try:
             file.lstat()

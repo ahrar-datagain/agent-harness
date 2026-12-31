@@ -87,6 +87,26 @@ def everywhere(config: paths.HarnessPaths) -> list[Place]:
     return [one._replace(name=f"{one.name}-{at}") if names.setdefault(one.name, at) < at else one for at, one in enumerate(found.values())]
 
 
+def destinations(config: paths.HarnessPaths, places: list[Place] | None = None) -> dict[str, str]:
+    chosen = everywhere(config) if places is None else places
+    here = neighbours.name_here(config.state)
+    known = machines.load(config) | machines.load(config, "helpers")
+    for place in chosen:
+        if not place.reach:
+            valid = place.name == here
+        elif place.name not in known:
+            valid = False
+        else:
+            remote = machines.reach(known[place.name])
+            valid = (remote.reach, remote.shell, remote.python) == (place.reach, place.shell, place.python)
+        if not valid:
+            raise releases.Unseen("live_target", "A release destination has changed.")
+    result = {place.name: _target(place) for place in chosen}
+    if not here or len(result) != len(chosen) or len(chosen) != len(known) + 1:
+        raise releases.Unseen("live_target", "Release destinations are ambiguous.")
+    return result
+
+
 def _transfer(
     argv: Sequence[str], first: bytes, loader: bytes, package: bytes, limit_s: float, confirm: Callable[[bool], bool] | None
 ) -> tuple[subprocess.CompletedProcess[bytes], bool]:
@@ -162,8 +182,10 @@ def _last(said: bytes) -> str:
     return threads.one_line(lines[-1], 200) if lines else ""
 
 
-def all_(config: paths.HarnessPaths, words: Sequence[str], limit_s: float, package: bytes = b"", only: str = "") -> dict[str, Said]:
-    those = [one for one in everywhere(config) if only in ("", one.name)]
+def all_(
+    config: paths.HarnessPaths, words: Sequence[str], limit_s: float, package: bytes = b"", only: str = "", *, verified: list[Place] | None = None
+) -> dict[str, Said]:
+    those = [one for one in (everywhere(config) if verified is None else verified) if only in ("", one.name)]
     if not those:
         raise Stopped(f"No machine is called {only}.")
 
@@ -434,7 +456,7 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
                 name, _, access = _does(view, root, _calm(), ASK_S).strip().partition("\t")
                 if access not in ("ADMIN", "MAINTAIN", "WRITE") or not pulls_ask.VersionPull(pull.attempt, pull.branch, name.lower()).same_origin(root):
                     raise Stopped("Publication access is unconfirmed.")
-            live_route.publishing(root, commit, "publish", [p.name for p in everywhere(config)])
+            live_route.publishing(root, commit, "publish", destinations(config))
         if sends and live != commit and not place:
             _published(root, live, commit, pull)
     except (Stopped, Nobody, HarnessError, subprocess.TimeoutExpired) as exc:
@@ -463,16 +485,18 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
             return 1
         action = ["take-if", if_still]
     batch = os.environ.get("HARNESS_LIVE_BATCH", "") if not place else ""
+    verified = None
     if routed:
         try:
             if _commit(root, "refs/remotes/origin/main") != commit:
                 raise Stopped("The published revision changed.")
-            live_route.publishing(root, commit, "distribute", [p.name for p in everywhere(config)])
+            verified = everywhere(config)
+            live_route.publishing(root, commit, "distribute", destinations(config, verified))
         except HarnessError, Stopped:
             print("Release authority or destinations changed. Distribution stopped.")
             return 1
     prior = _kept(last) if batch else _started(last, place)
-    said = all_(config, [*action, commit, "", *there], TAKE_S, package, only=place)
+    said = all_(config, [*action, commit, "", *there], TAKE_S, package, only=place, verified=verified)
     now = {k: v._asdict() for k, v in said.items()}
     before = _kept(last)
     if if_still is not None and (before.get("commit"), before.get("was")) != (commit, if_still):

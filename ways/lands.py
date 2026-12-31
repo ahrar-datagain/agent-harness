@@ -222,6 +222,12 @@ test ! -f "$(dirname "$0")/$2/offline" || exit 255
 case "$3" in *" live --project-request;"*) ;; *) exit 255;; esac
 export HOME="$(dirname "$0")/$2"
 cd "$HOME" || exit 1
+if test -f lose-reply; then
+    reply=$("$HOME/.local/bin/harness" live --project-request) || exit 1
+    case "$reply" in *'"phase": "prepare"'*) rm lose-reply; exit 255;; esac
+    printf '%s\\n' "$reply"
+    exit 0
+fi
 exec "$HOME/.local/bin/harness" live --project-request
 """)
 route.chmod(0o755)
@@ -245,10 +251,6 @@ def state_of(name: str) -> Path:
     return shops / name / ".local/state/agent-harness"
 
 
-def private_of(name: str) -> Path:
-    return shops / name / ".config/agent-harness"
-
-
 def make_shop(name: str) -> None:
     folder = shop_root(name)
     folder.parent.mkdir(parents=True)
@@ -261,7 +263,7 @@ coordination="required"
 yes="nobody"
 check="git grep -q price $COMMIT"
 seen="cat {stage}"
-put="echo $COMMIT >> {count} && echo $COMMIT > {stage}"
+put="shop-put $COMMIT"
 [ways]
 price="python3 -c 'from price import price; assert price(2) == 6; print(price(2))' > $OUT/price"
 """)
@@ -319,17 +321,19 @@ for place in (east, west, counter, visitor):
     reports[place] = report
 
 
-def participation(name: str, execute: bool) -> None:
-    private = private_of(name) / "live"
-    private.mkdir(exist_ok=True, parents=True)
-    (private / f"{base}.json").write_text(json.dumps(dict(project="p", line="main", execute=execute)))
+def shop_put(name: str) -> Path:
+    return shops / name / ".local/bin/shop-put"
+
+
+shop_put(west).write_text(f'#!/bin/sh\necho "$1" >> "{count}" && echo "$1" > "{stage}"\n')
+shop_put(west).chmod(0o755)
 
 
 def connect(name: str, others: list[str]) -> None:
     config = paths.resolve(env=shop_env(name))
-    participation(name, name == west)
     expiry = (datetime.now(UTC) + timedelta(days=1)).isoformat()
     tables = {other: "helpers" if visitor in (name, other) else "machines" for other in others}
+    config.config.mkdir(parents=True, exist_ok=True)
     config.host_toml.write_text(
         "".join(
             f"[{table}.{other}]\nany=true\nssh='{other}'\nfolder='~/runs'\npython='python3'\nuv='uv'\ncheckouts=['~/Documents/shop']\n"
@@ -356,11 +360,10 @@ connect(east, [west, counter, visitor])
 connect(west, [east, counter])
 connect(counter, [east, west])
 connect(visitor, [east])
-(private_of(east) / "live" / f"{base}.first").write_text(json.dumps(dict(project="p", line="main", lead=[east, "mcp:lead"], publishers=[east, west])))
 
 
 def stale_schedule(name: str) -> bool:
-    private = private_of(name) / "live"
+    private = state_of(name) / "live" / base[:16] / "participation.json"
     held = private.with_name("aside")
     policy = shop_root(name) / ".harness.toml"
     original = policy.read_text()
@@ -403,7 +406,26 @@ def advance_price(formula: str = "n + n + n") -> str:
 
 with ThreadPoolExecutor(3) as callers:
     list(callers.map(price_test, (east, west, visitor)))
-    attempts = list(callers.map(lambda name: command(name, "live", "--json", "allow", "--coordinate").returncode, (east, east, west)))
+    preview = command(east, "live", "--json", "allow", "--coordinate")
+    if "proposal" not in preview.stdout:
+        raise RuntimeError(preview.stdout + preview.stderr)
+    plan = json.loads(preview.stdout)
+    digest = plan["proposal"]
+    note(
+        "7-prices",
+        f"Clean preview includes the verified installations and a caller-only visitor: {bool(preview.returncode) and set(plan['inventory']['members']) == {east, west, counter, visitor} and visitor not in plan['inventory']['publishers']}.",
+    )
+    lost_answer = shops / west / "lose-reply"
+    lost_answer.touch()
+    stopped_setup = command(east, "live", "--json", "allow", "--coordinate", digest)
+    waiting = command(west, "live", "--json", "go")
+    note(
+        "7-prices",
+        f"Lost preparation reply stopped the release before confirmation: {not lost_answer.exists() and bool(stopped_setup.returncode and waiting.returncode) and not count.exists()}.",
+    )
+    attempts = list(callers.map(lambda name: command(name, "live", "--json", "allow", "--coordinate", digest).returncode, (east, east, west)))
+    if attempts.count(0) != 1:
+        raise RuntimeError(str(attempts))
     note("7-prices", f"Price checks on the same base and candidate passed on east, west and the limited visitor. Leads commissioned: {attempts.count(0)}.")
     old_policy = shop_root(visitor) / ".harness.toml"
     required = old_policy.read_text()
@@ -436,8 +458,7 @@ reports[west]["threads"]["desk"] = desk.everywhere(state_of(west), time.time(), 
 comes(west, state_of(east), reports[west])
 same = go_live(west)
 second = advance_price()
-participation(west, False)
-participation(east, True)
+shop_put(west).rename(shop_put(east))
 following = go_live(west)
 note("8-move", f"The new lead recovered the same receipt: {same == late}. The next candidate ran on {following['executor']}: {following['new'] == second}.")
 note("8-move", f"Each candidate went out once, in order: {count.read_text().splitlines() == [candidate, second]}.")
