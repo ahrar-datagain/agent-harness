@@ -143,12 +143,20 @@ def _returns(
 ) -> dict[tuple[str, str], tuple[_Marks, frozenset[str]]]:
     world = reads.world
     raw = defaultdict[str, set[who_read.Word]](set)
+    votes = Counter[threads.Address]()
     for w in words:
         if w.place.startswith("reading ") and w.at > 0:
             raw[w.place].add(w._replace(at=0, order=()))
+            votes[w.who] += 1
     seen = {r.id: r for r in reads.readings}
     issued = {word.order.id: word.order for word in words if word.order}
     reported = Counter(r.id for r in reads.readings)
+    active = Counter(r.reader for r in reads.readings)
+    refused = defaultdict[tuple[str, str, threads.Address], float](float)
+    for reading in (*reads.readings, *reads.retained):
+        if reading.state == readings.FIX:
+            key = reading.repo, reading.unit, world.now(reading.lead)
+            refused[key] = max(refused[key], reading.when, reading.ended)
     result = dict[tuple[str, str], tuple[_Marks, frozenset[str]]]()
     for writer, (shift, data) in world.readings.items():
         previous = dict[threads.Address, readings.Reading]()
@@ -198,9 +206,42 @@ def _returns(
                 if (
                     old.id not in proven
                     or old.ended > order.handed
-                    or (old.repo, old.unit, world.now(old.lead), old.writer) != (order.repo, order.unit, world.now(order.lead), order.writer)
+                    or (old.repo, world.now(old.lead), old.writer) != (order.repo, world.now(order.lead), order.writer)
                     or order.round != readings.rounds(old) + 1
                 ):
+                    continue
+                if old.unit != order.unit:
+                    first, earlier = seen.get(old.id), issued.get(old.id)
+                    if not first or not known or not earlier or not past or (writer, order.id) not in pending:
+                        continue
+                    if (
+                        not first.ticket.strip()
+                        or first.ticket != known.ticket
+                        or old.ticket not in ("", first.ticket)
+                        or order.ticket not in ("", first.ticket)
+                    ):
+                        continue
+                    if old.state != readings.GO or order.state != readings.GO or not old.unit or not order.unit:
+                        continue
+                    if any(refused[order.repo, unit, world.now(order.lead)] >= old.when for unit in (old.unit, order.unit)):
+                        continue
+                    numbers = tuple(number for number, _, _ in links)
+                    points = [(source, weight) for _, source, weight in links if (source, weight) != ("unlinked", "")]
+                    if (
+                        order.reader[1] != readings.OURS + old.id
+                        or votes[order.reader] != 2
+                        or active[order.reader] != 2
+                        or order.reader == world.now(order.lead)
+                        or not old.at <= old.began <= earlier.completed
+                        or not order.at <= order.began <= past.completed
+                        or old.ended >= order.handed
+                        or reads.stopped(world.now(old.lead), old.unit)
+                        or not 0 < len(points) < len(numbers)
+                        or len(set(numbers)) != len(numbers)
+                        or any(source != old.id or weight not in readings.ALL_WEIGHTS or weight == "LOW" for source, weight in points)
+                    ):
+                        continue
+                    result[writer, order.id] = ((order.tip, numbers),), frozenset()
                     continue
                 if old.state == readings.GO and not any(weight != "LOW" for _, _, weight in links):
                     continue
@@ -249,7 +290,14 @@ def _linked(state: Path, reads: readings.Known, words: Sequence[who_read.Word], 
             return (writer, r.id, r.tip) in reported and word._replace(machine=name) in heard
 
         returns = _returns(reads, words, current, required, {(r.writer[0], r.id) for _, r in pending})
-        marked = {(m, row["id"]) for m, (_, data) in world.readings.items() for row in data.get("returns", ()) if row["mends"]}
+        marked = {(m, row["id"]): row["mends"] for m, (_, data) in world.readings.items() for row in data.get("returns", ()) if row["mends"]}
+        mixed = {key: marked[key] for key in returns.keys() & marked.keys() if any(source == "unlinked" for _, source, _ in marked[key])}
+        independent = set[tuple[str, str]]()
+        if mixed:
+            from harness_core import review_repairs
+
+            with suppress(*readings.broken()):
+                independent = review_repairs.separate(state, reads)
         found = dict[_Approval, _Marks]()
         for x, r in pending:
             machine, thread = r.reader
@@ -264,6 +312,15 @@ def _linked(state: Path, reads: readings.Known, words: Sequence[who_read.Word], 
             if r.round != len(before) + 1 or not confirmed(r):
                 continue
             marks, verified = returns.get((writer, r.id), ((), frozenset[str]()))
+            if links := mixed.get((writer, r.id)):
+                if (
+                    x.ticket != r.ticket
+                    or x.said != r.handed
+                    or world.newest.get((x.sender, x.unit)) != x
+                    or world.dealt(x)
+                    or any(((r.repo, number) in independent) != (source == "unlinked") for number, source, _ in links)
+                ):
+                    continue
             if before - by_id.keys():
                 if verified != frozenset(before):
                     continue
