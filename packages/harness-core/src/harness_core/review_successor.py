@@ -85,14 +85,18 @@ def _command(mine: Address, key: str = "") -> tuple[str, list[str]]:
     if len(rows) != 1 or not isinstance(rows[0][1], str) or not rows[0][1]:
         return "", []
     try:
-        command = shlex.split(rows[0][1])
-        if len(command) == 3 and Path(command[0]).name in ("bash", "zsh", "sh") and command[1] in ("-lc", "-c"):
-            command = shlex.split(command[2])
+        return str(rows[0][0]), command_words(rows[0][1])
     except ValueError:
         return "", []
+
+
+def command_words(raw: str) -> list[str]:
+    command = shlex.split(raw)
+    if len(command) == 3 and Path(command[0]).name in ("bash", "zsh", "sh") and command[1] in ("-lc", "-c"):
+        command = shlex.split(command[2])
     if command[:1] == ["timeout"] and len(command) > 2 and re.fullmatch(r"[1-9][0-9]*s?", command[1]):
         command = command[2:]
-    return str(rows[0][0]), command
+    return command
 
 
 def _current(its: Known, lead: Address, old: Reading, unit: str, tip: str) -> bool:
