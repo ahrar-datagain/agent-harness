@@ -505,6 +505,8 @@ def _returns(db: sqlite3.Connection, rows: Sequence[Row]) -> list[Row]:
             latest.setdefault((row["thread"], row["unit"], row["reader"]), row["at"])
     if not latest or not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_findings'").fetchone():
         return []
+    units = Counter((thread, reader) for thread, _, reader in latest)
+    requests = [[thread, unit, reader, at, units[thread, reader] == 2] for (thread, unit, reader), at in latest.items()]
     ask = f"""
         SELECT r.id, r.thread, r.unit, r.lead, r.repo, r.base, r.tip, r.round, r.at, r.state, r.reader, r.model,
                r.attempt, r.began, r.ended, r.until, r.target, h.at AS handed, json_extract(h.about, '$.order.' || r.id) AS placed,
@@ -516,10 +518,11 @@ def _returns(db: sqlite3.Connection, rows: Sequence[Row]) -> list[Row]:
          WHERE r.reader = k.value ->> 2 AND r.state IN ('go','fix') AND json_valid(h.about)
            AND h.about ->> '$.piece.repo' = r.repo AND h.about ->> '$.piece.tip' = r.tip AND h.about ->> '$.piece.base' = r.base
            AND json_type(h.about, '$.order.' || r.id) = 'array'
-           AND (first.at < k.value ->> 3 OR json_array_length(h.about, '$.piece.mends.' || r.tip))"""
+           AND (first.at < k.value ->> 3 OR json_array_length(h.about, '$.piece.mends.' || r.tip)
+                OR (k.value ->> 4 AND r.id = first.id AND r.state = 'go'))"""
     history = list[Row]()
     wanted = set[tuple[str, str]]()
-    for order in db.execute(ask, (json.dumps([[*key, at] for key, at in latest.items()]),)):
+    for order in db.execute(ask, (json.dumps(requests),)):
         one = dict(order)
         numbers: object = json.loads(one.pop("marks") or "[]")
         if not isinstance(numbers, list) or not all(isinstance(n, str) and re.fullmatch("[a-f0-9]{8}", n) for n in cast(list[object], numbers)):
