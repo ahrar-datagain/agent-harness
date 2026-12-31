@@ -388,3 +388,21 @@ def decide_wording() -> None:
 
 
 decide_wording()
+
+
+def returned_prices() -> None:
+    import sys
+    from importlib.util import find_spec
+    from pathlib import Path
+
+    if find_spec("harness_core.live_route") is None:
+        note("comparison", "No project endpoint is installed. The comparison stays at its source.")
+        return
+    env = {"HOME": str(HOME), "OUT": str(HOME), "GIT_ALLOW_PROTOCOL": "file", "PATH": os.environ["PATH"], "HARNESS_COLOPHON_BIN": "/bin/false"}
+    if os.environ.get("PYTHONPATH"):
+        env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+    result = subprocess.run([sys.executable, Path(__file__).with_name("desk_return.py")], env=env, text=True, capture_output=True, timeout=100, check=True)
+    note("comparison", result.stdout)
+
+
+returned_prices()

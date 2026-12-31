@@ -106,6 +106,13 @@ def _hands(state: Path, where: str, *more: object) -> list[Hand]:
         return [_hand(row) for row in db.execute(ask, more)]
 
 
+def original(state: Path, writer: str, tip: str) -> Hand:
+    rows = _hands(state, "thread = ? AND tip = ?", writer, tip)
+    if len(rows) != 1:
+        raise desk.No("return_unknown", readings.UNKNOWN)
+    return rows[0]
+
+
 def _notes(state: Path, hand: Hand, *, receiving: bool = False, **new: object) -> Hand:
     raw = {key: json.dumps(value) if key in ("next", "avoid", "ends", "causes", "about") else value for key, value in new.items()}
     if new.get("next") == {}:
@@ -682,6 +689,35 @@ class Beside:
         self.pool.shutdown()
 
 
+def comparison(config: paths.HarnessPaths, hand: Hand, confirm: Callable[[], None]) -> None:
+    current = _Go(config, threads.machine(), time.time(), comparison=hand)
+    current.names = kept_messages.places(current.state)
+    current.marks = review_repairs.requests(current.state, [hand])
+    current.reads([hand])
+    if not current.ordinary(hand) or current.held(hand) or not current.still(hand) or current.needs(hand)[0] != FIRST:
+        return
+    if original(config.state, hand.thread, hand.tip) != hand:
+        return
+    taken = current.takes(hand, FIRST)
+    if taken.next and taken.next["attempt"] == taken.next["round"] == 1 and not taken.next["old"]:
+        confirm()
+        if original(config.state, hand.thread, hand.tip) == taken:
+            current.begins(taken)
+
+
+def issued_task(state: Path, hand: Hand, review: Reading) -> str:
+    piece = _piece(hand)
+    called = ""
+    if review.reader[0] != review.writer[0]:
+        if review.reader[0] in kept_messages.places(state):
+            called = neighbours.name_here(state)
+            if not called:
+                raise desk.No("return_unknown", readings.UNKNOWN)
+        else:
+            piece = piece._replace(folder=Path("."), file="")
+    return reading_order.task(review.id, hand.unit, piece, readings.Step(""), called, form=review.form)
+
+
 def look(config: paths.HarnessPaths, now: float | None = None) -> None:
     state, here = config.state, threads.machine()
     now = time.time() if now is None else now
@@ -714,6 +750,7 @@ class _Go:
     config: paths.HarnessPaths
     here: str
     now: float
+    comparison: Hand | None = None
     its: Known = field(init=False)
     asked: dict[Address, Row] = field(default_factory=dict[Address, Row])
     mute: set[str] = field(default_factory=set[str])
@@ -1278,7 +1315,16 @@ class _Go:
         lead = self.its.world.now(hand.lead)
         if self.word(hand.lead, hand.unit):
             return ""
-        if self.its.world.trouble or silent(self.its.world, lead, self.now):
+        approved = self.comparison
+        scoped = approved and (hand.thread, hand.tip, hand.at, hand.about, hand.unit, lead) == (
+            approved.thread,
+            approved.tip,
+            approved.at,
+            approved.about,
+            approved.unit,
+            approved.lead,
+        )
+        if self.its.world.trouble or not scoped and silent(self.its.world, lead, self.now):
             return "no reader begins, because nobody knows right now whether it was stopped"
         return None
 

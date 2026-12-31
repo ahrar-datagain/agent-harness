@@ -342,6 +342,8 @@ class World:
     decisions: dict[str, set[tuple[Address, str]]] = field(default_factory=dict[str, set[tuple[Address, str]]])
     returned: dict[str, tuple[Address, str]] = field(default_factory=dict[str, tuple[Address, str]])
 
+    comparison_state: Path | None = None
+
     def now(self, address: Address) -> Address:
         from harness_core import who_hears
 
@@ -514,6 +516,11 @@ class World:
     def of(self, lead: Address) -> tuple[list[Line], list[Ask]]:
         reports = map(self._after_landing, self.latest(lead))
         lines = [x for x in reports if not self.dealt(x) and (x.ready or not lead[1] or not self.read(x, lead))]
+        if self.comparison_state and lead[0] == self.here:
+            from harness_core import desk_return
+
+            known = {line.key for line in lines}
+            lines.extend(x for x in desk_return.visible(self.comparison_state, self, lead) if not self.dealt(x) and x.key not in known)
         asks = [ask for ask in self.asks if self.open(ask) and self.on(ask, lead)]
         asks = [ask for ask in asks if ask.kind != WENT or lead[1] and not self.read(ask, lead)]
         lines.sort(key=lambda line: (not line.ready, line.when))
@@ -1175,6 +1182,8 @@ def world(state: Path, here: str, wait: float = 1, *, discovered: bool = False, 
     if not prompt:
         _rests(found)
     _led_by(found)
+    if not prompt:
+        found.comparison_state = state
     return found
 
 
