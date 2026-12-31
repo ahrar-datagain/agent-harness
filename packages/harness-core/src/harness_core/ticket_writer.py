@@ -256,8 +256,6 @@ class Run:
                 if key in started and self.world.states.get(who) in threads.RESTS and who != threads.follow(self.world.moves, started[key][0]):
                     continue
                 recipients[key].append(who)
-            if len(recipients[key]) > 1:
-                recipients[key] = [who for who in recipients[key] if self.world.states.get(who) != "completed"]
         return recipients
 
     def _appointment(self, key: str, target: str) -> list[float] | None:
@@ -416,9 +414,11 @@ class Run:
 
         current = desk.world(self.state, self.world.here)
         keys = self.starts.still_assigned(current, {one["key"] for one in ready.values()}, recipients)
-        active = {key for key in keys if all(current.states.get(who) != "completed" for who in recipients[key])}
+        for key in list(keys):
+            if any(self.world.states.get(who) != "completed" and current.states.get(who) == "completed" for who in recipients[key]):
+                keys.remove(key)
         for name, one in list(ready.items()):
-            if one["key"] not in active:
+            if one["key"] not in keys:
                 del one["sending"], one["sending_to"], ready[name]
         if ready:
             ticket_back.goes(self.state, current, ready, recipients, {}, self.now)
