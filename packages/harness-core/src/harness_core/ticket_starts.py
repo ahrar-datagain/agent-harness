@@ -438,11 +438,20 @@ class Starts:
                 self.to(key, STOPPED, reason=why)
             self.asks_lead(key, f"{why}: {key}. `harness tickets start {key}` lets its agent go on.")
             return ""
-        if row and (row.get("press") or (row.get("restart") and not after_stop)):
+        if row and row["stage"] == STOPPED and not after_stop and at <= max(row.get("stopped_at", 0), row.get("restart", {}).get("at", 0)):
+            return f"{key} already has a decision at or after that request."
+        was = (row.get("was") or row["stage"]) if row and ended else ""
+        resume = self._goes_on(key, row) if row and was in _HAS_THREAD and not row.get("press") else False
+        departed = was in _HAS_THREAD and resume is False
+        if after_stop and departed:
+            return f"{key} is still waiting for its original agent."
+        if row and (row.get("press") or resume is None or (row.get("restart") and not after_stop and not departed)):
             row["restart"] = {"at": at, "name": name, "user": user, "lead": [*lead], "text": text}
             self.keep()
-            return f"Restart requested for {key}. Its current agent must stop first."
-        if row and ended and (was := row.get("was") or row["stage"]) in _HAS_THREAD and self._goes_on(row):
+            if row.get("press"):
+                return f"Restart requested for {key}. Its current agent must stop first."
+            return f"Restart requested for {key}. Waiting to confirm its original agent."
+        if row and resume:
             since = "\n".join([*row.get("later", ()), *([text] if text else [])])
             message = ""
             if was != SAYS:
@@ -473,9 +482,45 @@ class Starts:
         self.keep()
         return f"{key} gets an agent. The ticket says how it goes on."
 
-    def _goes_on(self, row: Row) -> bool:
+    def _goes_on(self, key: str, row: Row) -> bool | None:
+        if not row.get("machine") or not row.get("thread"):
+            return None
         who = _address(row)
-        return who in self.world.states or bool(self.world.machines.get(who[0]))
+        if row["stage"] != STOPPED:
+            return who in self.world.states or bool(self.world.machines.get(who[0]))
+        world = self.world
+        target = threads.follow(world.moves, who)
+        if target[0] in world.unseen or target in world.moves or target in world.moving or target in world.queue_held:
+            return None
+        listed = who_hears._listed_at(world, target)  # pyright: ignore[reportPrivateUsage]
+        if not listed or listed < max(row["since"], row.get("stopped_at", 0)) or not -who_hears.ROOM_S <= self.now - listed <= neighbours.SILENT_S:
+            return None
+        while who != target:
+            if listed < world.left.get(who, 0):
+                return None
+            who = world.moves[who]
+        shift, tickets = world.tickets.get(target[0], (0.0, {}))
+        if tickets.get("unavailable"):
+            return None
+        assignments = tickets.get("threads", {})
+        history = tickets.get("history", {})
+        thread = target[1]
+        if thread not in assignments and thread not in history:
+            if target not in world.states:
+                return False
+            return True if world.states[target] else None
+        current = _table(assignments.get(thread))
+        assigned, since = current.get("ticket"), current.get("since")
+        if not world.states.get(target) or current.get("helps") or not isinstance(assigned, str) or not ticket_of.KEY.fullmatch(assigned):
+            return None
+        if not isinstance(since, int | float) or isinstance(since, bool) or not 0 < since <= listed - shift:
+            return None
+        if thread in history:
+            proof = _table(history[thread])
+            turns = proof.get("on")
+            if proof.get("partial") or not turns or turns[-1] != [assigned, since]:
+                return None
+        return assigned == key
 
     def _order_replies(self, words: Mapping[str, Row]) -> dict[str, desk.Mark]:
         incoming = {
@@ -818,7 +863,7 @@ class Starts:
             project = key.rpartition("-")[0]
             if not its or self.place.get("held") or project in paused:
                 return False
-            if row.get("was") in _HAS_THREAD and not self._goes_on(row):
+            if row.get("was") in _HAS_THREAD and self._goes_on(key, row) is not True:
                 return False
             lead = restart["lead"]
             if (lead and lead[0] and not self.leads(project, desk.address(*lead))) or (not lead and not restart["user"] and its.who != "anybody"):
