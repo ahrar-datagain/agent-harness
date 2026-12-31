@@ -36,7 +36,74 @@ NEAR_S: Final = 3 * 3600
 _LINE: Final = ("sender", "unit", "lead", "ready", "text", "unchecked", "branch", "tip", "file", "at", "when", "asked", "seen", "different", "ticket")
 
 
+def _keep_turns(its: Row, provisional: set[float]) -> None:
+    on = its["on"]
+    its["observed"] = [its["seen"], len(on), its.get("direct")]
+    cuts = [at for key, at in on if not key and at in provisional]
+    if cuts:
+        its["partial"] = cuts[-1]
+        its["provisional"] = cuts
+    else:
+        its.pop("partial", None)
+        its.pop("provisional", None)
+
+
+def _prior_turns(its: Row) -> None:
+    on = its["on"]
+    before = its.get("seen")
+    saved = its.get("provisional", ())
+    observed, count, direct = its.get("observed", (None, len(on), None))
+    changed = observed != before or direct != its.get("direct") or its.get("partial") != (saved[-1] if saved else None)
+    if not before or (not changed and count == len(on)):
+        return
+    provisional: set[float] = set()
+    if last := its.get("partial"):
+        blanks = Counter(at for key, at in on if not key)
+        if direct != its.get("direct") or (changed and "direct" in its and (not on or not on[-1][0])):
+            saved = ()
+        provisional.update(at for at in (*saved, last) if blanks[at] == 1)
+    if changed:
+        count = next((i for i, (key, at) in enumerate(on) if i and (at <= on[i - 1][1] or (key and at > before))), len(on))
+    if count < len(on):
+        prefix = {at: key for key, at in on[:count]}
+        if not count or on[count - 1][0]:
+            cut = math.nextafter(before, math.inf)
+            prefix[cut] = ""
+            if on[count][0] or on[count][1] > before:
+                provisional.add(cut)
+        for key, at in on[count:]:
+            if not key:
+                prefix[at] = ""
+                provisional.discard(at)
+        its["on"] = [[key, at] for at, key in sorted(prefix.items())]
+    _keep_turns(its, provisional)
+
+
+def _merge_turns(its: Row, proof: Row, one: Row, before: float, provisional: set[float]) -> None:
+    offset = its["shift"]
+    turns = [(key, at + offset) for key, at in proof["on"]]
+    start = turns[0][1]
+    older = {at: key for key, at in its["on"] if at < start or not key and at not in provisional}
+    provisional.intersection_update(older)
+    if before and before < start and older and (latest := max(older)) <= before and older[latest]:
+        cut = math.nextafter(before, math.inf)
+        if cut < start:
+            older[cut] = ""
+            provisional.add(cut)
+    if proof.get("partial") and turns[-1][1] not in older:
+        provisional.add(turns[-1][1])
+    for key, at in turns:
+        older.setdefault(at, key)
+    its["direct"] = proof["direct"] and proof["direct"] + offset
+    latest = max(older)
+    if one and its["direct"] > latest and not older[latest]:
+        older[its["direct"]] = one["ticket"]
+    its["on"] = [[key, at] for at, key in sorted(older.items())]
+
+
 def remembers(world: desk.World, of: Row) -> Row:
+    for its in of.values():
+        _prior_turns(its)
     builds = {world.now(line.sender) for line in world.lines if line.tip}
     for machine, (shift, said) in world.tickets.items():
         if said.get("unavailable"):
@@ -59,31 +126,29 @@ def remembers(world: desk.World, of: Row) -> Row:
             before = its.get("seen", its.get("at", 0))
             if seen + offset < before:
                 continue
-            on = its["on"]
+            provisional = set(its.get("provisional", ()))
             if id_ in history:
-                proof = history[id_]
-                turns = [[key, at + offset] for key, at in proof["on"]]
-                older = {at: key for key, at in on if at < turns[0][1] or not key and at != its.get("partial")}
-                if older and max(older) < turns[0][1] and before and before < turns[0][1]:
-                    older[math.nextafter(before, math.inf)] = ""
-                older.update((at, key) for key, at in turns)
-                its["direct"] = proof["direct"] and proof["direct"] + offset
-                latest = max(older)
-                if one and its["direct"] > latest and not older[latest]:
-                    older[its["direct"]] = one["ticket"]
-                its["on"] = [[key, at] for at, key in sorted(older.items())]
-                its["partial"] = turns[-1][1] if proof.get("partial") else 0
+                _merge_turns(its, history[id_], one, before, provisional)
             else:
+                on = its["on"]
                 key, since = one["ticket"], one["since"]
                 if not since:
                     if on and on[-1][0]:
                         on.append(["", math.nextafter(before, math.inf) if before else 0])
+                elif not key:
+                    at = since + offset
+                    provisional.discard(at)
+                    i = bisect_right(on, at, key=lambda turn: turn[1])
+                    if i and on[i - 1][1] == at:
+                        on[i - 1] = ["", at]
+                    else:
+                        on.insert(i, ["", at])
                 elif not on:
                     on.append([key, since + offset])
                 elif key != on[-1][0] and since + offset > on[-1][1]:
-                    if key and on[-1][0] and before and before < since + offset:
-                        its["partial"] = math.nextafter(before, math.inf)
-                        on.append(["", its["partial"]])
+                    if on[-1][0] and before and (cut := math.nextafter(before, math.inf)) < since + offset:
+                        provisional.add(cut)
+                        on.append(["", cut])
                     on.append([key, since + offset])
             turns = its["on"]
             expired = sum(at < world.at - KEPT_S for _, at in turns)
@@ -95,6 +160,7 @@ def remembers(world: desk.World, of: Row) -> Row:
                 "at": world.at,
                 "seen": seen + offset,
             }
+            _keep_turns(its, provisional)
     for name in list(of):
         if world.at - of[name].get("at", world.at) > KEPT_S:
             del of[name]
