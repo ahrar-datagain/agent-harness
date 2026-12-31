@@ -11,6 +11,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
@@ -31,6 +32,7 @@ from harness_core.threads import Address
 if TYPE_CHECKING:
     from harness_core.places import Place
     from harness_core.who_read import Word
+    from harness_core.work_graph import _Reporting  # pyright: ignore[reportPrivateUsage]
 
 OPEN: Final = "open"
 GO: Final = "go"
@@ -276,6 +278,12 @@ class Known:
 
     def of(self, tip: str, writer: Address | None = None) -> Reading | None:
         return self.tips.get((tip, writer))
+
+    @cached_property
+    def reporting(self) -> _Reporting:
+        from harness_core.work_graph import _Reporting  # pyright: ignore[reportPrivateUsage]
+
+        return _Reporting(self.world, {one.repo for one in self.readings if one.state == OPEN and one.began}, self)
 
     def add(self, one: Reading) -> None:
         if one.state == GO and one.replacement == "invalid":
@@ -1488,7 +1496,13 @@ def note(its: Known, line: desk.Line, now: float) -> str:
         return "no reader has begun yet" if plan or its.queued(line.sender, line.tip) else ""
     if one.state == OPEN and one.began:
         instead = f", {one.why}" if one.why else ""
-        return f"being read by {_short(one.model)} for {since(now - one.when)}, round {one.round} of {ROUNDS}{instead}"
+        start = its.reporting.began(one)
+        when = f"at {desk.clock(start)} ({since(now - start)} ago)" if 0 < start <= now else "at an unknown time"
+        model = f" with {name}" if (name := _short(one.model).strip()) else ""
+        activity = "Current activity is unknown"
+        if reader := its.reporting.reader(line, one):
+            activity = "The reader is at work" if its.world.states[reader] == threads.RUNNING else "The reader is idle"
+        return f"reading began {when}{model}, round {one.round} of {ROUNDS}{instead}. {activity}"
     if one.state == OPEN:
         return f"its reader was not started yet, {since(now - one.when)}"
     if one.state == GO:
