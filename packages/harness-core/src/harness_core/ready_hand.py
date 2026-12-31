@@ -207,9 +207,10 @@ def _check(state: Path, a: Attempt, about: Row) -> str:
     return _stamp([line, first, str(checkout), sorted(actors), _board(state, a), _body(about), its.plan(a.lead, a.unit)])
 
 
-def _unclaimed(db: sqlite3.Connection, a: Attempt, about: Row) -> str:
+def _unclaimed(db: sqlite3.Connection, a: Attempt, about: Row) -> tuple[str, str]:
     revisions = json.dumps([a.tip, *about["piece"]["older"]])
-    sql = """WITH tips AS (SELECT value FROM json_each(?1))
+    sql = """WITH tips AS (SELECT value FROM json_each(?1)
+                           UNION SELECT tip FROM reading_hands WHERE thread=?2 AND unit=?3 AND NOT over)
              SELECT 1 FROM reading_starts WHERE tip IN tips
              UNION ALL SELECT 1 FROM reading_successors WHERE tip IN tips
              UNION ALL SELECT 1 FROM readings WHERE tip IN tips OR (thread=?2 AND unit=?3)
@@ -219,14 +220,17 @@ def _unclaimed(db: sqlite3.Connection, a: Attempt, about: Row) -> str:
     _require(not db.execute(sql, (revisions, a.writer[1], a.unit, a.tip)).fetchone())
     past = db.execute("SELECT * FROM reading_hands WHERE thread=? AND unit=? AND NOT over ORDER BY tip", (a.writer[1], a.unit)).fetchall()
     older = set(about["piece"]["older"])
+    stage = "prepared"
     for hand in past:
         _, tip, _, lead, at, raw, began, _, _, pending, avoid, ends, causes, _ = hand
         previous = json.loads(raw)
-        _require(tip in older and lead == "\t".join(a.lead) and at < a.at and previous["piece"]["repo"] == about["piece"]["repo"])
+        if tip not in older:
+            stage = "receipt_only"
+        _require(lead == "\t".join(a.lead) and at < a.at and previous["piece"]["repo"] == about["piece"]["repo"])
         _require(
             not began and not pending and avoid == ends == causes == "[]" and not any(previous.get(k) for k in ("order", "sharing", "integration", "retired"))
         )
-    return _stamp(past)
+    return stage, _stamp(past)
 
 
 def prepare(state: Path, mine: Address, lead: Address, unit: str, now: float, about: Row, again: Attempt | None, eligible: bool) -> Attempt | None:
@@ -247,7 +251,8 @@ def prepare(state: Path, mine: Address, lead: Address, unit: str, now: float, ab
         proof = _check(state, a, about)
         with readings.writing(state) as db:
             row = _pending(db, a)
-            row["prepared"] = [proof, _unclaimed(db, a, about)]
+            stage, past = _unclaimed(db, a, about)
+            row[stage] = [proof, past]
             neighbours_list.keep(db, now, **{a.name: row})
     except desk.No:
         return None
@@ -275,7 +280,8 @@ def saving(state: Path, a: Attempt | None, about: Row, again: bool) -> Generator
             _require(versions == _versions(before, orders))
             row = _pending(db, a)
             _require(_gone(row["owner"], owner) if again else row["owner"] == owner)
-            _require(row["prepared"] == [proof, _unclaimed(db, a, about)])
+            stage, past = _unclaimed(db, a, about)
+            _require((not again or stage == "prepared") and row.get(stage) == [proof, past])
             db.execute("DELETE FROM kept WHERE name=?", (a.name,))
             about["ready"] = [_stamp(a), _body(about)]
             yield db
