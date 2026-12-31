@@ -38,7 +38,6 @@ from harness_core import (
     pulls_ask,
     readings,
     stopped,
-    t3_list,
     threads,
     ticket_of,
     waiting,
@@ -1122,7 +1121,6 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_rea
             now = time.time()
             keep_all(db, now, {"door": DOOR, "news": now})
     teller, memory, asker = Teller(config), Memory(), pulls_ask.Asker(config)
-    sidebar = t3_list.Beside(state)
     # One that stays open keeps all others from being the last, which would clean up: https://www.sqlite.org/wal.html
     stays = files.open_sqlite(neighbours.store(state))
     try:
@@ -1168,7 +1166,6 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_rea
                 asker.goes()
                 moves.goes()
                 readers.goes()
-                sidebar.goes()
             over = (old or now - began > LIFE_S) and not asker.busy()
             idle = now - last > STAYS_S and now >= ready and not asker.busy()
             if over or (idle and not moves.open() and not readers.open() and teller.due() == float("inf")):
@@ -1188,7 +1185,6 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_rea
         asker.ends()
         teller.ends()
         stays.close()
-        sidebar.ends()
     if teller.new.is_set():
         memory.git = compare_here(state)
     left = bool(neighbours_clash.settle(state, memory.git, time.time()).asks)
