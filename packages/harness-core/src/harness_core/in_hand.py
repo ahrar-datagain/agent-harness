@@ -143,11 +143,7 @@ def _readings(state: Path, world: desk.World, numbers: Set[str], now: float) -> 
 def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Iterator[Line]:
     left = {*numbers}
     wanted = {desk.answer_number(name) or name for name in numbers}
-    receipts: defaultdict[str, int] = defaultdict(int)
-    if world.halted:
-        for name, proof in world.marks.items():
-            if desk.receipt_for(name, proof.seen, proof.over) and name.split(":", 2)[1] in wanted:
-                receipts[name.rpartition(":")[0]] += 1
+    unverified: dict[str, str] = {}
     for ask in world.asks:
         short = desk.answer_number(ask.id) or ask.id
         if short not in wanted:
@@ -161,21 +157,23 @@ def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Ite
         stands = "it was taken back" if ask.over else "it is open" if open_ else "it no longer holds"
         answered = mark.over >= ask.at > 0
         previous = ""
+        unlinked = False
         if ask.kind == desk.DONT:
             stopped = world.dropped(ask)
             answered = mark.over == ask.at > 0 and not (open_ or ask.over or stopped)
             if stopped and not ask.over and mark.over == ask.at > 0 and mark.said:
-                name = desk.objection(ask.sender, ask.id, ask.at)
-                proof = world.mark(name)
-                unique = proof.seen == proof.over == ask.at and receipts[name.rpartition(":")[0]] == 1
-                if unique and 0 < proof.first < stopped and 0 < mark.first < stopped:
-                    previous = mark.said
+                unlinked = True
+                proof = world.mark(desk.objection(ask.sender, ask.id, ask.at))
+                if proof.seen == proof.over == ask.at and proof.first != ask.at and stopped < proof.first <= now:
+                    stands += " · the matching receipt shows a time after the stop. This does not establish when the receipt or reply was created."
         elif ask.over and desk.ours(ask) and ask.kind in (desk.WORD, desk.STUCK):
             answered = False
             reply = world.mark(reference)
             closed = ask.over + (ask.when - ask.at)
-            if reference != ask.id and not ask.called and reply.seen == reply.over == ask.at and 0 < reply.first < closed:
+            directed = all(ask.original or ask.lead) and all(ask.sender) and not ask.called
+            if directed and reference != ask.id and reply.seen == reply.over == ask.at and 0 < reply.first < closed:
                 previous = reply.said
+            unlinked = not previous and bool(reply.said or (mark.over == ask.at > 0 and mark.said))
         if answered:
             stands = f"the answer: {mark.said}" if mark.said else "it is closed"
         elif previous:
@@ -183,6 +181,10 @@ def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Ite
         left.difference_update(matched)
         for number in matched:
             yield number, f"{number} is from {ask.unit}, {since(now - ask.when)} ago: {ask.unit} {desk.KINDS.get(ask.kind, ask.kind)}: {ask.text} · {stands}"
+            if unlinked:
+                unverified[number] = short
+    for number, short in unverified.items():
+        yield number, f"A reply was saved under number {short}. Its original request could not be verified, so the text is hidden."
     for line in world.lines:
         for number in {line.short, line.key} & numbers:
             left.discard(number)
