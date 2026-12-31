@@ -3,7 +3,7 @@ import re
 import time
 import uuid
 from bisect import bisect_left, insort
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -60,6 +60,96 @@ _TITLE: Final = re.compile(rf"^(?:{'|'.join(WEIGHTS)}) (?:· |from a reading of 
 _HOUR, _DAY = 3600, 86_400
 TRIES: Final = 4
 _KEEPS: Final = ("id", "kind", "title", "note", "state", "human_required", "proof_required", "evidence")
+_WORK_PAGES: Final = 10
+
+
+def _header(row: Row) -> Row:
+    return {
+        "version": row["version"],
+        "category": row["status_category"],
+        "summary": row["summary"],
+        "ref": row.get("client_ref") or "",
+        "group": LABEL in (row.get("labels") or ()),
+        "parent": row.get("parent") or "",
+        "ended": row.get("resolved_at") or "",
+    }
+
+
+def _issues(asked: str) -> list[Row]:
+    return pieces.known(colophon_tickets.call(["issue", "list", asked, "--all", "--limit", "200", "--json"], timeout=90), "key", "version", "status_category")
+
+
+def _coverage(project: str, known: set[str]) -> dict[str, Row]:
+    rows = _issues(f"project = {project} AND statusCategory != done")
+    missing = known - {row["key"] for row in rows}
+    for some in batched(sorted(missing), 100):
+        closed = _issues(f"key in ({', '.join(some)})")
+        if {row["key"] for row in closed} != set(some):
+            raise HarnessError("older_incomplete")
+        rows.extend(closed)
+    found: dict[str, Row] = {}
+    for row in rows:
+        key, version = row["key"], row["version"]
+        total, done = row["work"]["todo_count"], row["work"]["todo_done"]
+        if (
+            not ticket_of.KEY.fullmatch(key)
+            or key in found
+            or key.rpartition("-")[0] != project
+            or row["project"] != project
+            or (row["status_category"] == "done") != (key in missing)
+            or type(version) is not int
+            or version <= 0
+            or type(total) is not int
+            or type(done) is not int
+            or not 0 <= done <= total
+        ):
+            raise HarnessError("older_incomplete")
+        found[key] = _header(row) | {"total": total, "open": 0 if key in missing else total - done}
+    return found
+
+
+def _todos(project: str, issues: Mapping[str, Row]) -> dict[str, Row]:
+    found: dict[str, Row] = {key: {} for key in issues}
+    lines = pieces._pages("delivery", "todos", "--project", project, of="todos")[0]  # pyright: ignore[reportPrivateUsage]
+    for line in lines:
+        key, id_ = line["key"], line["id"]
+        if (
+            line["project"] != project
+            or type(line["issue_version"]) is not int
+            or line["issue_version"] != issues[key]["version"]
+            or not isinstance(id_, str)
+            or not id_
+            or id_ in found[key]
+            or line["state"] not in ("open", "in_progress")
+        ):
+            raise HarnessError("older_incomplete")
+        found[key][id_] = [line["state"], line["title"]]
+    if any(len(found[key]) != issue["open"] for key, issue in issues.items()):
+        raise HarnessError("older_incomplete")
+    return found
+
+
+def _work_page(key: str, issue: Row, todos: Row, scan: Row) -> None:
+    cursors: list[str] = scan.setdefault("cursors", [])
+    more = ["--cursor", cursors[-1]] if cursors else []
+    page = colophon_tickets.call(["work", "list", key, *more, "--limit", "200", "--issue-version", str(issue["version"])])
+    if page["key"] != key or type(page["issue_version"]) is not int or page["issue_version"] != issue["version"]:
+        raise HarnessError("older_incomplete")
+    items: list[Row] = scan.setdefault("items", [])
+    rows = pieces.known(page["items"], "id", "kind", "state", "title")
+    if any(not isinstance(row["id"], str) or not row["id"] or not isinstance(row.get("note") or "", str) for row in rows):
+        raise HarnessError("older_incomplete")
+    items.extend({name: row[name] for name in _KEEPS if row.get(name)} for row in rows)
+    if cursor := page["next"]:
+        if not rows or cursor in cursors or not isinstance(cursor, str):
+            raise HarnessError("older_incomplete")
+        cursors.append(cursor)
+        return
+    active = {row["id"]: [row["state"], row["title"]] for row in items if issue["category"] != "done" and row["kind"] == "todo" and row["state"] != "done"}
+    if active != todos or sum(row["kind"] == "todo" for row in items) != issue["total"] or len({row["id"] for row in items}) != len(items):
+        raise HarnessError("older_incomplete")
+    del scan["cursors"]
+    scan["numbers"] = [number for row in items if row["id"] in active and (fault := older.read(row)) for number in fault.numbers]
 
 
 @dataclass
@@ -70,6 +160,7 @@ class Ticket:
     was: dict[str, Fault]
     now: dict[str, Fault]
     after: set[str] = field(default_factory=set[str])
+    active: Ticket | None = None
 
     @classmethod
     def of(cls, key: str, row: Row, items: Sequence[Row], open_: Mapping[str, Sequence[Any]]) -> Ticket:
@@ -77,7 +168,12 @@ class Ticket:
         was = {one.id: one._replace(weight=one.weight or "MEDIUM") for one in its}
         now = was | {one.id: one._replace(weight=open_[one.id][0]) for one in its if not one.weight and one.id in open_}
         now |= {id_: one._replace(how="", of="") for id_, one in now.items() if one.how == OLD and not one.done}
-        return cls(key, row, {one["id"]: one for one in items}, {**now} if row["category"] == "done" else was, now)
+        ticket = cls(key, row, {one["id"]: one for one in items}, {**now} if row["category"] == "done" else was, now)
+        if not ticket.shut and len(its) != len(was):
+            settled = {one.id for one in its if one.done}
+            if any(not one.done and one.id in settled for one in its):
+                ticket.active = cls.of(key, row, [item for item in items if item.get("state") != "done"], open_)
+        return ticket
 
     @property
     def project(self) -> str:
@@ -307,7 +403,13 @@ class _Board:
         words = [(key, word) for part in self.parts.values() for key, word in older.told(part).items() if key not in self.row["had"] and key not in self.sent]
         words.sort(key=lambda one: (one[1].at, one[0]))
         self.interrupted(words)
-        self.asks([word for _, word in words])
+        try:
+            self.asks([word for _, word in words])
+        except BROKEN:
+            if self.pending and not self.row.get("waiting"):
+                self.waiting()
+                self.saves()
+            raise
         for _ in range(TRIES):
             if self.round(words):
                 break
@@ -345,19 +447,7 @@ class _Board:
         return found
 
     def lists(self, asked: str) -> dict[str, Row]:
-        rows: list[Row] = colophon_tickets.call(["issue", "list", asked, "--all", "--limit", "200", "--json"], timeout=90)
-        return {
-            row["key"]: {
-                "version": row["version"],
-                "category": row["status_category"],
-                "summary": row["summary"],
-                "ref": row.get("client_ref") or "",
-                "group": LABEL in (row.get("labels") or ()),
-                "parent": row.get("parent") or "",
-                "ended": row.get("resolved_at") or "",
-            }
-            for row in rows
-        }
+        return {row["key"]: _header(row) for row in _issues(asked)}
 
     def named(self, keys: Collection[str]) -> dict[str, Row]:
         found: dict[str, Row] = {}
@@ -381,16 +471,19 @@ class _Board:
         with ThreadPoolExecutor(2) as pool:
             for some in batched(asks, 10):
                 for key, (its, version) in zip(some, pool.map(items, some), strict=True):
-                    there = {one["id"] for one in its}
-                    self.off(key, [one["id"] for one in self.lines(key).get("items", ()) if one["id"] not in there])
-                    self.run.kept[_name(key)] = {
-                        **self.lines(key),
-                        "version": version,
-                        "items": [{name: one[name] for name in _KEEPS if one.get(name)} for one in its],
-                    }
+                    self.keep(key, version, its)
                 self.run.save(*map(_name, some))
         self.row["tickets"] |= rows
         self.saves()
+
+    def keep(self, key: str, version: int, items: Sequence[Row]) -> None:
+        there = {one["id"] for one in items}
+        self.off(key, [one["id"] for one in self.lines(key).get("items", ()) if one["id"] not in there])
+        self.run.kept[_name(key)] = {
+            **self.lines(key),
+            "version": version,
+            "items": [{name: one[name] for name in _KEEPS if one.get(name)} for one in items],
+        }
 
     def saves(self) -> None:
         if (now := digest(self.row)) != self.last:
@@ -414,9 +507,10 @@ class _Board:
         self._destinations = None
         self.there = {key: Ticket.of(key, row, self.lines(key).get("items", ()), self.row["open"]) for key, row in self.row["tickets"].items()}
         names: dict[str, list[str]] = self.row["names"]
-        used = {old.repo for one in self.there.values() for old in one.now.values()}
+        views = [*self.there.values(), *(one.active for one in self.there.values() if one.active)]
+        used = {old.repo for one in views for old in one.now.values()}
         labels = {name: self.label(names[name][0], name) for name in used & names.keys()}
-        for one in self.there.values():
+        for one in views:
             for id_, old in one.now.items():
                 if (label := labels.get(old.repo, old.repo)) != old.repo:
                     one.now[id_] = old._replace(repo=label)
@@ -930,19 +1024,101 @@ class _Board:
             except BROKEN as exc:
                 self.run.fails(self.row["bad"].setdefault(one.key, {}), ticket_writer.reason(exc))
 
-    def recheck(self, recipients: Mapping[str, Address]) -> set[str]:
-        keys = {match[0].key for key in self.retry & recipients.keys() if (match := self.on.get(self.pending[key].number))}
-        keys.difference_update(self.run.wrote)
-        if not keys:
-            return set()
-        try:
-            rows = self.named(keys)
-            if any(row["version"] != self.lines(key).get("version") or row["category"] != self.there[key].row["category"] for key, row in rows.items()):
-                self.reads(rows)
-                self.begins()
-            return keys - rows.keys()
-        except BROKEN:
-            return keys
+    def holders(self, project: str, wanted: set[str]) -> dict[tuple[str, str], str | None]:
+        known = {
+            key for key, ticket in self.there.items() if ticket.project == project and any(not wanted.isdisjoint(one.numbers) for one in ticket.now.values())
+        }
+        progress: dict[str, Row] = self.row.setdefault("coverage", {}).setdefault(project, {})
+        observed = known | {key for key, scan in progress.items() if not wanted.isdisjoint(scan.get("numbers", ()))}
+        issues = _coverage(project, observed)
+        todos = _todos(project, issues)
+        todo = deque[str]()
+        for key in progress.keys() - issues.keys():
+            del progress[key]
+        for key, issue in issues.items():
+            if not todos[key] and key not in known:
+                progress.pop(key, None)
+                continue
+            stamp = digest([issue["version"], issue["category"], issue["total"], todos[key]])
+            scan = progress.setdefault(key, {})
+            if scan.get("stamp") != stamp:
+                scan = progress[key] = {"stamp": stamp}
+            if "numbers" in scan:
+                if key not in known and wanted.isdisjoint(scan["numbers"]):
+                    continue
+                if "items" in scan or (self.lines(key).get("version") == issue["version"] and scan.get("saved") == digest(self.lines(key)["items"])):
+                    continue
+                progress[key] = {"stamp": stamp}
+            todo.append(key)
+        for _ in range(_WORK_PAGES):
+            if not todo:
+                break
+            key = todo.popleft()
+            scan = progress[key]
+            try:
+                _work_page(key, issues[key], todos[key], scan)
+            except BROKEN:
+                del progress[key]
+                raise
+            if "numbers" not in scan:
+                todo.append(key)
+            elif key not in known and wanted.isdisjoint(scan["numbers"]):
+                del scan["items"]
+        if todo or _coverage(project, observed) != issues:
+            return {}
+        found: dict[str, str] = {}
+        for key, scan in progress.items():
+            for number in scan["numbers"]:
+                found[number] = "" if number in found else key
+        needed = known | {found[number] for number in wanted & found.keys() if found[number]}
+        fresh: list[str] = []
+        for key, scan in progress.items():
+            if key not in needed:
+                continue
+            if "items" in scan:
+                if len(fresh) == _WORK_PAGES:
+                    break
+                self.keep(key, issues[key]["version"], scan.pop("items"))
+                scan["saved"] = digest(self.lines(key)["items"])
+                fresh.append(_name(key))
+            self.row["tickets"][key] = {name: value for name, value in issues[key].items() if name not in ("open", "total")}
+        if fresh:
+            self.run.save(*fresh)
+        if any("items" in progress[key] for key in needed & progress.keys()):
+            return {}
+        copies = Counter(id_ for active in todos.values() for id_ in active)
+        matches: dict[tuple[str, str], str | None] = {}
+        for key in needed:
+            for row in self.lines(key)["items"]:
+                if row["kind"] != "todo" or not (one := older.read(row)):
+                    continue
+                numbers = one.numbers
+                if one.done:
+                    if copies[one.item] or not found.keys().isdisjoint(numbers):
+                        continue
+                elif copies[one.item] != 1 or any(found.get(number) != key for number in numbers):
+                    continue
+                for number in wanted.intersection(numbers):
+                    matches[number, one.id] = None if one.done else key
+        return matches
+
+    def recheck(self, recipients: Mapping[str, Address]) -> dict[tuple[str, str, str], str | None]:
+        wanted = defaultdict[str, set[str]](set)
+        for key, notice in self.pending.items():
+            if key not in recipients and not ((match := self.on.get(notice.number)) and match[0].now[match[1]].done):
+                continue
+            project = notice.filed.rpartition("-")[0]
+            if project in self.projects and key in self.row["had"]:
+                wanted[project].update((notice.number, notice.item))
+        found: dict[tuple[str, str, str], str | None] = {}
+        for project, numbers in wanted.items():
+            try:
+                found.update({(project, number, item): key for (number, item), key in self.holders(project, numbers).items()})
+            except BROKEN:
+                continue
+        if wanted:
+            self.begins()
+        return found
 
     def tells(self) -> None:
         if not self.pending and not self.row.get("waiting"):
@@ -956,40 +1132,23 @@ class _Board:
             for key, notice in self.pending.items()
             if key in recipients and key in self.row["had"] and notice.number == notice.item and notice.filed in self.row["bad"]
         }
-        held = self.unresolved([(notice.number, _Update(notice.filed, notice.item)) for notice in recovering.values()])
-        if recovering:
-            self.begins()
-        unconfirmed = self.recheck(recipients)
-        copies = Counter(
-            number
-            for ticket in self.there.values()
-            if not ticket.shut
-            for row in ticket.items.values()
-            if row["kind"] == "todo" and (fault := older.read(row)) and not fault.done
-            for number in fault.numbers
-        )
+        confirmed = self.recheck(recipients)
         notes: dict[tuple[str, str], dict[str, str]] = {}
         for key, notice in list(self.pending.items()):
-            if key not in self.row["had"] or notice.number in held:
+            identity = notice.filed.rpartition("-")[0], notice.number, notice.item
+            if key not in self.row["had"] or identity not in confirmed:
                 continue
-            match = self.on.get(notice.number)
-            if not match:
-                filed = self.there.get(notice.filed)
-                missing = filed and notice.item not in filed.now and self.now - self.row["had"].get(key, self.now) >= _DAY
-                if missing or filed and filed.shut:
-                    del self.pending[key]
-                continue
-            ticket, item = match
-            one = ticket.now[item]
-            if ticket.shut or one.done:
+            name = confirmed[identity]
+            if name is None:
                 del self.pending[key]
+                continue
+            ticket, item = self.there[name].active or self.there[name], notice.item
+            one = ticket.now.get(item)
+            if not one or ticket.shut or one.done:
                 continue
             writer = recipients.get(key)
             if (
                 not writer
-                or copies[notice.number] != 1
-                or notice.item != item
-                or ticket.key in unconfirmed
                 or (ticket.key in self.row["bad"] and (key not in recovering or ticket.key != notice.filed))
                 or ticket.project != notice.ticket.rpartition("-")[0]
                 or WEIGHTS.index(one.weight) > WEIGHTS.index(notice.weight)
@@ -1090,7 +1249,7 @@ class _Board:
         for word in (word for part in self.parts.values() for word in older.told(part).values()):
             if word.name and word.repo:
                 self.label(word.repo, word.name, self.project(word))
-        open_ = [(ticket, one) for ticket in self.there.values() if not ticket.shut for one in ticket.open()]
+        open_ = [(ticket, one) for ticket in self.there.values() if not ticket.shut for one in (ticket.active or ticket).open()]
         row["past"] = self.over()
         row["open"] = {
             one.id: [one.weight, older.cut(one.what, 120), row["names"].get(one.repo, ("",))[0], one.path, one.line, one.place, ticket.key, "", one.ids]
