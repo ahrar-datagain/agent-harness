@@ -273,8 +273,8 @@ def begins(state: Path, said: Row) -> Row:
             return wait
     try:
         places.confirm_ticket(config, new.order, new.model, now, said.get("physical"))
-    except (places_files.Stays, *neighbours.broken()) as exc:
-        return {"ok": True, "how": "later", "why": _reason(exc), "unavailable": True}
+    except (places_files.Stays, *neighbours.broken()):
+        return {"ok": True, "how": "later", "why": "Harness could not confirm enough capacity on the selected machine. It will try again.", "unavailable": True}
     with desk.writing(state) as db:
         row = (new.thread, "\t".join(desk.address(*lead)) if lead else "", now)
         db.execute("INSERT OR IGNORE INTO desk_led(thread, lead, at) VALUES(?, ?, ?)", row)
