@@ -34,6 +34,7 @@ from harness_core import (
     readings,
     review_archive,
     review_evidence,
+    review_objections,
     review_pending,
     review_repairs,
     review_replacement,
@@ -405,6 +406,7 @@ def begins(state: Path, said: Row) -> Row:
         return {"ok": True, "how": "later", "wait": True, "why": review_replacement.WAIT}
     launch = dict(said["new"])
     permit = launch.pop("placement", None)
+    scoped = review_objections.scoped(permit)
     new, lead, goes_on_ = (
         move_t3.New(**launch),
         said["lead"],
@@ -434,12 +436,21 @@ def begins(state: Path, said: Row) -> Row:
     if "placement" in said["new"]:
         machine = threads.machine()
         scope = review_pending.binding(machine, lead, said["repo"], said["tip"], said["reservation"], said["target"], launch)
-        if not _permitted(permit, machine, scope) or goes_on_ or said.get("successor") or new.thread != new.order or new.model != _model(said["target"]):
+        if (
+            (not scoped and not _permitted(permit, machine, scope))
+            or goes_on_
+            or said.get("successor")
+            or new.thread != new.order
+            or new.model != _model(said["target"])
+        ):
             return {"ok": True, "how": "later", "wait": True, "why": readings.UNKNOWN}
     elif not goes_on_ and not said.get("successor") and review_pending.guarded(state, new.order):
         return {"ok": True, "how": "later", "wait": True, "why": readings.UNKNOWN}
     why = places.still(config, said["target"], now, reservation=said["reservation"], continuing=continuing, physical=said.get("physical"))
-    if permit and (not why or isinstance(why, places.Headroom)):
+    if scoped:
+        if why or set(permit) != {review_objections.KEY} or not review_objections.claim(state, said, launch, permit[review_objections.KEY]):
+            return {"ok": True, "how": "later", "wait": True, "why": why or review_objections.WAIT}
+    elif permit and (not why or isinstance(why, places.Headroom)):
         action = review_pending.decide(state, new.order, said["tip"], permit, why, now, AGAIN_S)
         if action == "declined":
             places.release(config, said["reservation"])
@@ -473,6 +484,8 @@ def begins(state: Path, said: Row) -> Row:
     except move_t3.Deferred as wait:
         return {"ok": True, "how": "later", "wait": True, "why": str(wait)}
     except move_t3.Refused as no:
+        if scoped:
+            return {"ok": True, "how": "later", "wait": True, "why": review_objections.USED}
         places.release(config, said["reservation"])
         return {"ok": True, "how": "refused", "why": threads.one_line(no.args[-1], 200)}
     except (move_t3.Changed, move_t3.Lost, OSError, LookupError) as exc:
@@ -535,6 +548,69 @@ def _authorized(state: Path, grant: Row) -> bool:
         return actual == hands and (grant["machine"] == here or review_replacement.admit(db, grant))
 
 
+def reserved_review(state: Path, tip: str) -> tuple[_Go, Hand] | None:
+    hands = _hands(state, "tip = ?", tip)
+    if len(hands) != 1 or not _legacy_first(hand := hands[0]):
+        return None
+    order = hand.next
+    if order["begun"] or order.get("evidence") or order.get("checked") or hand.avoid or hand.causes or order.get("also"):
+        return None
+    current = _Go(paths.resolve(), threads.machine(), time.time())
+    current.names = kept_messages.places(state)
+    current.marks = review_repairs.requests(state, hands)
+    current.reads(hands)
+    its, piece = current.its, _piece(hand)
+    writer = current.here, hand.thread
+    before = readings.read_before(its, writer, hand.lead, hand.unit, piece)
+    repair = readings.recheck(its, writer, before, current.repairs[hand.thread, tip])
+    if current.unwanted(hand) is not None or not current.still(hand) or repair != readings.Repair() or hand.about.get("merged"):
+        return None
+    place = Place(**order["place"])
+    name = readings.OURS + order["id"]
+    plan = its.plan(hand.lead, hand.unit)
+    if (
+        not place.machine
+        or not place.project
+        or not place.reservation
+        or not re.fullmatch("[0-9a-f]{8}", order["id"])
+        or not hand.at <= order["at"] <= current.now
+        or (current.required and not _matches(place.target, order["new"]["model"], current.required))
+        or (plan and not _fits_plan(hand, plan, current.required))
+        or (hand.about["project"], piece.repo) not in review_evidence.projects_here(state)
+    ):
+        return None
+    remote = place.machine != current.here
+    limited = remote and place.machine not in current.names
+    called = neighbours.name_here(state) if remote and not limited else ""
+    if remote and not limited and not called:
+        return None
+    if limited:
+        piece = piece._replace(folder=Path("."), file="")
+    verdicts = [x for x in before if x.state in (GO, FIX)]
+    step = readings.Step("", target=place.target, place=place, last=verdicts[-1] if verdicts else None, had=readings.looked(verdicts))
+    title = readings.title(order["id"], hand.unit, step, its.world.titles.get(writer, ("", 0))[0])
+    text = reading_order.task(order["id"], hand.unit, piece, step, called, form=order["form"])
+    if order["new"] != move_t3.New(name, name, place.project, title, text, _model(place.target), "", False, "")._asdict():
+        return None
+    return (current, hand) if _hands(state, "tip = ?", tip) == hands else None
+
+
+def _fits_plan(hand: Hand, plan: readings.Plan, required: str) -> bool:
+    if plan.target == readings.ANY:
+        return True
+    its = hand.next
+    place = Place(**its["place"])
+    preference = (
+        not required
+        and plan.target.keys() == {"providerInstanceId", "model"}
+        and 0 < plan.when < hand.at <= hand.about.get("said", 0) <= its["at"]
+        and place.reservation
+        and its["new"]["project"] == place.project
+        and its["new"]["model"] == _model(place.target)
+    )
+    return bool(preference or readings.matches({"environmentId": place.machine, **plan.target}, place))
+
+
 def low_repair(state: Path, tip: str) -> tuple[Known, Hand, review_repairs.Marks, list[review_repairs.Source]] | None:
     hands = _hands(state, "tip = ? AND over = 0", tip)
     if len(hands) != 1:
@@ -561,6 +637,8 @@ def low_repair(state: Path, tip: str) -> tuple[Known, Hand, review_repairs.Marks
 
 
 def stands(state: Path, said: Row) -> Row:
+    if review_objections.KEY in said:
+        return {"ok": True, "readers": {}, review_objections.KEY: review_objections.answer(state, said[review_objections.KEY])}
     if request := said.get("placement"):
         machine = threads.machine()
         permit = review_pending.offer(state, machine, request["order"], request["scope"]) if machine == request["machine"] else {}
@@ -602,6 +680,8 @@ def stands(state: Path, said: Row) -> Row:
     if found:
         for name, receipt in review_replacement.received(state, found).items():
             found[name]["receipt"] = receipt
+        if said.get("review_receipts"):
+            review_objections.received(state, found)
         older_linked.confirm(state, threads.machine(), said["readers"], found)
     if said.get("returning"):
         allowed = _returning(said["returning"], said.get("required", ""))
@@ -838,6 +918,7 @@ class _Go:
         want: defaultdict[str, dict[str, str]] = defaultdict(dict)
         required = self.required
         returning: defaultdict[str, set[str]] = defaultdict(set)
+        receipts = {h.next["place"]["machine"] for h in hands if review_objections.KEY in h.next}
         units = {hand.unit for hand in hands}
         older = {tip for hand in hands for tip in hand.about["piece"]["older"]}
         for one in self.its.readings:
@@ -856,6 +937,8 @@ class _Go:
         for machine in want.keys() | returning.keys():
             try:
                 ask: Row = {"do": "reader-stands", "readers": [*want[machine].items()]}
+                if machine in receipts:
+                    ask["review_receipts"] = True
                 if returning[machine]:
                     ask.update(required=required, returning=sorted(returning[machine]))
                 said = self.there(machine, ask)
@@ -1641,6 +1724,15 @@ class _Go:
         return hand._replace(next=pending, why=why, due=due)
 
     def postpones(self, hand: Hand, why: str) -> tuple[Hand, bool]:
+        if review_objections.KEY in hand.next:
+            due = self.now + (SHORT_S if why == review_objections.USED else AGAIN_S)
+            with readings.writing(self.state) as db:
+                saved = db.execute(
+                    """UPDATE reading_hands SET why=?,due=?
+                       WHERE thread=? AND tip=? AND NOT over AND NOT began AND json(next)=json(?) AND json(about)=json(?)""",
+                    (why, due, hand.thread, hand.tip, json.dumps(hand.next), json.dumps(hand.about)),
+                )
+            return hand._replace(why=why, due=due) if saved.rowcount else hand, False
         if hand.next.get("fresh") or _legacy_first(hand):
             pending = {**hand.next, "waiting": True}
             return self.save_place(hand, pending, why, self.now + AGAIN_S) or hand, False
@@ -1765,24 +1857,18 @@ class _Go:
         grant = its.get("successor")
         automatic = grant and grant.get("automatic")
         legacy = _legacy_first(hand)
+        approval: Row = {}
         if legacy and _hands(self.state, "thread=? AND tip=?", hand.thread, hand.tip) != [hand]:
             return hand, False
+        scoped = review_objections.KEY in its
+        if scoped and not legacy:
+            return self.postpones(hand, review_objections.WAIT)
         if legacy and not stand:
-            if self.held(hand) or not self.still(hand):
+            if (self.unwanted(hand) is not None if scoped else self.held(hand)) or not self.still(hand):
                 return self.postpones(hand, ORIGINAL)
             plan = self.its.plan(self.its.world.now(hand.lead), hand.unit)
-            if plan and plan.target != readings.ANY:
-                place = Place(**its["place"])
-                preference = (
-                    not required
-                    and plan.target.keys() == {"providerInstanceId", "model"}
-                    and 0 < plan.when < hand.at <= hand.about.get("said", 0) <= its["at"]
-                    and place.reservation
-                    and its["new"]["project"] == place.project
-                    and its["new"]["model"] == _model(place.target)
-                )
-                if not preference and not readings.matches({"environmentId": machine, **plan.target}, place):
-                    return self.postpones(hand, ORIGINAL)
+            if plan and not _fits_plan(hand, plan, required):
+                return self.postpones(hand, ORIGINAL)
         if not its["begun"] and not stand:
             recovered = its.get(review_pending.RETURN)
             if recovered:
@@ -1833,7 +1919,14 @@ class _Go:
                 if not ready:
                     return hand, False
                 its = hand.next
-            if its.get("waiting"):
+            if scoped:
+                try:
+                    approval = review_objections.prepare(self.state, hand)
+                except readings.broken():
+                    approval = {}
+                if not approval:
+                    return self.postpones(hand, review_objections.WAIT)
+            if its.get("waiting") or scoped:
                 if _untracked_first(its):
                     its = {**its, "pinned": True}
                 arm = "at" if grant or its.get("goes_on") else "retry"
@@ -1863,6 +1956,10 @@ class _Go:
                 "goes_on": its.get("goes_on", False),
                 "mark": readings.mark(its["id"]),
             }
+            if scoped:
+                if not approval or _hands(self.state, "tip = ?", hand.tip) != [hand]:
+                    return self.postpones(hand, review_objections.WAIT)
+                ask["new"] = {**its["new"], "placement": approval}
             if its.get("collector"):
                 ask["collector"] = its["collector"]
             if assigned:
@@ -1894,6 +1991,10 @@ class _Go:
                 if saved:
                     self.lets_go(saved)
                 return saved or hand, False
+            if scoped:
+                if said.get("ok") is not True or said.get("how") not in ("begun", "there") or said.get("wait"):
+                    return self.postpones(hand, said.get("why") or review_objections.WAIT)
+                return self.postpones(hand, review_objections.USED)
             if legacy and (said.get("ok") is not True or said.get("how") not in ("begun", "there", "refused") or said.get("wait")):
                 return self.postpones(hand, said.get("why") or UNCONFIRMED)
             if (its.get("fresh") or its.get("pinned")) and (said.get("how") not in ("begun", "there") or said.get("ok") is not True):
@@ -1923,6 +2024,17 @@ class _Go:
                 if its.get("goes_on") and said["how"] == "there" and not stands_["readers"]:
                     return self.postpones(hand, ORIGINAL)
         stand = self.asked.get((machine, thread))
+        if scoped and stand:
+            scope = its[review_objections.KEY]["scope"]
+            binding = review_pending.binding(
+                machine, (self.here, hand.thread), hand.about["piece"]["repo"], hand.tip, its["place"]["reservation"], its["place"]["target"], its["new"]
+            )
+            if (
+                stand.get(review_objections.KEY) != neighbours_list.digest(scope)
+                or binding != scope["binding"]
+                or stand["status"] in ("failed", "interrupted", "rolled_back")
+            ):
+                return self.postpones(hand, review_objections.USED)
         if (
             automatic
             and stand
@@ -1935,7 +2047,7 @@ class _Go:
                 return hand, False
             return self.wrong(hand, tells=True, failure=stand), True
         if stand and stand["began"]:
-            if not self.admits(hand, stand["began"]):
+            if not self.admits(hand, stand["began"]) and not scoped:
                 self.drops(hand)
             return hand, False
         if late:
@@ -1993,10 +2105,12 @@ class _Go:
             ask = "SELECT 1 FROM reading_hands WHERE thread = ? AND tip = ? AND over = 0"
             if not db.execute(ask, (hand.thread, hand.tip)).fetchone():
                 return False
-            if grant := its.get("successor"):
+            grant = its.get("successor")
+            if grant or review_objections.KEY in its:
                 stored = db.execute(f"SELECT {_COLUMNS} FROM reading_hands WHERE thread = ? AND tip = ?", (hand.thread, hand.tip)).fetchone()
-                if _hand(stored) != hand:
+                if not stored or _hand(stored) != hand:
                     return False
+            if grant:
                 if grant.get("automatic"):
                     if not review_replacement.admit(db, grant):
                         return False
@@ -2094,6 +2208,8 @@ def reservation(config: paths.HarnessPaths, mine: Address, tip: str, now: float)
         order, (machine, thread) = one.id, one.reader
     if one or hand.began or hand.next.get("begun"):
         status = "started"
+    elif review_objections.KEY in hand.next:
+        status = "review-only"
     elif go.held(hand):
         status = "held"
     elif hand.ends or hand.over and hand.next or not line.ready and hand.next:
