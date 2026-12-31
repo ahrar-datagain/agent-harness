@@ -3373,24 +3373,27 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
         if not folder or not Path(folder).is_dir():
             return ""
         wanted = {who for x in asks for who in whose[x.id]}
-        first = neighbours_list.first_authors(db, wanted, found.moves)
-        if not first:
-            return ""
-        made: set[Address] = set()
-        remaining = set(first.values())
+        complete = False
 
-        def check(repo: Path) -> None:
-            if remaining:
-                made.update(first[key] for key in _unpublished(repo) & first.keys())
-                remaining.difference_update(made)
+        def on_branch(candidates: set[str]) -> set[str]:
+            nonlocal complete
+            matches: set[str] = set()
 
-        with radar.one_look():
-            inside, closed = parity.apart([Path(folder)], own_changes.around)
-            if not (repos := inside.get(Path(folder))):
-                return ""
-            _, unread = parity.apart((repo for repo, _ in repos), check)
-        if version != db.execute("PRAGMA data_version").fetchone():
+            def check(repo: Path) -> None:
+                if len(matches) < len(candidates):
+                    matches.update(_unpublished(repo) & candidates)
+
+            with radar.one_look():
+                inside, closed = parity.apart([Path(folder)], own_changes.around)
+                repos = inside.get(Path(folder), [])
+                _, unread = parity.apart((repo for repo, _ in repos), check)
+            complete = bool(repos) and not (closed or unread)
+            return matches
+
+        first = neighbours_list.first_authors(db, wanted, found.moves, on_branch)
+        if first is None or version != db.execute("PRAGMA data_version").fetchone():
             return ""
+    made = set(first.values())
     said, names = _fits(
         [
             (
@@ -3402,7 +3405,7 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
         ],
         room,
     )
-    looked = {f"looked:{x.id}" for x in asks if not (closed or unread) and not made & whose[x.id]} - told
+    looked = {f"looked:{x.id}" for x in asks if complete and not made & whose[x.id]} - told
     done.tell(thread, [*names, *looked])
     with suppress(sqlite3.Error, OSError, HarnessError):
         done.write(state, now, HOOK_S, "\n".join(said))

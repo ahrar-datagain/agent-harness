@@ -1001,7 +1001,9 @@ def notice_folder(db: Any, machine: str, thread: str) -> str:
     return "" if why else report["threads"].get(thread, {}).get("folder", "")
 
 
-def first_authors(db: Any, wanted: Collection[Address], moves: Mapping[Address, Address]) -> dict[str, Address] | None:
+def first_authors(
+    db: Any, wanted: Collection[Address], moves: Mapping[Address, Address], on_branch: Callable[[set[str]], set[str]] = set
+) -> dict[str, Address] | None:
     query = """SELECT p.name, p.at, p.said, k.said FROM parts p
                LEFT JOIN kept k ON k.name = 'repo:authors:' || p.machine || char(9) || p.name
                WHERE p.name GLOB 'repo:*'"""
@@ -1015,9 +1017,11 @@ def first_authors(db: Any, wanted: Collection[Address], moves: Mapping[Address, 
             for who, keys in by.items():
                 if threads.follow(moves, address(who)) in wanted:
                     candidates.update(keys)
+        if not candidates or not (matches := on_branch(candidates)):
+            return {}
         for name, raw, shift, by, checked in sources:
             for who, keys in by.items():
-                if shared := candidates & keys.keys():
+                if shared := matches & keys.keys():
                     if not checked and _known(name, raw)[1]:
                         return None
                     owner = threads.follow(moves, address(who))
