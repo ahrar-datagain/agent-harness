@@ -76,7 +76,19 @@ def _args(scope: Row, action: str) -> list[str]:
     return ["harness", "desk", _ACTION, *neighbours.address(scope["writer"]), scope["tip"], scope["order"], *sorted(scope["versions"]), action, digest(scope)]
 
 
-def _current(its: readings.Known, hand: readings.Hand) -> Row:
+def _appointed(state: Path, world: desk.World, writer: Address, captain: Address) -> bool:
+    try:
+        with migration_view.opened(desk.store(state)) as db:
+            if not db:
+                return False
+            query = "SELECT thread, lead, at FROM desk_led WHERE thread IN (?,?)"
+            rows = db.execute(query, (writer[1], captain[1])).fetchall()
+        return len(rows) == 2 and all((person[1], join(world.led[person]), world.noted[person]) in rows for person in (writer, captain))
+    except readings.broken():
+        return False
+
+
+def _current(state: Path, its: readings.Known, hand: readings.Hand) -> Row:
     pending = hand.next
     world, piece = its.world, hand.about["piece"]
     writer, captain = (world.here, hand.thread), hand.lead
@@ -101,6 +113,7 @@ def _current(its: readings.Known, hand: readings.Hand) -> Row:
         or not world.titles.get(captain, ("", 0))[0].casefold().startswith("captain · ")
         or world.led.get(writer) != captain
         or world.led.get(captain) != lead
+        or not _appointed(state, world, writer, captain)
         or any(x.writer in (writer, captain) and x.when > line.said for x in world.words)
         or (owner != lead and (owner != (desk.PART, repo) or lead[0] == world.here))
         or (owner == lead and who_hears.subject_captain(world, writer) != captain)
@@ -118,11 +131,17 @@ def _current(its: readings.Known, hand: readings.Hand) -> Row:
         or its.stopped(lead, unit)
     ):
         return {}
+    record: Row | None = pending.get(KEY)
+    if KEY in pending and (not record or type(record) is not dict or record.keys() != {"scope", "command"} or type(record.get("scope")) is not dict):
+        return {}
+    starts = _starts(its, captain, unit, record, record["scope"] if record else {}, writer=writer, since=pending["at"])
+    if not starts:
+        return {}
     place = pending["place"]
     order = {k: v for k, v in pending.items() if k not in (KEY, "waiting", "retry", "pinned")}
     prior = its.piece(writer, captain, unit, repo, piece["older"])
     plan = its.plan(captain, unit)
-    return {
+    scope: Row = {
         "writer": join(writer),
         "captain": join(captain),
         "lead": join(lead),
@@ -133,9 +152,10 @@ def _current(its: readings.Known, hand: readings.Hand) -> Row:
         "machine": place["machine"],
         "project": place["project"],
         "versions": named,
-        "hand": digest([line, hand.about, order, prior, plan, world.began.get(writer), world.began.get(captain)]),
+        "hand": digest([line, hand.about, order, prior, plan, starts[writer], starts[captain]]),
         "binding": review_pending.binding(place["machine"], writer, repo, hand.tip, place["reservation"], place["target"], pending["new"]),
     }
+    return scope if record is None or record["scope"] == scope else {}
 
 
 def _local(state: Path, tip: str) -> tuple[readings.Hand, Row] | None:
@@ -147,7 +167,7 @@ def _local(state: Path, tip: str) -> tuple[readings.Hand, Row] | None:
     if not checked:
         return None
     go, hand = checked
-    scope = _current(go.its, hand)
+    scope = _current(state, go.its, hand)
     if not scope:
         return None
     return hand, scope
@@ -158,7 +178,7 @@ def _issued(hand: readings.Hand, scope: Row) -> bool:
     return bool(record and record["scope"] == scope and review_successor.completed(hand.lead, record["command"]) == _args(scope, _ISSUE))
 
 
-def _authority(state: Path, scope: Row) -> str:
+def _authority(state: Path, scope: Row, record: Row | None = None) -> str:
     here = threads.machine()
     lead, writer = neighbours.address(scope["lead"]), neighbours.address(scope["writer"])
     repo, unit = scope["repo"], scope["unit"]
@@ -180,18 +200,20 @@ def _authority(state: Path, scope: Row) -> str:
     ):
         return ""
     claims = [x for x in world.heirs if x[1] == (desk.PART, repo)]
-    return digest([lead, world.began[lead], claims]) if len(claims) == 1 and claims[0][2] == lead else ""
+    if len(claims) != 1 or claims[0][2] != lead:
+        return ""
+    starts = _starts(its, lead, unit, record, scope)
+    return digest([lead, starts[lead], claims]) if starts else ""
 
 
 def _instruction(state: Path, scope: Row) -> bool:
-    authority = _authority(state, scope)
-    if not authority:
-        return False
     key = _PREFIX + digest(scope)
     with migration_view.opened(readings.store(state)) as db:
-        record = migration_view.kept(db, key).get(key) if db else None
+        record: Row | None = migration_view.kept(db, key).get(key) if db else None
+    if not record or type(record) is not dict or record.keys() != {"command", "authority"} or not (authority := _authority(state, scope, record)):
+        return False
     return bool(
-        record and record["authority"] == authority and review_successor.completed(neighbours.address(scope["lead"]), record["command"]) == _args(scope, _ALLOW)
+        record.get("authority") == authority and review_successor.completed(neighbours.address(scope["lead"]), record["command"]) == _args(scope, _ALLOW)
     )
 
 
@@ -570,6 +592,146 @@ def _live(shell: sqlite3.Row, run: Row) -> bool:
     )
 
 
+class _Interval(NamedTuple):
+    run: str
+    provider: str
+    started: float
+    ended: float
+
+
+def _interval(db: sqlite3.Connection, who: Address, command: object, expected: list[str]) -> _Interval:
+    if not isinstance(command, str) or not command.strip():
+        raise ValueError
+    (row,) = _rows(db, _ITEMS, "turn_item_id=? AND thread_id=? AND type='command_execution' AND status='completed'", command, who[1])
+    item = _payload(row)
+    start, end = _when(item["startedAt"]).timestamp(), _when(item["completedAt"]).timestamp()
+    if (
+        item["id"] != command
+        or item["threadId"] != who[1]
+        or item["runId"] != row["run_id"]
+        or item["status"] != "completed"
+        or item["type"] != "command_execution"
+        or not row["provider_thread_id"]
+        or item["providerThreadId"] != row["provider_thread_id"]
+        or not isinstance(item["input"], str)
+        or review_successor.command_words(item["input"]) != expected
+        or not 0 < start < end <= time.time()
+    ):
+        raise ValueError
+    return _Interval(row["run_id"], row["provider_thread_id"], start, end)
+
+
+def _start_at(db: sqlite3.Connection, world: desk.World, who: Address, interval: _Interval | None, *, issuer: bool) -> float:
+    latest = world.began[who]
+    query = f"""SELECT {", ".join(_COLUMNS[_RUNS])} FROM {_RUNS} INDEXED BY {_RUNS}_thread_ordinal_idx
+                WHERE thread_id=? ORDER BY ordinal DESC"""
+    previous = 0
+    newer = 0.0
+    writer_start = 0.0
+    for row in db.execute(query, (who[1],)):
+        ordinal = row["ordinal"]
+        if not isinstance(ordinal, int) or ordinal < 1 or previous and ordinal + 1 != previous:
+            raise ValueError
+        previous = ordinal
+        run = _payload(row)
+        if (
+            run["status"] != row["status"]
+            or run["id"] != row["run_id"]
+            or run["threadId"] != who[1]
+            or type(run["ordinal"]) is not int
+            or run["ordinal"] != ordinal
+        ):
+            raise ValueError
+        if run["requestedAt"] != row["requested_at"] or run["completedAt"] != row["completed_at"]:
+            raise ValueError
+        requested = _when(row["requested_at"]).timestamp()
+        end = _when(row["completed_at"]).timestamp() if row["completed_at"] is not None else None
+        if row["status"] == "cancelled" and run["startedAt"] is None:
+            if "workStartedAt" in run or end is None or not 0 < requested <= end <= world.at:
+                raise ValueError
+            continue
+        start = _when(run["startedAt"]).timestamp()
+        if not 0 < requested <= start <= world.at or not newer and (start != latest or row["status"] in threads.BY_HAND):
+            raise ValueError
+        if row["status"] == "running":
+            if end is not None or newer:
+                raise ValueError
+        elif row["status"] not in ("completed", "failed", "cancelled", "interrupted") or end is None or not start <= end <= world.at:
+            raise ValueError
+        if newer and (start >= newer or end is None or end > newer):
+            raise ValueError
+        if writer_start:
+            return writer_start
+        if interval is None:
+            return start
+        if start > interval.ended:
+            newer = start
+            continue
+        if issuer:
+            if (
+                run["id"] != interval.run
+                or row["status"] not in ("running", "completed")
+                or run["providerThreadId"] != interval.provider
+                or row["provider_thread_id"] != interval.provider
+                or start > interval.started
+                or (end is not None and end < interval.ended)
+            ):
+                raise ValueError
+            return start
+        if start >= interval.started:
+            raise ValueError
+        writer_start = newer = start
+    if writer_start and previous == 1:
+        return writer_start
+    raise ValueError
+
+
+def _starts(
+    its: readings.Known, who: Address, unit: str, record: Row | None, scope: Row, *, writer: Address | None = None, since: float = 0
+) -> dict[Address, float]:
+    world = its.world
+    try:
+        table = _P + "threads"
+        columns: dict[str, dict[str, str]] = {
+            table: dict.fromkeys(("thread_id", "created_at", "archived_at", "deleted_at", "payload_json", "title"), "TEXT"),
+            _RUNS: _COLUMNS[_RUNS],
+            _ITEMS: _COLUMNS[_ITEMS],
+        }
+        with t3_runs.table_reader(columns, {_RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal")}, functions=("json_extract",)) as db:
+            db.row_factory = sqlite3.Row
+            people = (who, writer) if writer else (who,)
+            available = db.execute(
+                f"""SELECT thread_id,created_at,title FROM {table} WHERE thread_id IN (SELECT value FROM json_each(?))
+                AND archived_at IS NULL AND deleted_at IS NULL AND json_extract(payload_json,'$.handoff.state') IS NULL""",
+                (json.dumps([p[1] for p in people]),),
+            )
+            born = {
+                row["thread_id"]: _when(row["created_at"]).timestamp()
+                for row in available
+                if threads.one_line(row["title"]) == world.titles[world.here, row["thread_id"]][0]
+            }
+            if any(not 0 < born[p[1]] <= world.began[p] for p in people):
+                return {}
+            interval = None
+            if record is not None:
+                if not isinstance(scope.get("writer"), str):
+                    return {}
+                interval = _interval(db, who, record["command"], _args(scope, _ISSUE if writer else _ALLOW))
+                if since > interval.started or its.renewed(who, unit, plans=False) >= interval.started or any(born[p[1]] >= interval.started for p in people):
+                    return {}
+                for person in people:
+                    if writer and not 0 < world.noted.get(person, 0) < interval.started:
+                        return {}
+                    if any(at >= interval.started and person in (before, after) for at, before, after in world.heirs):
+                        return {}
+            starts = {who: _start_at(db, world, who, interval, issuer=True)}
+            if writer:
+                starts[writer] = _start_at(db, world, writer, interval, issuer=False)
+            return starts if all(born[person[1]] <= starts[person] for person in people) else {}
+    except (*readings.broken(), OverflowError, RecursionError):
+        return {}
+
+
 class _Proof(NamedTuple):
     command: str
     records: tuple[sqlite3.Row, ...]
@@ -628,7 +790,8 @@ def decide(state: Path, mine: Address, origin: str, writer: str, tip: str, order
         raise denied
     captain = neighbours.address(scope["captain"])
     lead = neighbours.address(scope["lead"])
-    if mine != captain and (mine != lead or not _authority(state, scope)):
+    authority = _authority(state, scope) if mine == lead else ""
+    if mine != captain and not authority:
         raise denied
     if not issue and not allow:
         return scope
@@ -643,14 +806,13 @@ def decide(state: Path, mine: Address, origin: str, writer: str, tip: str, order
         if not checked or _origin(mine) != proof:
             raise denied
         go, hand = checked
-        if KEY in hand.next or _current(go.its, hand) != scope:
+        if KEY in hand.next or _current(state, go.its, hand) != scope:
             raise denied
         record = {"scope": scope, "command": proof.command}
         if not go.save_place(hand, {**hand.next, KEY: record}, WAIT, go.now):
             raise denied
     else:
-        authority = _authority(state, scope)
-        if mine != lead or not authority or _origin(mine) != proof:
+        if mine != lead or not authority or _authority(state, scope) != authority or _origin(mine) != proof:
             raise denied
         record = {"authority": authority, "command": proof.command}
         with readings.writing(state) as db:
