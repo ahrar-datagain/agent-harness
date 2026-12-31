@@ -24,6 +24,7 @@ from harness_core import (
     calm_git,
     files,
     leak,
+    live_route,
     machines,
     neighbours,
     paths,
@@ -407,7 +408,10 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
     last, kept = store / "last.json", at / _PACKAGE
     pull = pulls_ask.VersionPull(at / f"{commit}.pr", f"{BRANCHES}{commit[:12]}")
     accept = _kept(store / "accepted.json").get(commit, "")
+    routed = sends and if_still is None and (bool(os.environ.get("HARNESS_LIVE_JOB")) or releases.coordinated(root))
     try:
+        if routed and (place or not os.environ.get("HARNESS_LIVE_JOB")):
+            raise Stopped("Use the coordinated project release.")
         live = _commit(root, "refs/remotes/origin/main")
         if after and not if_still:
             raise Stopped("The expected installation is missing.")
@@ -420,6 +424,17 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
             raise Stopped(f"{place} alone gets only what is live already, and its package is here no more.")
         if not kept.is_file():
             files.atomic_write(kept, _checked(root, commit, live if live != commit else _commit(root, f"{commit}^"), at, accept))
+        if routed:
+            base = os.environ.get("LIVE", "")
+            if not base or live not in (base, commit):
+                raise Stopped("The published base changed.")
+            _released(root, commit, base, _kept(store / "accepted.json").get(commit, ""))
+            if live != commit:
+                view = ["gh", "repo", "view", "--json", "nameWithOwner,viewerPermission", "--jq", "[.nameWithOwner,.viewerPermission]|@tsv"]
+                name, _, access = _does(view, root, _calm(), ASK_S).strip().partition("\t")
+                if access not in ("ADMIN", "MAINTAIN", "WRITE") or not pulls_ask.VersionPull(pull.attempt, pull.branch, name.lower()).same_origin(root):
+                    raise Stopped("Publication access is unconfirmed.")
+            live_route.publishing(root, commit, "publish", [p.name for p in everywhere(config)])
         if sends and live != commit and not place:
             _published(root, live, commit, pull)
     except (Stopped, Nobody, HarnessError, subprocess.TimeoutExpired) as exc:
@@ -448,6 +463,14 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
             return 1
         action = ["take-if", if_still]
     batch = os.environ.get("HARNESS_LIVE_BATCH", "") if not place else ""
+    if routed:
+        try:
+            if _commit(root, "refs/remotes/origin/main") != commit:
+                raise Stopped("The published revision changed.")
+            live_route.publishing(root, commit, "distribute", [p.name for p in everywhere(config)])
+        except HarnessError, Stopped:
+            print("Release authority or destinations changed. Distribution stopped.")
+            return 1
     prior = _kept(last) if batch else _started(last, place)
     said = all_(config, [*action, commit, "", *there], TAKE_S, package, only=place)
     now = {k: v._asdict() for k, v in said.items()}

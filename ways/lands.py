@@ -1,11 +1,15 @@
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
+import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from invented import ENV, HOME, SHOP, TREES, git, harness, note, shop, t3
+from invented import ENV, HOME, SHOP, TREES, comes, git, harness, note, put, shop, t3
 
 from harness_core import (
     change_page,
@@ -13,13 +17,18 @@ from harness_core import (
     gc,
     live,
     live_setup,
+    machine_sample,
+    machines,
     neighbours,
+    neighbours_list,
     neighbours_look,
     paths,
     readings,
     threads,
+    waits,
     who_read,
 )
+from harness_core.ways_go import FAILS
 
 ABOUT = "Three helpers hand in, two get their reader's yes and one a no."
 
@@ -141,9 +150,15 @@ def hand_in(step: str, line: str, verdicts: dict[str, str]) -> None:
 
 hand_in("1-ready", "main", {"one": "go", "two": "fix", "three": "go"})
 harness("2-lands", "live", "go", "--by-itself", "--lands")
-until = time.monotonic() + 30
-while runs.read_text().strip() != commit("main") and time.monotonic() < until:
-    time.sleep(0.5)
+
+
+def released() -> bool:
+    revision = runs.read_text().strip()
+    return revision == commit("main") and any(one.state == live.LIVE and one.new == revision for one in live.runs(config, SHOP))
+
+
+if not waits.until(released, 30, pause=0.5):
+    raise RuntimeError("The main line has no completed release receipt.")
 there = [
     name
     for name, tip in tips.items()
@@ -193,3 +208,216 @@ live_setup.look(config, world, {first: SHOP}, time.time())
 harness("6-setup", "desk", me=lead[1])
 harness("6-setup", "live", "prepare", "--help", me=lead[1])
 harness("6-setup", "live", "allow", me=lead[1])
+
+shops = HOME / "shops"
+shops.mkdir()
+east, west, visitor = "east", "west", "visitor"
+stage = shops / "running"
+count = shops / "calls"
+route = shops / "ssh"
+route.write_text("""#!/bin/sh
+while [ "$1" != -- ] && [ "$#" -gt 0 ]; do shift; done
+case "$2" in east|west|visitor) ;; *) exit 255;; esac
+test ! -f "$(dirname "$0")/$2/offline" || exit 255
+case "$3" in *" live --project-request;"*) ;; *) exit 255;; esac
+export HOME="$(dirname "$0")/$2"
+cd "$HOME" || exit 1
+exec "$HOME/.local/bin/harness" live --project-request
+""")
+route.chmod(0o755)
+
+
+def shop_env(name: str) -> dict[str, str]:
+    return ENV | {"HOME": str(shops / name), "PATH": f"{shops}:{ENV['PATH']}", "T3CODE_THREAD_ID": "mcp:lead", "GIT_ALLOW_PROTOCOL": "file"}
+
+
+def shop_root(name: str) -> Path:
+    return shops / name / "Documents/shop"
+
+
+def command(name: str, *args: str) -> subprocess.CompletedProcess[str]:
+    for origin in (east, west, visitor):
+        neighbours.alive(state_of(origin))
+    return subprocess.run([sys.executable, "-m", "harness_cli", *args], cwd=shop_root(name), env=shop_env(name), capture_output=True, text=True, timeout=60)
+
+
+def state_of(name: str) -> Path:
+    return shops / name / ".local/state/agent-harness"
+
+
+def private_of(name: str) -> Path:
+    return shops / name / ".config/agent-harness"
+
+
+def make_shop(name: str) -> None:
+    folder = shop_root(name)
+    folder.parent.mkdir(parents=True)
+    if name == east:
+        git("init", "-q", "-b", "main", str(folder), at=shops)
+        (folder / ".harness.toml").write_text(f"""[live]
+line="main"
+read="landed"
+coordination="required"
+yes="nobody"
+check="git grep -q price $COMMIT"
+seen="cat {stage}"
+put="echo $COMMIT >> {count} && echo $COMMIT > {stage}"
+[ways]
+price="python3 -c 'from price import price; assert price(2) == 6; print(price(2))' > $OUT/price"
+""")
+        for text, message in (("n * 3", "Set a price"), ("3 * n", "Update the price")):
+            (folder / "price.py").write_text(f"def price(n): return {text}\n")
+            git("add", "price.py", ".harness.toml", at=folder)
+            git("commit", "-qm", message, at=folder)
+    else:
+        shutil.copytree(shop_root(east), folder)
+    program = shops / name / ".local/bin/harness"
+    program.parent.mkdir(parents=True)
+    program.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m harness_cli "$@"\n')
+    program.chmod(0o755)
+    setup = """from invented import t3, HOME, SHOP
+from harness_core import desk, paths, neighbours_look, machine_sample, own_changes, who_read, waits, live
+import sys,time
+name = sys.argv[1]
+store = t3(("lead","LEAD · the Shop",""))
+(store.parent/"environment-id").write_text(name)
+config = paths.resolve()
+machine_sample.tend(config)
+live.begin = lambda *a, **kw: None
+if name == "east":
+    desk.leads(config.state,desk.world(config.state,name),(name,"mcp:lead"),[own_changes.identity(SHOP)],time.time())
+for _ in range(2):
+    neighbours_look.look(config,asked=())
+def caught_up():
+    who_read.look(config.state,name,time.time(),at_once=True)
+    return not any(x.itself for x in who_read.heard(config.state,time.time())[1])
+if not waits.until(caught_up, 10):
+    raise RuntimeError("Review history was unavailable")
+neighbours_look.look(config,asked=())
+"""
+    subprocess.run(
+        [sys.executable, "-c", setup, name],
+        check=True,
+        cwd=folder,
+        env=shop_env(name) | {"PYTHONPATH": os.pathsep.join([str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH", "")])},
+        timeout=30,
+    )
+
+
+make_shop(east)
+with ThreadPoolExecutor(2) as copies:
+    list(copies.map(make_shop, (west, visitor)))
+base = subprocess.check_output(["git", "rev-parse", "main~1"], cwd=shop_root(east), env=ENV, text=True).strip()
+candidate = subprocess.check_output(["git", "rev-parse", "main"], cwd=shop_root(east), env=ENV, text=True).strip()
+stage.write_text(base)
+reports = {}
+for place in (east, west, visitor):
+    with neighbours.opened(state_of(place)) as db:
+        report = {k: value for k, (_, value) in neighbours_list.own(db, place).items()}
+    offer = report["threads"]["offer"]
+    offer["host"] = machine_sample.report(paths.resolve(env=shop_env(place)))
+    reports[place] = report
+
+
+def connect(name: str, others: list[str]) -> None:
+    config = paths.resolve(env=shop_env(name))
+    settings = private_of(name)
+    (settings / "live").mkdir(exist_ok=True, parents=True)
+    (settings / "live" / f"{base}.json").write_text(json.dumps(dict(project="p", line="main", execute=name != visitor)))
+    expiry = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    tables = {other: "helpers" if visitor in (name, other) else "machines" for other in others}
+    config.host_toml.write_text(
+        "".join(
+            f"[{table}.{other}]\nssh='{other}'\nfolder='~/runs'\npython='python3'\nuv='uv'\ncheckouts=['~/Documents/shop']\n" for other, table in tables.items()
+        )
+    )
+    linked = {}
+    with sqlite3.connect(shops / name / ".t3/userdata/statev2.sqlite") as db:
+        for other, table in tables.items():
+            put(db, "peer_environment_links", environment_id=other, label=other, access="full-access", expires_at=expiry, urls_json="[]", fenced=1)
+            if table == "machines":
+                comes(other, config.state, reports[other])
+                with neighbours.writing(config.state) as peers:
+                    put(peers, "lines", name=other, id=other, tried=time.time(), rest=0.0)
+            else:
+                remote = reports[other]["threads"]["offer"]
+                limited = remote | {"links": [], "projects": [{"id": "p", "repos": [base], "base": "", "server": False}]}
+                linked[other] = dict(name=other, auto=False, route=neighbours_list.digest(machines.only_helpers(config)[other]), offer=limited, at=time.time())
+    with neighbours.writing(config.state) as peers:
+        neighbours_list.keep(peers, time.time(), connected=linked, called=name)
+
+
+connect(east, [west, visitor])
+connect(west, [east])
+connect(visitor, [east])
+(private_of(east) / "live" / f"{base}.first").write_text(json.dumps(dict(project="p", line="main", lead=[east, "mcp:lead"], publishers=[east, west])))
+
+
+def go_live(name: str) -> dict[str, str]:
+    response = command(name, "live", "--json", "go")
+    if response.returncode:
+        raise RuntimeError(f"{name}: {response.stdout} {response.stderr}")
+    (receipt,) = json.loads(response.stdout)
+    return receipt
+
+
+def price_test(name: str) -> None:
+    result = command(name, "ways", "--json", "run", "--old", base, "--new", candidate, "price")
+    checked = json.loads(result.stdout)
+    if result.returncode or (checked["old"], checked["new"], checked["good"]) != (base, candidate, True) or checked["ways"][0]["state"] != "same":
+        raise RuntimeError(result.stdout)
+
+
+def advance_price(formula: str = "n + n + n") -> str:
+    target = shop_root(east)
+    (target / "price.py").write_text(f"def price(n): return {formula}\n")
+    git("add", "price.py", at=target)
+    git("commit", "-qm", "Next price", at=target)
+    other = shop_root(west)
+    git("fetch", "-q", str(target), "main", at=other)
+    git("switch", "-q", "-C", "main", "FETCH_HEAD", at=other)
+    return subprocess.check_output(["git", "rev-parse", "main"], cwd=target, env=ENV, text=True).strip()
+
+
+with ThreadPoolExecutor(3) as callers:
+    list(callers.map(price_test, (east, west, visitor)))
+    attempts = list(callers.map(lambda name: command(name, "live", "--json", "allow", "--coordinate").returncode, (east, east, west)))
+    note("7-prices", f"Price checks on the same base and candidate passed on east, west and the limited visitor. Leads commissioned: {attempts.count(0)}.")
+    old_policy = shop_root(visitor) / ".harness.toml"
+    required = old_policy.read_text()
+    old_policy.write_text(required.replace('coordination="required"', ""))
+    stale = command(visitor, "live", "--json", "go")
+    old_policy.write_text(required)
+    note("7-prices", f"Stale checkout refused before any delivery: {bool(stale.returncode) and not count.exists()}.")
+    first_go, other_go = callers.map(go_live, (east, west))
+late = go_live(visitor)
+note(
+    "7-prices",
+    f"Same receipt for both callers and the late visitor: {first_go == other_go == late}. Exact candidate: {late['new'] == candidate}. Ran on {late['executor']}.",
+)
+(shops / east / "offline").touch()
+lost = command(visitor, "live", "--json", "go")
+(shops / east / "offline").unlink()
+with sqlite3.connect(shops / east / ".t3/userdata/statev2.sqlite") as links:
+    links.execute("UPDATE peer_environment_links SET access='read-only' WHERE environment_id=?", (visitor,))
+revoked = command(visitor, "live", "--json", "go")
+note("7-prices", f"Stopped with no contact: {bool(lost.returncode)}. Stopped when return permission was withdrawn: {bool(revoked.returncode)}.")
+
+west_lead = west, "mcp:lead"
+desk.leads(state_of(west), desk.world(state_of(west), west), west_lead, [base], time.time())
+reports[west]["threads"]["desk"] = desk.everywhere(state_of(west), time.time(), [west_lead[1]])
+comes(west, state_of(east), reports[west])
+same = go_live(west)
+second = advance_price()
+following = go_live(east)
+note("8-move", f"The new lead recovered the same receipt: {same == late}. The next candidate ran on {following['executor']}: {following['new'] == second}.")
+note("8-move", f"Each candidate went out once, in order: {count.read_text().splitlines() == [candidate, second]}.")
+
+withdrawn = advance_price("n * 3")
+desk.say(state_of(west), west_lead, west_lead, "PRICE", time.time(), text="I withdraw PRICE.", tip=withdrawn)
+stopped = command(west, "live", "--json", "go")
+broken = advance_price("n + 3")
+failed = command(east, "ways", "--json", "run", "--old", second, "--new", broken, "price")
+fault = json.loads(failed.stdout)
+note("8-move", f"Withdrawn candidate stopped: {bool(stopped.returncode) and stage.read_text().strip() == second}.")
+note("8-move", f"New pricing fault detected: {failed.returncode == 1 and fault['new'] == broken and fault['ways'][0]['state'] == FAILS}.")
