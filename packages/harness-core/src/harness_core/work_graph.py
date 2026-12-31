@@ -977,7 +977,7 @@ class Look:
         for unit, some in self.asks.get(address, {}).items():
             if unit in shown:
                 continue
-            if active and (unit == current or not unit and not mine):
+            if active and unit == current:
                 asks.extend(some)
                 continue
             if previous := [ask for ask in some if ask.kind == desk.WORD]:
@@ -1152,8 +1152,6 @@ class Look:
         line = self.lines.get((who.address, unit))
         read = self.reporting.direct(who.address, unit, hand.tip, line)
         one = self._unit(who, unit, line)
-        if not unit:
-            one.id = desk.key(who.address[1], "\nhand")
         one.people = self.sentence((who.address, unit))
         one.tip, one.since, one.now, one.closed = hand.tip, hand.began, False, not open_
         one.ticket = next((x.ticket for x in (line, read) if x and x.tip == hand.tip and x.ticket), one.ticket)
