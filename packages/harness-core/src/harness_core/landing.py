@@ -14,6 +14,7 @@ from typing import Any, Final, NamedTuple, cast
 from harness_core import (
     calm_git,
     desk,
+    desk_return,
     files,
     goes_on,
     live,
@@ -29,6 +30,7 @@ from harness_core import (
     places_linked,
     pulls_ask,
     readings,
+    return_range,
     review_captain,
     rules_source,
     threads,
@@ -68,6 +70,7 @@ class Said(NamedTuple):
     silent: dict[str, tuple[str, bool]]
     linked: Mapping[_Approval, _Marks] = MappingProxyType({})
     missing_returns: frozenset[str] = frozenset()
+    comparison: desk_return.Checked | None = None
 
     def verdicts(self, direct: Collection[str] = ()) -> list[who_read.Word]:
         return [
@@ -337,8 +340,10 @@ def _linked(state: Path, reads: readings.Known, words: Sequence[who_read.Word], 
     return {}
 
 
-def said(state: Path, now: float, tips: Collection[str] = ()) -> Said:
+def said(state: Path, now: float, tips: Collection[str] = (), *, comparison: desk_return.Checked | None = None) -> Said:
     world = desk.world(state, threads.machine())
+    if comparison:
+        comparison.add(world)
     words, unheard = who_read.heard(state, now)
     refused = {one.rpartition("..")[2] for x in words if not x.yes for one in x.ids}
     reads = readings.known(state, world, now, refused | {*tips} | {x.tip for x in world.lines if x.ready and x.tip}).with_history(words)
@@ -351,7 +356,7 @@ def said(state: Path, now: float, tips: Collection[str] = ()) -> Said:
         for tip in [w.ids[0].rpartition("..")[2]]
         if not (r := reads.of(tip)) or r.reader != w.who or w.place != f"reading {r.id}"
     )
-    return Said(world, reads, who_read.with_verdicts(words, reads), silent, _linked(state, reads, words, silent), missing)
+    return Said(world, reads, who_read.with_verdicts(words, reads), silent, _linked(state, reads, words, silent), missing, comparison)
 
 
 def _prior_refusals(reads: readings.Known, parent: readings.Reading, older: Collection[str]) -> list[readings.Reading]:
@@ -553,6 +558,27 @@ class Lands:
             its.linked and one.lines and all(x.tip == one.tip and (x, self._repo, read.id, read.reader, read.model) in self._proved(its) for x in one.lines)
         ):
             who.add(read.reader)
+        if proof := its.comparison:
+            n = proof.nomination
+            if one.tip == n.tip:
+                vote = proof.evidence["review"]
+                if (
+                    one.lines != [proof.line()]
+                    or self._repo != n.repo
+                    or world.now(n.writer) != n.writer
+                    or world.now(n.captain) != n.captain
+                    or not read
+                    or read.state != readings.GO
+                    or read.id != vote["id"]
+                    or read.writer != n.writer
+                    or read.lead != n.captain
+                    or read.reader != tuple(vote["reader"])
+                    or read.model != vote["model"]
+                    or read.base != n.scope.base
+                    or read.handed != n.at
+                ):
+                    return desk_return.WAIT
+                who.difference_update(x for x in (n.writer, n.captain, read.reader) if x[0] not in world.machines)
         its_own = {x[0] for x in who} - {"", desk.PART}
         for machine in sorted(its_own | {x for x, (_, itself) in its.silent.items() if itself}):
             why, _ = its.silent.get(machine, ("", False))
@@ -673,7 +699,33 @@ class Lands:
                 picked.update(x.key for x in one.lines)
         return found, low
 
+    def comparison(self, config: paths.HarnessPaths, proof: desk_return.Checked) -> None:
+        n = proof.nomination
+        line = proof.project.local.head
+        desk_return.require(return_range.on_line(self.root, n.scope.base, line) and return_range.separate(self.root, n.scope, line))
+        with files.exclusive_lock(self.folder / _LOCK, timeout_s=0):
+            desk_return.require(self.line() == line and self.kept.get("watch") and 0 < self.kept.get("since", 0) <= n.at)
+            desk_return.require(files.read_state(self.folder / _KEPT, default={}) == self.kept and n.tip not in self.kept.get("back", {}))
+            facts = said(self.state, time.time(), comparison=proof)
+            desk_return.require(not self.refused(facts, line, self.joins(line)))
+            self.blocked = set[str]()
+            candidates = [x for x in self.handed(facts, line) if x.tip == n.tip]
+            found = self.judged(facts, line, candidates)
+            desk_return.require(len(found) == 1 and not found[0].why and not found[0].low and not found[0].prior)
+            new, picked, clashes = self._joined(line, found)
+            desk_return.require(picked == found and not clashes and return_range.combined(self.root, n.scope, line, new))
+            desk_return.require(not any(self._checked(line, new)))
+        checked, _ = desk_return.collect(config, n, again=proof)
+        with files.exclusive_lock(self.folder / _LOCK, timeout_s=0):
+            desk_return.require(self.line() == line and files.read_state(self.folder / _KEPT, default={}) == self.kept)
+            self._advance(line, new, picked, comparison=checked)
+            desk_return.require(self.line() == new)
+
     def all(self) -> None:
+        if type(self) is Lands and (self.state / "desk" / "requests").is_dir() and (name := desk_return.pending(self.state, self._repo, time.time())):
+            with suppress(*readings.broken(), ImportError, AttributeError, subprocess.SubprocessError):
+                desk_return.follow(paths.resolve(), self.root, name)
+            self.kept = cast(Row, files.read_state(self.folder / _KEPT, default={}))
         try:
             with files.exclusive_lock(self.folder / _LOCK, timeout_s=0):
                 while self.one():
@@ -872,10 +924,13 @@ class Lands:
         return (at, check) == (new, self.how.check) and (old in (before, new) or "LIVE" not in check)
 
     def _moves(self, line: str, new: str, picked: Sequence[Piece]) -> tuple[bool, str]:
+        return self._advance(line, new, picked)
+
+    def _advance(self, line: str, new: str, picked: Sequence[Piece], *, comparison: desk_return.Checked | None = None) -> tuple[bool, str]:
         tips, state = {x.tip for x in picked}, self.state
         for _ in range(_TRIES):
             who_read.hears(state, now := time.time())
-            its = said(state, now)
+            its = said(state, now, comparison=comparison) if comparison else said(state, now)
             if picked[0].kind == "remove" and (prior := picked[0].prior):
                 valid = bool(self.refused(its, line, [prior]))
             else:
@@ -883,12 +938,15 @@ class Lands:
             if not valid:
                 (self.folder / _LOOKED).unlink(missing_ok=True)
                 return True, ""
-            with readings.writing(state), migration_view.writing(state, who_read.store(state)), desk.writing(state), neighbours.writing(state):
+            with readings.writing(state), migration_view.writing(state, who_read.store(state)), desk.writing(state) as local, neighbours.writing(state):
                 if self.line() != line:
                     return True, ""
-                current = said(state, now)
+                current = said(state, now, comparison=comparison) if comparison else said(state, now)
                 if current.facts() != its.facts() or any(x.low and not review_captain.still(current.reads, x.lines[0], x.low, self._repo) for x in picked):
                     continue
+                if comparison:
+                    comparison.current(paths.resolve())
+                    desk_return.consume(local, comparison.nomination, comparison.evidence["request"])
                 refused = self._forward(line, new)
             text = f"{picked[-1].name} is checked, and the main checkout can't move forward: {refused}"
             who_hears.matter(state, f"landing.{self.folder.name}", "THE MAIN LINE", threads.one_line(text, desk.LETTERS) if refused else "", folder=self.root)
@@ -1123,6 +1181,8 @@ def due(config: paths.HarnessPaths, root: Path, now: float) -> None:
     signs = [f"{x.tip} {_at(x)} {_named(its, x)} {(read := its.reads.of(x.tip)) and read.state} {_steady(it.held(its, x))}" for x in handed]
     low = [name for x in handed for row in x.lines if (name := review_captain.key(row)) in its.world.marks]
     signs += low
+    if type(it) is Lands and (config.state / "desk" / "requests").is_dir() and (pending := desk_return.pending(config.state, own_changes.identity(root), now)):
+        signs.append(pending)
     turn = bool(low) and before.get("at", 0) < it.kept.get("low", {}).get("next", 0) <= now
     if signs or any(not x.yes for x in its.verdicts()):
         signs += [line, neighbours_list.digest(sorted((x.place, x.line, x.nth, x.yes, x.ids) for x in its.words))]
