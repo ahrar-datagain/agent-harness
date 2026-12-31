@@ -1,3 +1,4 @@
+import math
 import re
 import sqlite3
 import time
@@ -34,6 +35,7 @@ WEIGHTS: Final = readings.ALL_WEIGHTS
 MOST_PAST: Final = 1000
 MOST_ASKED: Final = 1000
 _ALIKE: Final = 0.75
+NEAR_LINES: Final = 40
 _LETTERS: Final = 255
 WAIT_S: Final = 5.0
 
@@ -211,17 +213,24 @@ def separate(word: Word | Fault) -> bool:
     return not word.piece and bool(word.repo) and word.id == number(word.repo, word.path, word.place or word.line, word.what)
 
 
+def spelling(text: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"\w+", text.casefold()))
+
+
+def required_words(least: int) -> int:
+    return math.ceil(_ALIKE * least) if least >= 3 else 0
+
+
 def alike(a: str, b: str) -> bool:
     one, other = ({*pieces.words(text)} for text in (a, b))
-    least = min(len(one), len(other))
-    if least < 3:
-        return re.findall(r"\w+", a.casefold()) == re.findall(r"\w+", b.casefold())
-    return len(one & other) >= _ALIKE * least
+    if needed := required_words(min(len(one), len(other))):
+        return len(one & other) >= needed
+    return spelling(a) == spelling(b)
 
 
 def same(a: Fault, b: Fault) -> bool:
     here, there = ((one.repo, one.path, one.place) for one in (a, b))
-    near = bool(a.place) or abs(a.line - b.line) <= 40
+    near = bool(a.place) or abs(a.line - b.line) <= NEAR_LINES
     return bool(a.path) and here == there and near and alike(a.what, b.what)
 
 
