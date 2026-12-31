@@ -880,9 +880,12 @@ def build_consult_packet(
                         if v_rec is not None:
                             break
 
-        if v_rec and not ui_proof.current_visual_inputs(config, ws, v_rec, inputs, aff_routes):
-            historical_receipt_mismatch = "Configuration inputs or required captures could not be verified. Capture this app again."
-            v_rec = None
+        for key in config_repos or ([v_rec["repo"]] if v_rec else []):
+            candidate = v_rec if v_rec and v_rec["repo"] == key else None
+            if problem := ui_proof.visual_input_problem(config, ws, key, candidate, inputs=inputs, pages=aff_routes):
+                historical_receipt_mismatch = problem
+                v_rec = None
+                break
         shot_entries: list[dict[str, str]] = []
         seen_shots: set[str] = set()
         artifact_errors: list[str] = []
@@ -965,6 +968,8 @@ def build_consult_packet(
                     _add_line(
                         f"  - *(+{extra_n} additional verified screenshot(s) omitted; inspect visual receipt `{visual_ctx['visual_id'] or 'attached'}` for full list)*"
                     )
+            elif historical_receipt_mismatch == ui_proof.UNVERIFIED_INPUTS:
+                _add_line("- Resolve the input paths before collecting evidence.")
             elif def_routes:
                 by_repo: dict[str, list[dict[str, Any]]] = {}
                 for page in aff_routes:

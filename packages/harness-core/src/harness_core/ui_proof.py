@@ -1039,8 +1039,11 @@ def attach_visual_proof(
         )
 
     binding = inputs.binding(target_repo, routes)
-    if binding is None:
-        raise HarnessError("unresolved_visual_config_inputs")
+    if binding is None or (binding and not repo_tree):
+        raise HarnessError(
+            "unresolved_visual_config_inputs",
+            detail={"reason": "missing_unstable_or_unbounded_input", "fix": "use_readable_workspace_files_with_explicit_local_paths"},
+        )
     ts = int(time.time()) if now is None else now
     vid_seed = f"vis-attach:{fp.repo}:{fp.tree_sha}:{','.join(routes)}:{ts}:{secrets.token_hex(4)}"
     visual_id = "vis-" + hashlib.sha256(vid_seed.encode("utf-8")).hexdigest()[:16]
@@ -1108,22 +1111,41 @@ def attach_visual_proof(
     }
 
 
-def current_visual_inputs(
+UNVERIFIED_INPUTS: Final = (
+    "The configuration may read outside the workspace or its inputs are missing, unreadable or changing. "
+    "Use explicit workspace-relative paths, restore the input files and rerun the route check."
+)
+
+
+def visual_input_problem(
     config: paths.HarnessPaths,
     workspace: Path,
-    receipt: Mapping[str, Any],
+    key: str,
+    receipt: Mapping[str, Any] | None,
+    *,
     inputs: ui_config_inputs.Inputs | None = None,
     pages: Sequence[Mapping[str, Any]] = (),
-) -> bool:
-    required = {p["route"] for p in pages if p["repo"] == receipt["repo"] and not p["dynamic"]}
-    dynamic = [p["route"] for p in pages if p["repo"] == receipt["repo"] and p["dynamic"]]
-    if not (inputs or ui_config_inputs.inspect(workspace)).matches(receipt, required.union(dynamic)):
-        return False
-    if not any("config_inputs" in cap for cap in receipt["captures"]):
-        return True
+    repo: Path | None = None,
+    changed: Sequence[str] = (),
+) -> str:
+    scope = inputs or ui_config_inputs.inspect(workspace)
+    if repo and (repo in scope.apps or repo in scope.old):
+        targets = [(repo / name).relative_to(workspace).as_posix() for name in changed]
+        pages = analyze_ui_impact(workspace, targets, repo_filter=key, config_inputs=scope)["affected_routes"]
+    required = {p["route"] for p in pages if p["repo"] == key and not p["dynamic"]}
+    dynamic = [p["route"] for p in pages if p["repo"] == key and p["dynamic"]]
+    binding = scope.binding_for(key, required.union(dynamic), receipt)
+    if binding is None:
+        return UNVERIFIED_INPUTS
+    if not receipt:
+        return ""
+    if not scope.matches(receipt, binding):
+        return "Configuration inputs changed. Capture this app again."
+    if not binding and not any(p["repo"] == key and any(Path(part).name.startswith("next.config.") for part in p["via"]) for p in pages):
+        return ""
     policy = load_ui_policy(workspace)
     required.update(receipt["routes"])
-    latest, _ = receipts.lookup_fresh_visual_receipt(
+    latest, reasons = receipts.lookup_fresh_visual_receipt(
         config,
         workspace,
         repo=receipt["repo"],
@@ -1133,7 +1155,9 @@ def current_visual_inputs(
         required_viewports=[f"{w}x{h}" for w, h in policy.viewports] if policy.has_explicit_viewports else [],
         required_spec_routes=sorted(required & policy.route_specs_map().keys()),
     )
-    return bool(latest and latest["visual_id"] == receipt["visual_id"])
+    if latest and latest["visual_id"] == receipt["visual_id"]:
+        return ""
+    return " ".join(reasons) or "A newer set of captures exists. Check the latest receipt."
 
 
 # harness: commands-about screens
@@ -1222,9 +1246,14 @@ def evaluate_visual_gate(
         else:
             reasons = [f"Dynamic-only UI route(s) affected ({', '.join(dynamic_routes[:4])}) but git tree SHA could not be resolved."]
 
-    if valid_receipt and not inputs.matches(valid_receipt, [*default_routes, *dynamic_routes]):
+    binding = inputs.binding_for(repo_key, [*default_routes, *dynamic_routes], valid_receipt)
+    if binding is None:
         valid_receipt = latest_any = None
-        reasons = ["Configuration inputs changed or could not be verified. Capture this app again."]
+        reasons = [UNVERIFIED_INPUTS]
+        attach_cmd = shlex.join(["harness", "ui", "routes", f"--repo={repo_key}", "--", *changed_files])
+    elif valid_receipt and not inputs.matches(valid_receipt, binding):
+        valid_receipt = latest_any = None
+        reasons = ["Configuration inputs changed. Capture this app again."]
 
     warnings: list[str] = []
     visual_issues: list[dict[str, Any]] = []
@@ -1248,8 +1277,8 @@ def evaluate_visual_gate(
             }
         )
 
-    if default_routes and valid_receipt is None:
-        msg = f"UI diff affects bare default route(s) ({routes_said(default_routes)}): " + "; ".join(reasons[:2])
+    if (default_routes or binding is None and dynamic_routes) and valid_receipt is None:
+        msg = UNVERIFIED_INPUTS if binding is None else f"UI diff affects bare default route(s) ({routes_said(default_routes)}): " + "; ".join(reasons[:2])
         warnings.append(msg)
         visual_issues.append(
             {
@@ -1257,7 +1286,7 @@ def evaluate_visual_gate(
                 "path": str(pages[0]["page_file"]) if pages else repo_key,
                 "line": 1,
                 "message": msg,
-                "fix": f"Run `{attach_cmd}` and visually verify screenshots with `{review_cmd}`.",
+                "fix": UNVERIFIED_INPUTS if binding is None else f"Run `{attach_cmd}` and visually verify screenshots with `{review_cmd}`.",
                 "command": attach_cmd,
             }
         )
