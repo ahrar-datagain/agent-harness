@@ -25,6 +25,7 @@ from harness_core import (
     radar,
     receipts,
     routes,
+    ui_config_inputs,
     ui_exports,
     workspace_policy,
 )
@@ -447,11 +448,21 @@ def analyze_ui_impact(
     repo_filter: str = "",
     ref: str = "",
     tree_sha: str | None = None,
+    config_inputs: ui_config_inputs.Inputs | None = None,
 ) -> dict[str, Any]:
     ws = workspace.resolve()
     policy = load_ui_policy(ws)
     ignored = set(policy.ignore_routes)
     repos = radar.discover_repos(ws)
+    inputs = config_inputs or ui_config_inputs.inspect(ws, repos, ref)
+    selected: set[str] = set()
+    unread: dict[Path, parity.Broken] = {}
+    if raw_paths:
+        selected.update(norm for raw in raw_paths if (norm := radar.normalize_claim_path(ws, raw)))
+    else:
+        states, unread = parity.apart(repos, lambda r: radar.git_repo_status(r, r))
+        selected.update((r / d.path).relative_to(ws).as_posix() for r, st in states.items() for d in st.dirty)
+    configured = inputs.affected(selected)
     if repo_filter:
         repos = [
             r
@@ -464,27 +475,13 @@ def analyze_ui_impact(
             )
         ]
 
-    by_repo: dict[Path, list[str]] = {}
-    unread: dict[Path, parity.Broken] = {}
-    if raw_paths:
-        for raw in raw_paths:
-            norm = radar.normalize_claim_path(ws, raw)
-            if not norm:
-                continue
-            full = (ws / norm).resolve(strict=False)
-            for r in sorted(repos, key=lambda p: len(p.parts), reverse=True):
-                try:
-                    rel = full.relative_to(r.resolve()).as_posix()
-                    by_repo.setdefault(r, []).append(rel)
-                    break
-                except ValueError:
-                    continue
-    else:
-        states, unread = parity.apart(repos, lambda r: radar.git_repo_status(r, r))
-        for r, st in states.items():
-            dirty = [d.path for d in st.dirty if d.path.endswith(_UI_EXTENSIONS)]
-            if dirty:
-                by_repo[r] = sorted(set(dirty))
+    by_repo: dict[Path, list[str]] = {r: [] for r in repos if r in configured}
+    for norm in selected:
+        full = ws / norm
+        for r in sorted(repos, key=lambda p: len(p.parts), reverse=True):
+            if full.is_relative_to(r):
+                by_repo.setdefault(r, []).append(full.relative_to(r).as_posix())
+                break
 
     affected: list[dict[str, Any]] = []
     traps: list[dict[str, Any]] = []
@@ -495,12 +492,14 @@ def analyze_ui_impact(
         repo_label = "" if repo == ws else repo.relative_to(ws).as_posix()
         display_repo = receipts.canonical_repo_key(repo, ws)
         changed = sorted({p for p in by_repo[repo] if p.endswith(_UI_EXTENSIONS) and not _TEST_FILE_RE.search(p)})
-        if not changed:
+        triggers = configured.get(repo, {})
+        if not changed and not triggers:
             continue
+        ui_files_changed.extend(triggers.values())
         for c in changed:
             ui_files_changed.append(f"{repo_label}/{c}" if repo_label else c)
 
-        path = changed[0]
+        path = changed[0] if changed else ""
         base = None
         if not ref and len(changed) == 1 and path.endswith(_JS_TS_EXTENSIONS) and Path(path).name not in _PAGE_NAMES | _LAYOUT_NAMES:
             base = ui_exports.baseline(repo, path)
@@ -610,6 +609,13 @@ def analyze_ui_impact(
                     if not anc:
                         break
                     anc = anc.rsplit("/", 1)[0] if "/" in anc else ""
+
+        if triggers:
+            apps = {config.parent: (config, trigger) for config, trigger in triggers.items()}
+            for page in page_files:
+                if (root := ui_config_inputs.app_root(repo, page)) and (app := apps.get(root)):
+                    config_path, trigger = app
+                    _record_page(page, list(dict.fromkeys((trigger, config_path.relative_to(repo).as_posix(), page))))
 
     affected.sort(key=lambda item: (bool(item["dynamic"]), str(item["route"])))
     default_capture_routes = [str(a["route"]) for a in affected if not a.get("dynamic")]
@@ -1013,11 +1019,13 @@ def attach_visual_proof(
     routes = list(dict.fromkeys(route for route, _, _ in taken))
 
     target_repo, repo_key = _resolve_repo_for_capture(ws, repo_filter, raw_paths)
+    inputs = ui_config_inputs.inspect(ws)
     fp_targets = list(raw_paths)
     if not fp_targets:
         st = radar.git_repo_status(target_repo, target_repo)
         prefix = "" if target_repo == ws else target_repo.relative_to(ws).as_posix() + "/"
-        fp_targets = [f"{prefix}{d.path}" for d in st.dirty if d.path.endswith(_UI_EXTENSIONS)]
+        contributors = inputs.dirty_inputs()
+        fp_targets = [f"{prefix}{d.path}" for d in st.dirty if d.path.endswith(_UI_EXTENSIONS) or f"{prefix}{d.path}" in contributors]
     fp = receipts.compute_tree_fingerprint(ws, fp_targets)
     repo_tree = fp.repo_trees.get(repo_key) or receipts.git_tree_sha_for_commit(target_repo, "HEAD")
     if repo_tree:
@@ -1030,6 +1038,12 @@ def attach_visual_proof(
             repo_trees=fp.repo_trees,
         )
 
+    binding = inputs.binding(target_repo, routes)
+    if binding is None or (binding and not repo_tree):
+        raise HarnessError(
+            "unresolved_visual_config_inputs",
+            detail={"reason": "missing_unstable_or_unbounded_input", "fix": "use_readable_workspace_files_with_explicit_local_paths"},
+        )
     ts = int(time.time()) if now is None else now
     vid_seed = f"vis-attach:{fp.repo}:{fp.tree_sha}:{','.join(routes)}:{ts}:{secrets.token_hex(4)}"
     visual_id = "vis-" + hashlib.sha256(vid_seed.encode("utf-8")).hexdigest()[:16]
@@ -1060,6 +1074,7 @@ def attach_visual_proof(
                 "route": route,
                 "viewport": size,
                 "screenshots": shots,
+                **({"config_inputs": binding} if binding else {}),
                 **({"before": NOTHING} if before and before[at] is None else {}),
             }
         )
@@ -1096,6 +1111,55 @@ def attach_visual_proof(
     }
 
 
+UNVERIFIED_INPUTS: Final = (
+    "The configuration may read outside the workspace or its inputs are missing, unreadable or changing. "
+    "Use explicit workspace-relative paths, restore the input files and rerun the route check."
+)
+
+
+def visual_input_problem(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    key: str,
+    receipt: Mapping[str, Any] | None,
+    *,
+    inputs: ui_config_inputs.Inputs | None = None,
+    pages: Sequence[Mapping[str, Any]] = (),
+    repo: Path | None = None,
+    changed: Sequence[str] = (),
+) -> str:
+    scope = inputs or ui_config_inputs.inspect(workspace)
+    if repo and (repo in scope.apps or repo in scope.old):
+        targets = [(repo / name).relative_to(workspace).as_posix() for name in changed]
+        pages = analyze_ui_impact(workspace, targets, repo_filter=key, config_inputs=scope)["affected_routes"]
+    required = {p["route"] for p in pages if p["repo"] == key and not p["dynamic"]}
+    dynamic = [p["route"] for p in pages if p["repo"] == key and p["dynamic"]]
+    binding = scope.binding_for(key, required.union(dynamic), receipt)
+    if binding is None:
+        return UNVERIFIED_INPUTS
+    if not receipt:
+        return ""
+    if not scope.matches(receipt, binding):
+        return "Configuration inputs changed. Capture this app again."
+    if not binding and not any(p["repo"] == key and any(Path(part).name.startswith("next.config.") for part in p["via"]) for p in pages):
+        return ""
+    policy = load_ui_policy(workspace)
+    required.update(receipt["routes"])
+    latest, reasons = receipts.lookup_fresh_visual_receipt(
+        config,
+        workspace,
+        repo=receipt["repo"],
+        tree_sha=receipt["tree_sha"],
+        required_routes=sorted(required),
+        required_dynamic_routes=dynamic,
+        required_viewports=[f"{w}x{h}" for w, h in policy.viewports] if policy.has_explicit_viewports else [],
+        required_spec_routes=sorted(required & policy.route_specs_map().keys()),
+    )
+    if latest and latest["visual_id"] == receipt["visual_id"]:
+        return ""
+    return " ".join(reasons) or "A newer set of captures exists. Check the latest receipt."
+
+
 # harness: commands-about screens
 def evaluate_visual_gate(
     config: paths.HarnessPaths,
@@ -1106,12 +1170,14 @@ def evaluate_visual_gate(
     changed_files: Sequence[str],
     require_visual: bool = False,
     now: int | None = None,
+    config_inputs: ui_config_inputs.Inputs | None = None,
 ) -> dict[str, Any]:
     ws = workspace.resolve()
     policy = load_ui_policy(ws)
     eff_require_visual = require_visual or policy.require_visual_proof
 
-    impact = analyze_ui_impact(ws, changed_files, repo_filter=repo_key, tree_sha=tree_sha)
+    inputs = config_inputs or ui_config_inputs.inspect(ws)
+    impact = analyze_ui_impact(ws, changed_files, repo_filter=repo_key, tree_sha=tree_sha, config_inputs=inputs)
     default_routes = cast(list[str], impact["default_capture_routes"])
     dynamic_routes = cast(list[str], impact["dynamic_routes"])
     traps = cast(list[dict[str, Any]], impact["default_view_traps"])
@@ -1180,6 +1246,15 @@ def evaluate_visual_gate(
         else:
             reasons = [f"Dynamic-only UI route(s) affected ({', '.join(dynamic_routes[:4])}) but git tree SHA could not be resolved."]
 
+    binding = inputs.binding_for(repo_key, [*default_routes, *dynamic_routes], valid_receipt)
+    if binding is None:
+        valid_receipt = latest_any = None
+        reasons = [UNVERIFIED_INPUTS]
+        attach_cmd = shlex.join(["harness", "ui", "routes", f"--repo={repo_key}", "--", *changed_files])
+    elif valid_receipt and not inputs.matches(valid_receipt, binding):
+        valid_receipt = latest_any = None
+        reasons = ["Configuration inputs changed. Capture this app again."]
+
     warnings: list[str] = []
     visual_issues: list[dict[str, Any]] = []
 
@@ -1202,8 +1277,8 @@ def evaluate_visual_gate(
             }
         )
 
-    if default_routes and valid_receipt is None:
-        msg = f"UI diff affects bare default route(s) ({routes_said(default_routes)}): " + "; ".join(reasons[:2])
+    if (default_routes or binding is None and dynamic_routes) and valid_receipt is None:
+        msg = UNVERIFIED_INPUTS if binding is None else f"UI diff affects bare default route(s) ({routes_said(default_routes)}): " + "; ".join(reasons[:2])
         warnings.append(msg)
         visual_issues.append(
             {
@@ -1211,7 +1286,7 @@ def evaluate_visual_gate(
                 "path": str(pages[0]["page_file"]) if pages else repo_key,
                 "line": 1,
                 "message": msg,
-                "fix": f"Run `{attach_cmd}` and visually verify screenshots with `{review_cmd}`.",
+                "fix": UNVERIFIED_INPUTS if binding is None else f"Run `{attach_cmd}` and visually verify screenshots with `{review_cmd}`.",
                 "command": attach_cmd,
             }
         )

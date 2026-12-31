@@ -606,6 +606,8 @@ def _pictures(piece: Piece, thread: str, changed: Sequence[str]) -> tuple[Piece,
         tree = receipts.git_tree_sha_for_commit(repo, piece.tip)
         key = receipts.canonical_repo_key(repo, ws)
         proof = tree and receipts.latest_visual_receipt(config, ws, repo=key, tree_sha=tree)
+        if problem := ui_proof.visual_input_problem(config, ws, key, proof or None, repo=repo, changed=changed):
+            return piece, problem
         if proof and proof["captures"]:
             folder = receipts.visual_proof_dir(config, ws) / proof["visual_id"]
             captures = proof["captures"]
