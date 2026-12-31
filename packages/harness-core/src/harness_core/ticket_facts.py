@@ -39,6 +39,8 @@ _LINE: Final = ("sender", "unit", "lead", "ready", "text", "unchecked", "branch"
 def remembers(world: desk.World, of: Row) -> Row:
     builds = {world.now(line.sender) for line in world.lines if line.tip}
     for machine, (shift, said) in world.tickets.items():
+        if said.get("unavailable"):
+            continue
         current: Row = said.get("threads", {})
         history: Row = said.get("history", {})
         for id_ in current.keys() | history.keys():
@@ -179,6 +181,9 @@ def _incumbent(world: desk.World, who: Address, its: Row, arrived: float) -> str
     if listed is not None and (listed < arrived or machine != world.here and world.at - listed > neighbours.SILENT_S):
         return None
     source = world.tickets.get(machine, (0, {}))[1]
+    proof = source.get("history", {}).get(thread)
+    if source.get("unavailable") or (proof is not None and not proof):
+        return None
     current: Row = source.get("threads", {}).get(thread, {})
     if current.get("helps"):
         return ""
@@ -191,10 +196,9 @@ def _incumbent(world: desk.World, who: Address, its: Row, arrived: float) -> str
     key, since = turns[-1]
     if not key and since == its.get("partial"):
         return None
-    proof = source.get("history", {}).get(thread)
     if not current and proof is None:
         return key
-    if proof is not None and (not proof or proof["on"][-1][0] != key):
+    if proof is not None and proof["on"][-1][0] != key:
         return None
     return key if key == current.get("ticket", "") else None
 

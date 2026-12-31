@@ -348,6 +348,8 @@ def _speaks(
 
 
 def _orders(ids: Mapping[str, Row]) -> tuple[dict[str, list[_Message]], int, Row]:
+    if not ids:
+        return {}, _MANY, {}
     starts: list[list[Any]] = []
     for thread, last in ids.items():
         cursor = last.get("cursor", ("", ""))
@@ -389,13 +391,16 @@ def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], he
     if not keys:
         return pages if pages["walks"] else {}
     history: Row = {}
+    current, unavailable = _scan(config.state, known, open_, keys, now, history)
     said: Row = {
-        "threads": look(config, open_, keys, now, history=history),
+        "threads": current,
         "history": history,
         "keys": own,
         **pages,
         "orders": {one.id: text for one in open_ if (text := written(one))},
     }
+    if unavailable:
+        said["unavailable"] = True
     with suppress(HarnessError, sqlite3.Error, OSError):
         said["rests"] = {id_: rest._asdict() for id_, rest in threads.rests([one.id for one in open_]).items()}
     return said
@@ -439,13 +444,17 @@ def _page(
 
 
 def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Collection[str], now: float, *, history: Row | None = None) -> Row:
-    state = config.state
-    kept = _all(state)
+    return _scan(config.state, _all(config.state), open_, keys, now, history)[0]
+
+
+def _scan(state: Path, kept: Row, open_: Collection[threads.Thread], keys: Collection[str], now: float, history: Row | None) -> tuple[Row, bool]:
     commits = kept.get(_COMMITS, {})
+    unavailable = False
     try:
         orders, size, ahead = _orders({one.id: kept.get(one.id, {}) for one in open_})
     except HarnessError, sqlite3.Error, OSError:
         orders, size, ahead = {}, 0, {}
+        unavailable = True
     said: Row = {}
     changed: Row = {}
     for one in open_:
@@ -454,6 +463,8 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
             continue
         record = _record(one)
         row = _page(one, last, orders.get(one.id), size, tuple(commits.get(one.id, ("", 0.0))), record, keys, now)
+        if history is not None and not unavailable and (not row or row.get("missing")):
+            history[one.id] = {}
         if not row:
             continue
         if one.id in ahead and not row.get("missing"):
@@ -493,7 +504,7 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
                 (now, json.dumps([*changed.items()])),
             )
             db.execute("DELETE FROM kept WHERE name IN (SELECT value FROM json_each(?)) AND at < ?", (json.dumps(old), now - _KEPT_S))
-    return {id_: one for id_, one in said.items() if one["ticket"]}
+    return {id_: one for id_, one in said.items() if one["ticket"]}, unavailable
 
 
 def knows(state: Path, keys: Collection[str], now: float) -> None:
@@ -707,18 +718,33 @@ def _history(said: Any, id_: Any, time_: Any) -> Row:
     return found
 
 
+def _assignment(one: Row, text: Any, time_: Any) -> Row:
+    key, helps, given_steps = one["ticket"], one["helps"], one["steps"]
+    if (key != "" and not KEY.fullmatch(key)) or not isinstance(helps, bool) or not isinstance(given_steps, list | tuple):
+        raise ValueError("invalid ticket assignment")
+    checked: list[list[Any]] = []
+    for step, done in cast(Sequence[Any], given_steps)[:STEPS]:
+        if not isinstance(step, str) or not isinstance(done, bool):
+            raise ValueError("invalid ticket step")
+        checked.append([text(_LETTERS)(step), done])
+    return {"ticket": key, "since": time_(one["since"]), "helps": helps, "steps": checked}
+
+
 def plain(said: Any, text: Any, id_: Any, time_: Any) -> Row:
+    history = _history(said.get("history"), id_, time_)
+    current: Row = {}
+    for name, one in said.get("threads", {}).items():
+        thread = id_(name)
+        if thread in history and not history[thread]:
+            continue
+        try:
+            current[thread] = _assignment(one, text, time_)
+        except neighbours_list.ODD:
+            history[thread] = {}
     return {
-        "history": _history(said.get("history"), id_, time_),
-        "threads": {
-            id_(thread): {
-                "ticket": text(30)(one["ticket"]),
-                "since": time_(one["since"]),
-                "helps": bool(one["helps"]),
-                "steps": [[text(_LETTERS)(step), bool(done)] for step, done in one["steps"][:STEPS]],
-            }
-            for thread, one in said.get("threads", {}).items()
-        },
+        **({"unavailable": True} if said.get("unavailable") is True else {}),
+        "history": history,
+        "threads": current,
         "keys": [text(30)(key) for key in said.get("keys", [])],
         "pages": {text(30)(key): [[text(_LINK)(link), time_(at)] for link, at in its[-PAGES:]] for key, its in said.get("pages", {}).items()},
         "walks": {
