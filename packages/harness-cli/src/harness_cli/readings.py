@@ -32,6 +32,7 @@ from harness_core import (
     running,
     screen,
     threads,
+    ui_proof,
     ways_found,
     who_hears,
     who_read,
@@ -480,6 +481,32 @@ _ATTACH: Final = "harness ui attach --route {} --image {} --spec-image {}"
 _EXAMPLE: Final = _ATTACH.format("ROUTE", "SCREEN.png", "MOCKUP.png")
 
 
+def _picture_sets(piece: Piece, folder: Path, captures: Sequence[Row], required: Collection[str]) -> tuple[Piece, str]:
+    labels = {"spec": "Approved mockup", "fold": "Current screen", "before": "Before", "compare": "Comparison"}
+    pictures: list[tuple[str, tuple[str, ...]]] = []
+    missing: list[str] = []
+    for number, capture in enumerate(captures, 1):
+        route, size = capture["route"], capture["viewport"]
+        where = f"{number}. {screen.name(route)} ({screen.name(size)})"
+        shots = {
+            s["kind"]: s["path"] for s in capture["screenshots"] if s["viewport"] == size and (p := Path(s["path"])).resolve().parent == folder and p.is_file()
+        }
+        expected = {"fold", *(s["kind"] for s in capture["screenshots"])}
+        if route in required:
+            expected.add("spec")
+        missing.extend(f"{where} {label.lower()}" for kind, label in labels.items() if kind in expected and kind not in shots)
+        if "fold" not in shots or ("spec" in expected and "spec" not in shots):
+            continue
+        for kind, label in labels.items():
+            if kind in shots:
+                new = " (nothing before)" if kind == "fold" and capture.get("before") == ui_proof.NOTHING else ""
+                pictures.append((f"{where} {label} on the writer’s machine{new}", (shots[kind],)))
+    warning = ""
+    if missing:
+        warning = f"Missing for this commit: {', '.join(missing)}. Run `harness ui attach` again with all pictures in one call."
+    return piece._replace(around=piece.around + tuple(pictures)), warning
+
+
 def _pictures(piece: Piece, thread: str, changed: Sequence[str]) -> tuple[Piece, str]:
     if not any(name.endswith(_SCREENS) for name in changed):
         return piece, ""
@@ -497,9 +524,12 @@ def _pictures(piece: Piece, thread: str, changed: Sequence[str]) -> tuple[Piece,
         key = receipts.canonical_repo_key(repo, ws)
         proof = tree and receipts.latest_visual_receipt(config, ws, repo=key, tree_sha=tree)
         if proof and proof["captures"]:
-            capture = proof["captures"][0]
-            route = capture["route"]
             folder = receipts.visual_proof_dir(config, ws) / proof["visual_id"]
+            captures = proof["captures"]
+            if len(captures) > 1 and any(s["kind"] == "spec" for c in captures for s in c["screenshots"]):
+                return _picture_sets(piece, folder, captures, ui_proof.load_ui_policy(ws).route_specs_map())
+            capture = captures[0]
+            route = capture["route"]
             shots = {s["kind"]: s["path"] for s in capture["screenshots"] if (p := Path(s["path"])).resolve().parent == folder and p.is_file()}
     except readings.broken():
         return piece, f"Could not read this commit’s pictures. Use `{_EXAMPLE}`."

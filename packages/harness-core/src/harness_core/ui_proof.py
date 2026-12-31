@@ -614,13 +614,20 @@ def analyze_ui_impact(
 
 
 # harness: commands-about screens
-def attach_command(pages: Sequence[Mapping[str, Any]], sizes: Sequence[str], files: Sequence[str]) -> str:
+def attach_command(pages: Sequence[Mapping[str, Any]], sizes: Sequence[str], files: Sequence[str], *, spec_routes: Collection[str] | None = None) -> str:
     pictures: list[str] = []
     for page in pages:
         said = f"<a page of {page['route']}>" if page["dynamic"] else str(page["route"])
         for size in sizes or [""]:
             at = f" at {size}" if size else ""
             pictures += [f"--route={said}", f"--image=<PNG of {page['route']}{at}>"]
+            if size:
+                pictures.append(f"--viewport={size}")
+            if spec_routes is None:
+                pictures.append(f"--spec-image=<design PNG of {page['route']}{at} or nothing if optional>")
+            elif spec_routes:
+                spec = f"<design PNG of {page['route']}{at}>" if page["route"] in spec_routes else NOTHING
+                pictures.append(f"--spec-image={spec}")
     return shlex.join(
         [
             *("harness", "ui", "attach", f"--repo={pages[0]['repo']}", *pictures),
@@ -924,10 +931,11 @@ NOTHING: Final = "nothing"
 
 def _picture(given: Path) -> tuple[Path, int, int]:
     source = given.expanduser()
-    size = receipts.png_size(source.read_bytes()) if source.is_file() else None
-    if size is None:
-        raise HarnessError("invalid_png_artifact", detail={"path": str(source)})
-    return source, *size
+    if source.is_file():
+        with source.open("rb") as image:
+            if size := receipts.png_size(image.read(24)):
+                return source, *size
+    raise HarnessError("invalid_png_artifact", detail={"path": str(source)})
 
 
 def attach_visual_proof(
@@ -937,56 +945,52 @@ def attach_visual_proof(
     *,
     pictures: Sequence[tuple[str, Path]],
     before: Sequence[Path | None] = (),
-    spec_image_path: Path | None = None,
-    compare_image_path: Path | None = None,
+    spec_images: Sequence[Path | None] = (),
+    compare_images: Sequence[Path | None] = (),
     base_url: str = "",
     spec_url: str = "",
-    viewport: str = "",
+    viewports: Sequence[str] = (),
     repo_filter: str = "",
     raw_paths: Sequence[str] = (),
     author_provider: str = "",
     now: int | None = None,
 ) -> dict[str, Any]:
     ws = workspace.resolve()
-    if len(pictures) != 1 and (spec_image_path or compare_image_path or viewport):
-        raise HarnessError("one_picture_only", detail={"pictures": len(pictures)})
-    if before and len(before) != len(pictures):
-        raise HarnessError(
-            "one_before_for_each_picture",
-            detail={"pictures": len(pictures), "before": len(before)},
-        )
-    olds = [_picture(old) if old else None for old in before]
-    extra = [(kind, _picture(path)) for kind, path in (("spec", spec_image_path), ("compare", compare_image_path)) if path]
-    taken: list[tuple[str, tuple[Path, int, int], str]] = []
-    for route, image in pictures:
+    for name, values in (("before", before), ("spec", spec_images), ("compare", compare_images), ("viewport", viewports)):
+        if values and len(values) != len(pictures):
+            raise HarnessError(f"one_{name}_for_each_picture", detail={"pictures": len(pictures), name: len(values)})
+    required_specs = load_ui_policy(ws).route_specs_map() if None in spec_images else {}
+    taken: list[tuple[str, str, dict[str, tuple[Path, int, int]]]] = []
+    for at, (route, image) in enumerate(pictures):
         if "?" in route:
             raise HarnessError(
                 "query_param_not_allowed_on_default_route",
                 detail={"route": route},
             )
-        picture = _picture(image)
-        _, width, height = picture
+        route = normalize_route(route)
+        images = {"fold": _picture(image)}
+        _, width, height = images["fold"]
         size = f"{width}x{height}"
-        if viewport.strip():
-            wanted = parse_viewport(viewport)
+        if viewports and viewports[at] != "auto":
+            wanted = parse_viewport(viewports[at])
             size = f"{wanted[0]}x{wanted[1]}"
             if not receipts.fold_dims_match_viewport(width, height, size):
                 raise HarnessError(
                     "invalid_png_dimensions",
                     detail={"viewport": size, "actual": f"{width}x{height}"},
                 )
-        taken.append((normalize_route(route), picture, size))
-    for kind, (_, width, height) in extra:
-        size = taken[0][2]
-        if kind == "spec" and not receipts.fold_dims_match_viewport(width, height, size):
-            raise HarnessError(
-                "invalid_png_dimensions",
-                detail={
-                    "kind": kind,
-                    "viewport": size,
-                    "actual": f"{width}x{height}",
-                },
-            )
+        if before and (old := before[at]):
+            images["before"] = _picture(old)
+        if spec_images and (spec := spec_images[at]):
+            images["spec"] = _picture(spec)
+            _, width, height = images["spec"]
+            if not receipts.fold_dims_match_viewport(width, height, size):
+                raise HarnessError("invalid_png_dimensions", detail={"kind": "spec", "viewport": size, "actual": f"{width}x{height}"})
+        elif route in required_specs:
+            raise HarnessError("design_required", detail={"route": route, "viewport": size})
+        if compare_images and (comparison := compare_images[at]):
+            images["compare"] = _picture(comparison)
+        taken.append((route, size, images))
     routes = list(dict.fromkeys(route for route, _, _ in taken))
 
     target_repo, repo_key = _resolve_repo_for_capture(ws, repo_filter, raw_paths)
@@ -1015,16 +1019,14 @@ def attach_visual_proof(
 
     eff_base = validate_http_url(base_url, field="base_url") if base_url.strip() else ""
     captures: list[dict[str, Any]] = []
-    for at, (route, picture, size) in enumerate(taken):
-        old = olds[at] if olds else None
+    for at, (route, size, images) in enumerate(taken):
         shots: list[dict[str, Any]] = []
-        for kind, (source, width, height) in (
-            ("fold", picture),
-            *([("before", old)] if old else []),
-            *extra,
-        ):
+        for kind, (source, width, height) in images.items():
             path = out_dir / f"{_route_to_slug(route, at)}_{size}_{kind}.png"
-            path.write_bytes(source.read_bytes())
+            data = source.read_bytes()
+            if receipts.png_size(data) != (width, height):
+                raise HarnessError("invalid_png_artifact", detail={"path": str(source)})
+            path.write_bytes(data)
             shots.append(
                 {
                     "kind": kind,
@@ -1039,7 +1041,7 @@ def attach_visual_proof(
                 "route": route,
                 "viewport": size,
                 "screenshots": shots,
-                **({"before": NOTHING} if olds and old is None else {}),
+                **({"before": NOTHING} if before and before[at] is None else {}),
             }
         )
     spec_refs = (
@@ -1118,7 +1120,7 @@ def evaluate_visual_gate(
     route_specs_cfg = policy.route_specs_map()
     req_spec_routes = [r for r in default_routes if r in route_specs_cfg]
     pages = cast(list[dict[str, Any]], impact["affected_routes"])
-    attach_cmd = attach_command(pages, req_viewports, changed_files) if pages else ""
+    attach_cmd = attach_command(pages, req_viewports, changed_files, spec_routes=set(req_spec_routes)) if pages else ""
     review_cmd = shlex.join(["harness", "consult", "--visual", "--", *changed_files])
 
     valid_receipt: dict[str, Any] | None = None
