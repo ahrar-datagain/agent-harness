@@ -23,6 +23,7 @@ from harness_core import (
     neighbours_list,
     neighbours_look,
     paths,
+    processes,
     readings,
     threads,
     waits,
@@ -223,9 +224,12 @@ case "$3" in *" live --project-request;"*) ;; *) exit 255;; esac
 export HOME="$(dirname "$0")/$2"
 export PATH="$SHOP_PATH"
 cd "$HOME" || exit 1
-if test -f lose-reply; then
+if test -f lose-reply || test -f lose-result; then
     reply=$("$HOME/.local/bin/harness" live --project-request) || exit 1
-    case "$reply" in *'"phase": "prepare"'*) rm lose-reply; exit 255;; esac
+    case "$reply" in
+        *'"phase": "prepare"'*) if test -f lose-reply; then rm lose-reply; exit 255; fi;;
+        *'"state": "live"'*) if test -f lose-result; then rm lose-result; exit 255; fi;;
+    esac
     printf '%s\\n' "$reply"
     exit 0
 fi
@@ -244,16 +248,31 @@ def shop_root(name: str) -> Path:
 
 
 def command(name: str, *args: str) -> subprocess.CompletedProcess[str]:
-    for origin in (east, west, counter, visitor):
-        neighbours.alive(state_of(origin))
-    return subprocess.run([sys.executable, "-m", "harness_cli", *args], cwd=shop_root(name), env=shop_env(name), capture_output=True, text=True, timeout=60)
+    argv = [sys.executable, "-m", "harness_cli", *args]
+    end = time.monotonic() + 90
+    with subprocess.Popen(
+        argv, cwd=shop_root(name), env=shop_env(name), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
+    ) as proc:
+        try:
+            while True:
+                for origin in (east, west, counter, visitor):
+                    if state_of(origin).is_dir():
+                        neighbours.alive(state_of(origin))
+                try:
+                    stdout, stderr = proc.communicate(timeout=min(neighbours.ALIVE_S / 2, end - time.monotonic()))
+                    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= end:
+                        raise
+        finally:
+            processes.finish_group(proc)
 
 
 def state_of(name: str) -> Path:
     return shops / name / ".local/state/agent-harness"
 
 
-def make_shop(name: str) -> None:
+def make_shop(name: str, *, prior: bool = False) -> None:
     folder = shop_root(name)
     folder.parent.mkdir(parents=True)
     if name == east:
@@ -261,7 +280,7 @@ def make_shop(name: str) -> None:
         (folder / ".harness.toml").write_text(f"""[live]
 line="main"
 read="landed"
-coordination="required"
+{'aside=[".harness.toml"]' if prior else 'coordination="required"'}
 yes="nobody"
 check="git grep -q price $COMMIT"
 seen="cat {stage}"
@@ -283,12 +302,12 @@ price="python3 -c 'from price import price; assert price(2) == 6; print(price(2)
 from harness_core import desk, paths, neighbours_look, machine_sample, own_changes, who_read, waits, live
 import sys,time
 name = sys.argv[1]
-store = t3(("lead","LEAD · the Shop",""))
+store = t3(("lead","LEAD · the Shop",""),("guard","GUARD","lead"),("reader","READER","lead"))
 (store.parent/"environment-id").write_text(name)
 config = paths.resolve()
 machine_sample.tend(config)
 live.begin = lambda *a, **kw: None
-if name == "east":
+if name == sys.argv[2]:
     desk.leads(config.state,desk.world(config.state,name),(name,"mcp:lead"),[own_changes.identity(SHOP)],time.time())
 for _ in range(2):
     neighbours_look.look(config,asked=())
@@ -300,7 +319,7 @@ if not waits.until(caught_up, 10):
 neighbours_look.look(config,asked=())
 """
     subprocess.run(
-        [sys.executable, "-c", setup, name],
+        [sys.executable, "-c", setup, name, west if prior else east],
         check=True,
         cwd=folder,
         env=shop_env(name) | {"PYTHONPATH": os.pathsep.join([str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH", "")])},
@@ -314,21 +333,30 @@ with ThreadPoolExecutor(2) as copies:
 base = subprocess.check_output(["git", "rev-parse", "main~1"], cwd=shop_root(east), env=ENV, text=True).strip()
 candidate = subprocess.check_output(["git", "rev-parse", "main"], cwd=shop_root(east), env=ENV, text=True).strip()
 stage.write_text(base)
-reports = {}
-for place in (east, west, counter, visitor):
+
+
+def report_from(place: str) -> dict:
+
     with neighbours.opened(state_of(place)) as db:
         report = {k: value for k, (_, value) in neighbours_list.own(db, place).items()}
     offer = report["threads"]["offer"]
     offer["host"] = machine_sample.report(paths.resolve(env=shop_env(place)))
-    reports[place] = report
+    return report
+
+
+reports = {place: report_from(place) for place in (east, west, counter, visitor)}
 
 
 def shop_put(name: str) -> Path:
     return shops / name / ".local/bin/shop-put"
 
 
-shop_put(west).write_text(f'#!/bin/sh\necho "$1" >> "{count}" && echo "$1" > "{stage}"\n')
-shop_put(west).chmod(0o755)
+def install_put(name: str) -> None:
+    shop_put(name).write_text(f'#!/bin/sh\necho "$1" >> "{count}" && echo "$1" > "{stage}"\n')
+    shop_put(name).chmod(0o755)
+
+
+install_put(west)
 
 
 def connect(name: str, others: list[str]) -> None:
@@ -476,3 +504,107 @@ failed = command(east, "ways", "--json", "run", "--old", second, "--new", broken
 fault = json.loads(failed.stdout)
 note("8-move", f"Withdrawn candidate stopped: {bool(stopped.returncode) and stage.read_text().strip() == second}.")
 note("8-move", f"New pricing fault detected: {failed.returncode == 1 and fault['new'] == broken and fault['ways'][0]['state'] == FAILS}.")
+
+first_route = route
+shops = HOME / "cutover"
+shops.mkdir()
+route = shops / "ssh"
+shutil.copy2(first_route, route)
+stage, count = shops / "running", shops / "calls"
+make_shop(east, prior=True)
+make_shop(west, prior=True)
+install_put(west)
+target = shop_root(east)
+base = subprocess.check_output(["git", "rev-parse", "main~1"], cwd=target, env=ENV, text=True).strip()
+candidate = subprocess.check_output(["git", "rev-parse", "main"], cwd=target, env=ENV, text=True).strip()
+stage.write_text(base)
+for place in (east, west):
+    reports[place] = report_from(place)
+connect(east, [west])
+connect(west, [east])
+(earlier,) = json.loads(command(west, "live", "--json", "go", "--by-itself").stdout)
+if earlier["state"] != live.LIVE or earlier["new"] != candidate:
+    raise RuntimeError("The previous publisher could not prove the price release.")
+
+
+def refresh(name: str) -> None:
+    code = """import time
+from harness_core import live,paths,neighbours_look,who_read,threads
+live.begin=lambda *a,**kw:None
+config=paths.resolve()
+who_read.look(config.state,threads.machine(),time.time(),at_once=True)
+neighbours_look.look(config,asked=())
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=shop_root(name), env=shop_env(name), timeout=15)
+    comes(name, state_of(east if name == west else west), report_from(name))
+
+
+desk.leads(state_of(east), desk.world(state_of(east), east), (east, "mcp:lead"), [base], time.time())
+policy = target / ".harness.toml"
+policy.write_text(policy.read_text().replace("[live]", '[live]\ncoordination="required"'))
+git("add", ".harness.toml", at=target)
+git("commit", "-qm", "Require coordination", at=target)
+guard = subprocess.check_output(["git", "rev-parse", "main"], cwd=target, env=ENV, text=True).strip()
+git("fetch", "-q", str(target), "main", at=shop_root(west))
+allow = ("live", "--json", "allow", "--coordinate")
+stale = command(east, *allow)
+refresh(east)
+unread = command(east, *allow)
+now = time.time()
+desk.say(state_of(east), (east, "mcp:guard"), (east, "mcp:lead"), "GUARD", now, text="Require coordination.", ready=True, tip=guard, branch="guard")
+with readings.writing(state_of(east)) as db:
+    put(
+        db,
+        "readings",
+        id="00aa88ee",
+        thread="mcp:guard",
+        unit="GUARD",
+        lead=east + "\tmcp:lead",
+        repo=base,
+        base=candidate,
+        tip=guard,
+        round=1,
+        target="{}",
+        own="codex",
+        at=now,
+        state="go",
+        began=now,
+        ended=now,
+        reader=east + "\tmcp:reader",
+        model="codex/gpt-6.3-astra",
+        found="[]",
+    )
+refresh(east)
+previewed = json.loads(command(east, *allow).stdout)
+change = previewed["inventory"]["guard"]
+note(
+    "9-policy",
+    f"Stale offer and missing review stopped the change: {all(json.loads(r.stdout).get('deferred') for r in (stale, unread))}. Previous publisher and receipt verified: {change['publisher'] == west and change['receipt']['id'] == earlier['id']}.",
+)
+
+digest = previewed["proposal"]
+prepared = command(east, *allow, digest)
+if not json.loads(prepared.stdout).get("guard_ready"):
+    raise RuntimeError(prepared.stdout + prepared.stderr)
+unanswered = shops / west / "lose-result"
+unanswered.touch()
+with ThreadPoolExecutor(2) as requests:
+    waiting = list(requests.map(lambda name: command(name, "live", "--json", "go"), (east, east)))
+early = command(west, "live", "--json", "go", "--by-itself")
+note(
+    "9-policy",
+    f"Two requests and a lost reply held subsequent work until the old publisher registered the policy: {not unanswered.exists() and all(x.returncode for x in [*waiting, early]) and count.read_text().splitlines() == [candidate, guard]}.",
+)
+git("switch", "-q", "-C", "main", guard, at=shop_root(west))
+refresh(west)
+received = go_live(east)
+note(
+    "9-policy",
+    f"One acknowledged guard through the previous publisher: {received == go_live(west) and received['executor'] == west and received['old'] == candidate and received['new'] == guard}.",
+)
+following_revision = advance_price()
+published = go_live(east)
+note(
+    "9-policy",
+    f"Only then the next price went live: {published['new'] == following_revision and count.read_text().splitlines() == [candidate, guard, following_revision]}.",
+)

@@ -424,6 +424,22 @@ def _started(last: Path, place: str) -> Row:
 
 
 def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *, sends: bool = True, if_still: str | None = None, after: str = "") -> int:
+    if not sends or (if_still is None and os.environ.get("HARNESS_LIVE_JOB")):
+        return _put(config, root, commit, place, sends, if_still, after)
+    folder = releases.store(config, root).parent
+    pending = folder / "direct.json"
+    with files.exclusive_lock(folder / "decision.lock"):
+        if releases.changing_guard(folder) or (if_still is None and releases.coordinated(root)) or pending.exists():
+            print("A project release is required or another publication is unresolved.")
+            return 1
+        files.atomic_write(pending, json.dumps({"commit": commit}).encode(), replace=False)
+    try:
+        return _put(config, root, commit, place, sends, if_still, after)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def _put(config: paths.HarnessPaths, root: Path, commit: str, place: str, sends: bool, if_still: str | None, after: str) -> int:
     stays.load("harness_core", "harness_cli")
     store = _store(config)
     at = files.ensure_private_dir(store / commit[:12], base=config.state)

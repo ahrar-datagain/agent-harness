@@ -244,6 +244,41 @@ def committed_guard(root: Path, revision: str) -> bool:
         raise _wrong("coordination", "cannot_confirm_committed_policy") from None
 
 
+def unguarded_parent(root: Path, tip: str) -> str:
+    old = _commit(root, tip + "^1")
+    if old and calm_git.look(root, "ls-tree", "--name-only", old, "--", ".harness.toml"):
+        before = tomllib.loads(calm_git.look(root, "show", f"{old}:.harness.toml").decode()).get(SECTION, {})
+        if before.get("put") and "coordination" not in before:
+            return old
+    return ""
+
+
+def guard_change(root: Path, old: str, new: str) -> Row:
+    policy = ".harness.toml"
+    error = Unseen("live_guard", "Only a reviewed addition of the coordination requirement can go first.")
+    if len(calm_git.look(root, "rev-list", "--max-count=3", f"{old}..{new}").splitlines()) > 2:
+        raise error
+    changes = between(root, old, new)
+    if new not in changes or changes[new].parents[:1] != [old] or len(changes) > 2:
+        raise error
+    reviewed = changes[new].parents[-1] if len(changes[new].parents) == 2 else new
+    if reviewed not in changes or changes[reviewed].parents != [old] or set(changes) != {reviewed, new}:
+        raise error
+    if (
+        calm_git.look(root, "diff", "--summary", old, new, "--")
+        or calm_git.look(root, "diff", "--no-renames", "--numstat", old, new, "--").strip() != b"1\t0\t.harness.toml"
+    ):
+        raise error
+    trees = calm_git.look(root, "rev-parse", *(f"{x}^{{tree}}" for x in (old, new, reviewed))).decode().split()
+    if len(trees) != 3 or trees[1] != trees[2]:
+        raise error
+    prior, current = (calm_git.look(root, "show", f"{x}:{policy}") for x in (old, new))
+    before, after = (tomllib.loads(x.decode()) for x in (prior, current))
+    if "coordination" in before.get(SECTION, {}) or after.get(SECTION, {}).pop("coordination", None) != "required" or before != after:
+        raise error
+    return dict(old=old, new=new, reviewed=reviewed, trees=trees[:2], policies=[hashlib.sha256(x).hexdigest() for x in (prior, current)])
+
+
 def previous_publishers(root: Path, tip: str, published: str) -> tuple[list[str], bool, int]:
     if calm_git.look(root, "rev-parse", "--is-shallow-repository").strip() != b"false":
         raise Unseen("live_history", "The complete release history is required.")
@@ -300,6 +335,11 @@ def coordinated(root: Path, *, repo: str = "") -> bool:
     return committed_guard(root, "HEAD")
 
 
+def changing_guard(folder: Path) -> bool:
+    part = cast(Row, files.read_state(folder / "participation.json"))
+    return bool(part.get("guard") and not part.get("active"))
+
+
 def plan(root: Path) -> Plan:
     return read(workspace_policy.load_section(root, SECTION))
 
@@ -322,11 +362,11 @@ def call(
     stop: Stop | None = None,
     starting: AbstractContextManager[None] | None = None,
 ) -> Said:
-    env = os.environ | {"PATH": f"{Path.home() / '.local/bin'}:{os.environ.get('PATH', '')}", **more}
     began = time.monotonic()
     with log.open("ab") as out:
         start = out.tell()
         with starting or nullcontext():
+            env = os.environ | {"PATH": f"{Path.home() / '.local/bin'}:{os.environ.get('PATH', '')}", **more}
             its = subprocess.Popen(
                 ["/bin/sh", "-c", command], cwd=at, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
             )
@@ -575,7 +615,16 @@ def _mended(bad: Run, since: Mapping[str, _Commit], all_: Collection[str]) -> bo
 
 
 def ready(
-    config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: float, by_hand: bool = False, tip: str = "", *, facts: landing.Said | None = None
+    config: paths.HarnessPaths,
+    root: Path,
+    how: Plan,
+    old: str,
+    now: float,
+    by_hand: bool = False,
+    tip: str = "",
+    *,
+    facts: landing.Said | None = None,
+    guard: str = "",
 ) -> Ready:
     tip = tip or _line(root, how)
     if not old or not tip or old == tip:
@@ -586,6 +635,8 @@ def ready(
         return Ready(waits=(f"What is live, {old[:9]}, isn't on the main line, so a new version would take something back.",))
     since = between(root, old, tip)
     said, missing = _said(config, root, old, since, now, tip, how, facts)
+    if guard and (by_hand or guard not in said or said[guard].state != who_read.YES or not said[guard].words):
+        raise Unseen("live_guard", "The exact guard change needs a positive independent reading.")
     taken = by_hand or how.read == LANDED
     waits, good = dict[str, None](), set[str]()
     for id_, one in since.items():
@@ -612,7 +663,7 @@ def ready(
         what = "is worse and still live" if last.new == old else "went back, and it is in what comes next"
         waits = {f"{last.new[:9]} {what}. That goes on with a commit that says `Mends: {last.key}` or takes it back, or by hand.": None} | waits
         commit = ""
-    if commit == tip and all(_aside(how, file) for x in _under(commit, since) for file in since[x].files):
+    if not guard and commit == tip and all(_aside(how, file) for x in _under(commit, since) for file in since[x].files):
         waits["Nobody would notice anything of it, so it goes along with the next version."] = None
         commit = ""
     return Ready(commit, len(since), tuple(waits), tuple(since))
@@ -1113,6 +1164,8 @@ class Go:
         done = list[Run]()
         try:
             with files.exclusive_lock(self.folder / "one.lock", timeout_s=0):
+                if coordinated(self.root):
+                    raise Unseen("live_route", "A project release was prepared while this command was starting.")
                 self.started = True
                 self._broken_off()
                 while one := self.one():
@@ -1190,6 +1243,8 @@ class Go:
         self.started = False
         try:
             with files.exclusive_lock(self.folder / _NEXT_LOCK, timeout_s=0):
+                if changing_guard(self.folder):
+                    return None
                 self.started = True
                 if not (one := coming(self.config, self.root, self.how, time.time())):
                     return None
@@ -1269,6 +1324,7 @@ class Go:
             and not self.by_hand
             and not asked
             and not any(x.state in NEXT for x in all_)
+            and not (self.job and self.job.project.guard)
             and _line(self.root, self.how) == current.new
         ):
             return None

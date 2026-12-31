@@ -96,7 +96,7 @@ def _parser() -> argparse.ArgumentParser:
         nargs="?",
         const="",
         metavar="DIGEST",
-        help="Preview the verified project inventory. Confirm that exact proposal with its digest to coordinate releases.",
+        help="Preview the verified project inventory. Confirm its digest to coordinate releases. If only the guard is ready, the lead runs live go until every participant acknowledges it.",
     )
     go = those.add_parser("go", help="Bring out what is ready on the main line.")
     go.add_argument("--visit", default="", help=argparse.SUPPRESS)
