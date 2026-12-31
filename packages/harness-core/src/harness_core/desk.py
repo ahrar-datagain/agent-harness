@@ -865,7 +865,12 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
     if said.get("older"):
         found.older[machine] = said["older"]
     found.boards[machine] = shift, said.get("board", {})
-    found.tickets[machine] = shift, said.get("tickets", {})
+    tickets: Row = said.get("tickets", {})
+    if "could not read which tickets the threads work on" in said["unread"]:
+        tickets = {**tickets, "unavailable": True}
+        tickets.pop("threads", None)
+        tickets.pop("history", None)
+    found.tickets[machine] = shift, tickets
     for id_, row in said["threads"].items():
         found.states[machine, id_] = row["state"]
         if row.get("parent") or row.get("helper") or id_.startswith("thread:subagent:"):
