@@ -1,4 +1,6 @@
+import math
 import re
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
@@ -31,24 +33,65 @@ _EARLY_S: Final = 120
 MANY: Final = 5
 TOGETHER_S: Final = 900
 NEAR_S: Final = 3 * 3600
-_LINE: Final = ("sender", "unit", "lead", "ready", "text", "unchecked", "branch", "tip", "file", "at", "when", "asked", "seen", "different")
+_LINE: Final = ("sender", "unit", "lead", "ready", "text", "unchecked", "branch", "tip", "file", "at", "when", "asked", "seen", "different", "ticket")
 
 
 def remembers(world: desk.World, of: Row) -> Row:
     builds = {world.now(line.sender) for line in world.lines if line.tip}
     for machine, (shift, said) in world.tickets.items():
-        for id_, one in said.get("threads", {}).items():
-            title = world.titles.get((machine, id_), ("", 0))[0]
-            if one["helps"] or (goes_on.reads(title) and world.now((machine, id_)) not in builds):
+        current: Row = said.get("threads", {})
+        history: Row = said.get("history", {})
+        for id_ in current.keys() | history.keys():
+            one: Row = current.get(id_, {})
+            who = machine, id_
+            title = world.titles.get(who, ("", 0))[0]
+            if one.get("helps") or (goes_on.reads(title) and world.now(who) not in builds):
                 continue
-            its: Row = of.setdefault(neighbours_list.join((machine, id_)), {"on": []})
-            if not its["on"] or its["on"][-1][0] != one["ticket"]:
-                its["on"].append([one["ticket"], one["since"] + shift])
+            seen = world.listed.get(machine, world.at) - shift
+            if id_ in history:
+                proof = history[id_]
+                if not proof or proof["on"][-1][0] != one.get("ticket", ""):
+                    continue
+            its: Row = of.setdefault(neighbours_list.join(who), {"on": []})
+            offset = its.setdefault("shift", shift)
+            before = its.get("seen", its.get("at", 0))
+            if seen + offset < before:
+                continue
+            on = its["on"]
+            if id_ in history:
+                proof = history[id_]
+                turns = [[key, at + offset] for key, at in proof["on"]]
+                older = {at: key for key, at in on if at < turns[0][1] or not key and at != its.get("partial")}
+                if older and max(older) < turns[0][1] and before and before < turns[0][1]:
+                    older[math.nextafter(before, math.inf)] = ""
+                older.update((at, key) for key, at in turns)
+                its["direct"] = proof["direct"] and proof["direct"] + offset
+                latest = max(older)
+                if one and its["direct"] > latest and not older[latest]:
+                    older[its["direct"]] = one["ticket"]
+                its["on"] = [[key, at] for at, key in sorted(older.items())]
+                its["partial"] = turns[-1][1] if proof.get("partial") else 0
+            else:
+                key, since = one["ticket"], one["since"]
+                if not since:
+                    if on and on[-1][0]:
+                        on.append(["", math.nextafter(before, math.inf) if before else 0])
+                elif not on:
+                    on.append([key, since + offset])
+                elif key != on[-1][0] and since + offset > on[-1][1]:
+                    if key and on[-1][0] and before and before < since + offset:
+                        its["partial"] = math.nextafter(before, math.inf)
+                        on.append(["", its["partial"]])
+                    on.append([key, since + offset])
+            turns = its["on"]
+            expired = sum(at < world.at - KEPT_S for _, at in turns)
+            its["on"] = turns[max(0, expired - 1) :]
             name = _BRACKET.sub("", desk.unit_of(title))
             its |= {
                 "name": "" if ticket_of.KEY.fullmatch(name) else name,
-                "steps": one["steps"],
+                "steps": one.get("steps", []),
                 "at": world.at,
+                "seen": seen + offset,
             }
     for name in list(of):
         if world.at - of[name].get("at", world.at) > KEPT_S:
@@ -113,25 +156,133 @@ class _Leads:
         return found
 
 
+def _copied_until(old: Row, new: Row, left: float) -> float:
+    if not new.get("direct") or not old.get("on") or not old["on"][-1][0]:
+        return 0
+    key, at = old["on"][-1]
+    shift = old.get("shift", 0) - new.get("shift", 0)
+    for i, (ticket, since) in enumerate(new["on"]):
+        if key == ticket and since + shift == at:
+            if i + 1 < len(new["on"]):
+                return min(left, new["on"][i + 1][1] + shift)
+            return min(left, new["seen"] + shift)
+    return 0
+
+
+def _incumbent(world: desk.World, who: Address, its: Row, arrived: float) -> str | None:
+    if who in world.done or world.left.get(who):
+        return ""
+    machine, thread = who
+    if machine in world.unseen or machine in world.unread or who in world.moving:
+        return None
+    listed = world.listed.get(machine)
+    if listed is not None and (listed < arrived or machine != world.here and world.at - listed > neighbours.SILENT_S):
+        return None
+    source = world.tickets.get(machine, (0, {}))[1]
+    current: Row = source.get("threads", {}).get(thread, {})
+    if current.get("helps"):
+        return ""
+    state = world.states.get(who)
+    if not current and state not in desk.WORKS and state != "queued":
+        return None if not state and listed is None else ""
+    turns = its.get("on")
+    if not turns:
+        return None
+    key, since = turns[-1]
+    if not key and since == its.get("partial"):
+        return None
+    proof = source.get("history", {}).get(thread)
+    if not current and proof is None:
+        return key
+    if proof is not None and (not proof or proof["on"][-1][0] != key):
+        return None
+    return key if key == current.get("ticket", "") else None
+
+
+class _History:
+    def __init__(self, world: desk.World, of: Row) -> None:
+        self.on: defaultdict[str, list[tuple[Address, float, float, Row]]] = defaultdict(list)
+        self.intervals: dict[Address, list[tuple[float, float, str]]] = {}
+        self.offsets: dict[Address, float] = {}
+        self.unconfirmed: set[str] = set()
+        received = {new: old for old, new in world.moves.items()}
+        for name, its in of.items():
+            who = neighbours.address(name)
+            if "shift" in its:
+                self.offsets[who] = its["shift"]
+            turns = its["on"]
+            bounds = self.intervals[who] = []
+            prior = received.get(who)
+            target = threads.follow(world.moves, who)
+            moved = target != who
+            holder: Row = of.get(neighbours_list.join(target), {}) if moved else its
+            target_since = world.left.get(received[target], 0) if target in received else 0
+            current = _incumbent(world, target, holder, target_since)
+            pending = current is None and (not moved or not holder.get("on") or holder.get("seen", holder.get("at", 0)) < target_since)
+            seen = its.get("seen", its.get("at", 0))
+            end = 0.0
+            if moved or not current:
+                end = math.nextafter(seen, math.inf) if seen else 0.0
+            left = world.left.get(who, 0)
+            if moved and turns and (copy := of.get(neighbours_list.join(world.moves[who]))):
+                if left:
+                    end = max(end, _copied_until(its, copy, left))
+                else:
+                    key, since = turns[-1]
+                    left = next((at for other, at in copy["on"] if at > since and other != key), 0)
+            if left:
+                end = min(left, end or left)
+            last = len(turns) - 1
+            if turns and not turns[-1][0] and turns[-1][1] == its.get("partial"):
+                last -= 1
+            for i, (key, began) in enumerate(turns):
+                if not began or not ticket_of.KEY.fullmatch(key):
+                    continue
+                until = end
+                if i + 1 < len(turns):
+                    after = turns[i + 1][1]
+                    until = min(after or began, end or math.inf)
+                if prior:
+                    before = of.get(neighbours_list.join(prior), {})
+                    arrived = world.left.get(prior, 0)
+                    if not before.get("on") or not before["on"][-1][0]:
+                        if not arrived and before.get("on"):
+                            arrived = before["on"][-1][1]
+                        if not its.get("direct") or began < arrived or began > its["direct"]:
+                            continue
+                    began = max(began, arrived)
+                if until and until <= began:
+                    continue
+                if i == last and pending:
+                    self.unconfirmed.add(key)
+                self.on[key].append((who, began, until, its))
+                start = began if i or prior else began - _EARLY_S
+                stop = until or math.nextafter(seen or world.at, math.inf)
+                bounds.append((start, stop, key))
+
+    def which(self, who: Address, at: float | None, when: float) -> str:
+        bounds = self.intervals.get(who, [])
+        stamp = at + self.offsets[who] if at is not None and who in self.offsets else when
+        i = bisect_right(bounds, stamp, key=lambda span: span[0]) - 1
+        return bounds[i][2] if i >= 0 and stamp < bounds[i][1] else ""
+
+
 def gather(state: Path, world: desk.World, of: Row, kept: Row, now: float) -> dict[str, Facts]:
-    on: defaultdict[str, list[tuple[Address, float, float, Row]]] = defaultdict(list)
-    for name, its in of.items():
-        turns: list[tuple[str, float]] = [(key, float(at)) for key, at in its["on"] if ticket_of.KEY.fullmatch(key)]
-        for (key, since), after in zip(turns, [*turns[1:], ("", 0.0)], strict=False):
-            on[key].append((neighbours.address(name), since, after[1], its))
-    lines: defaultdict[Address | str, list[desk.Line]] = defaultdict(list)
-    asks: defaultdict[Address, list[desk.Ask]] = defaultdict(list)
-    read: defaultdict[Address | str, list[readings.Reading]] = defaultdict(list)
+    history = _History(world, of)
+    on = history.on
+    lines: defaultdict[str, list[desk.Line]] = defaultdict(list)
+    asks: defaultdict[str, list[desk.Ask]] = defaultdict(list)
+    read: defaultdict[str, list[readings.Reading]] = defaultdict(list)
     for line in world.lines:
-        lines[line.ticket or threads.follow(world.moves, line.sender)].append(line)
+        if key := line.ticket or history.which(line.sender, line.at, line.when):
+            lines[key].append(line)
     for ask in world.asks:
-        if world.open(ask):
-            sender = threads.follow(world.moves, ask.sender)
-            asks[sender].append(ask._replace(sender=sender))
+        if world.open(ask) and (key := history.which(ask.sender, ask.at, ask.when)):
+            asks[key].append(ask._replace(sender=threads.follow(world.moves, ask.sender)))
     with suppress(*readings.broken()):
         for one in sorted(readings.known(state, world, now).readings, key=lambda one: one.when):
-            if one.state != readings.VOID:
-                read[one.ticket or threads.follow(world.moves, one.writer)].append(one)
+            if one.state != readings.VOID and (key := one.ticket or history.which(one.writer, one.at, one.when)):
+                read[key].append(one)
     there = {(key, threads.follow(world.moves, one[0])) for key, its in on.items() for one in its}
     hands = [(one.when, one.ticket, one.sender) for one in world.lines] + [(one.when, one.ticket, one.writer) for its in read.values() for one in its]
     for when, ticket, name in sorted(hands, reverse=True):
@@ -162,11 +313,13 @@ def gather(state: Path, world: desk.World, of: Row, kept: Row, now: float) -> di
         pause = pauses.get(key.rpartition("-")[0])
         who: list[Who] = []
         said, seen = [*lines[key]], [*read[key]]
-        held: list[desk.Ask] = []
+        held = asks[key]
         steps: list[tuple[str, bool]] = []
         for address_, began, until, about in sorted(its, key=lambda one: one[1]):
             now_ = threads.follow(world.moves, address_)
             state_ = ELSEWHERE if until else world.states.get(now_, "")
+            if until and (now_ in world.done or now_ not in world.states) and address_ == now_:
+                state_ = ""
             last = until or world.last.get(now_) or world.titles.get(now_, ("", 0))[1] or about["at"]
             one = Who(now_, about["name"], began, state_, last)
             if not until and state_:
@@ -185,16 +338,13 @@ def gather(state: Path, world: desk.World, of: Row, kept: Row, now: float) -> di
                     near = not rest.at and any(abs(last - at) < NEAR_S for at in pause.times)
                     one = one._replace(along=near or now_ in pause.who)
             who.append(one)
-            if until != began:
-                upto = until or world.at + _EARLY_S
-                said += [line for line in lines[now_] if began - _EARLY_S <= line.when < upto]
-                seen += [one for one in read[now_] if began - _EARLY_S <= one.when < upto]
-            held += () if until else asks[now_]
             steps += () if until else [(text, done) for text, done in about["steps"]]
         who = [one for one in who if one.state != ELSEWHERE] or who[-1:]
         memory = kept.get(key, {})
         ready = max((line for line in said if line.ready), key=lambda line: line.when, default=None)
         before = _line(memory.get("handed"))
+        if before and not before.ticket and before.sender in history.intervals and history.which(before.sender, before.at, before.when) != key:
+            before = None
         handed = max(filter(None, (ready, before)), key=lambda line: line.when, default=None)
         other = max((line for line in said if not line.ready and not line.note), key=lambda line: line.when, default=None)
         if handed:
@@ -217,15 +367,16 @@ def gather(state: Path, world: desk.World, of: Row, kept: Row, now: float) -> di
             pages=[*pages[key].items()],
             declarations=sorted(declarations[key]),
             hide=hide,
-            lead=_word(world, leads, key, who, hide),
+            lead=_word(world, leads, key, who, hide, history),
             pause=pause and pause.said,
             unseen=any(not one.state and one.address[0] in world.unseen for one in who),
+            unconfirmed_writer=key in history.unconfirmed,
         )
     kept[RUNS] = asked
     return found
 
 
-def _word(world: desk.World, leads: _Leads, key: str, who: Sequence[Who], hide: Collection[str]) -> Said | None:
+def _word(world: desk.World, leads: _Leads, key: str, who: Sequence[Who], hide: Collection[str], history: _History) -> Said | None:
     its = {one.address for one in who}
     names = {name + end for name in {key, *(one.name for one in who)} - {""} for end in ("", desk.NOTE)}
     above = {lead for one in its for lead in leads.of(one)} - its
@@ -233,12 +384,14 @@ def _word(world: desk.World, leads: _Leads, key: str, who: Sequence[Who], hide: 
     said: list[Said] = []
     for one in (one for sender in its for one in leads.said[sender] if isinstance(one, desk.Ask)):
         mark = world.mark(one.id)
-        if mark.over >= one.at and mark.said:
+        if mark.over >= one.at and mark.said and history.which(one.sender, one.at, one.when) == key:
             said.append(Said(mark.first, mark.said))
     for one in (one for sender in above for one in leads.said[sender]):
         if isinstance(one, desk.Line) or world.open(one):
             to, about = threads.follow(world.moves, one.lead), threads.TICKET.findall(one.unit)
-            if one.unit in names or key in about or to in its and not about:
+            if isinstance(one, desk.Line) and one.ticket:
+                about = [one.ticket]
+            if key in about or not about and any(history.which(sender, None, one.when) == key for sender in (its if one.unit in names else its & {to})):
                 said.append(Said(one.when, one.text))
     last = max(said, default=None)
     if not last or last.when < after or not (text := plain(last.text, hide, names)):

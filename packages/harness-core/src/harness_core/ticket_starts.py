@@ -818,6 +818,10 @@ class Starts:
         if held := self.place.get("held"):
             self.waits(key, f"No agent begins with a ticket since {clock(held['at'])}{': ' + held['why'] if held.get('why') else ''}.", 30)
             return False
+        known = facts.get(key)
+        if known and known.unconfirmed_writer:
+            row["why"] = "Waiting to confirm whether an agent is already working on this ticket."
+            return False
         if row.get("looked") and (why := self.holds(key, its, facts, paused)):
             self.waits(key, why, 30)
             return False
@@ -825,7 +829,7 @@ class Starts:
         if ticket["status_category"] == "done" or (not row.get("lead") and ticket["status"] != STEP):
             self.stops(key, "The mark isn't there any more")
             return True
-        if (known := facts.get(key)) and (one := self._has(known, bool(row.get("lead")))):
+        if known and (one := self._has(known, bool(row.get("lead")))):
             self.cannot(key, f'"{one.name}" has it already' if one.name else "an agent has it already")
             return True
         project = key.rpartition("-")[0]

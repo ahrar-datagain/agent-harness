@@ -76,13 +76,27 @@ def new_piece(message: str) -> tuple[str, str]:
     return _called(text)[1], text[gives.start() if gives else 0 :]
 
 
+def ticket_order(text: str, keys: Collection[str]) -> str | None:
+    message = order_of(text)
+    if not gives_piece(message):
+        return None
+    clean = _plain(message)
+    match = _GIVES.search(clean)
+    if not match:
+        return None
+    prefix = clean[: match.start()].rsplit("\n", 1)[-1].rsplit(". ", 1)[-1]
+    if re.search(r"""["`“‘>]|(?:^|\s)'|\b(?:if|when|once|unless|quoted?|said|status|example)\b""", prefix, re.I) or match[0].lstrip().startswith(
+        ('"', ">", "`", "“")
+    ):
+        return None
+    rest = clean[match.end() :][:_FEW].lstrip(" \t:*\n—")
+    if re.search(r"^(?:if|once|when|after|unless)\b|\bif (?:approved|ready|accepted|asked|we|you)\b", rest.partition("\n")[0], re.I):
+        return None
+    return ticket_of.given(rest, keys)
+
+
 def new_ticket(text: str, keys: Collection[str]) -> str:
-    rest, told = _called(_plain(text))
-    for part in (told, rest):
-        named = [one for one in dict.fromkeys(ticket_of.KEY.findall(part)) if one.rpartition("-")[0] in keys]
-        if named and (part is told or len(named) == 1):
-            return named[0]
-    return ""
+    return ticket_order(text, keys) or ""
 
 
 _STANDING: Final = re.compile(

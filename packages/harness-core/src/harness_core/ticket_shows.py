@@ -123,6 +123,7 @@ class Facts(NamedTuple):
     declarations: Sequence[tuple[str, str, float]] = ()
     change: str = ""
     comparison: str = ""
+    unconfirmed_writer: bool = False
 
 
 class Point(NamedTuple):
