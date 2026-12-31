@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from heapq import heappop, heappush, merge
 from itertools import batched, count, groupby, islice, zip_longest
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from harness_core import (
     colophon_tickets,
@@ -250,6 +250,12 @@ def bring(run: ticket_writer.Run, who: Mapping[str, Sequence[Address]]) -> None:
     _Board(run, who).all()
 
 
+class _Update(NamedTuple):
+    ticket: str
+    original: str
+    proof: str = ""
+
+
 class _Board:
     def __init__(self, run: ticket_writer.Run, who: Mapping[str, Sequence[Address]]) -> None:
         self.run, self.state, self.now, self.who = run, run.state, run.now, who
@@ -286,6 +292,7 @@ class _Board:
                     had.setdefault(key, board["had"][key])
         for key in self.sent:
             self.pending.pop(key, None)
+        self.updating = {key: _Update(*row) for key, row in self.row.get("updating", {}).items() if key not in had and key not in self.sent}
         self.row["pending"] = self.pending
         self.retry = set(self.pending)
 
@@ -323,9 +330,9 @@ class _Board:
         if more := {key for key in wanted - self.row["tickets"].keys() if key.rpartition("-")[0] in self.projects}:
             self.reads(self.named(more))
 
-    def finds(self) -> set[str]:
+    def finds(self, projects: Collection[str] | None = None) -> set[str]:
         found: set[str] = set()
-        for project in self.projects:
+        for project in self.projects if projects is None else projects:
             lines = pieces._pages("delivery", "todos", "--project", project, of="todos")[0]  # pyright: ignore[reportPrivateUsage]
             found |= {one["key"] for one in lines if _TITLE.match(one["title"])}
         return found
@@ -412,15 +419,63 @@ class _Board:
         lines.sort(key=lambda at: (not (at[0].shut or at[1].done), at[0].newest))
         self.on = {id_: (ticket, one.id) for ticket, one in lines for id_ in one.numbers}
 
-    def round(self, words: Sequence[tuple[str, Word]]) -> bool:
+    def unresolved(self, waiting: Collection[tuple[str, _Update]]) -> set[str]:
+        if not waiting:
+            return set()
+        wanted = {number for alias, update in waiting for number in (alias, update.original)}
+        projects = {update.ticket.rpartition("-")[0] for _, update in waiting}
+        keys = {key for key in self.row["tickets"] if key.rpartition("-")[0] in projects}
+        try:
+            keys |= self.finds(projects)
+            rows = self.named(keys)
+            self.reads(rows)
+            if rows.keys() != keys or any(self.lines(key).get("version") != row["version"] for key, row in rows.items()) or self.named(keys) != rows:
+                return wanted
+        except BROKEN:
+            return wanted
+        holders: dict[str, tuple[str, str] | None] = {}
+        for key in self.row["tickets"]:
+            for item in self.lines(key).get("items", ()):
+                if item["kind"] == "todo" and (one := older.read(item)):
+                    for number in one.numbers:
+                        if number in wanted:
+                            holders[number] = None if number in holders else (key, one.id)
+        return {
+            number
+            for alias, update in waiting
+            if not (holder := holders.get(update.original))
+            or holder != holders.get(alias)
+            or holder[1] != update.original
+            or holder[0].rpartition("-")[0] != update.ticket.rpartition("-")[0]
+            for number in (alias, update.original)
+        }
+
+    def plan(self, words: Sequence[tuple[str, Word]]) -> tuple[dict[str, set[str] | None], dict[str, list[str]]]:
+        held = self.unresolved([(word.id, self.updating[key]) for key, word in words if key in self.updating])
         self.begins()
-        had: dict[str, float] = self.row["had"]
         self.new.clear()
-        took = {key: self.takes(key, word) for key, word in words if key not in had}
+        existing = {key: self.on[word.id] for key, word in words if word.kind == FOUND and word.id in self.on}
+        took = {key: self.takes(key, word) for key, word in words if word.kind != FOUND or word.id not in held}
         self._destinations = None
+        changes = defaultdict[str, list[str]](list)
+        for key, (ticket, id_) in existing.items():
+            if took.get(key) == {ticket.key} and id_ in ticket.now and ticket.now[id_] != ticket.was.get(id_):
+                if key not in self.updating or self.updating[key].ticket != ticket.key:
+                    self.updating[key] = _Update(ticket.key, id_)
+                changes[ticket.key].append(key)
+        if self.updating:
+            self.row["updating"] = self.updating
+            self.saves()
+        return took, changes
+
+    def round(self, words: Sequence[tuple[str, Word]]) -> bool:
+        had: dict[str, float] = self.row["had"]
+        took, changes = self.plan([(key, word) for key, word in words if key not in had])
         later: set[str] = set()
         self.mends()
         bad: set[str] = set()
+        failures: dict[str, str] = {}
+        conflicts: set[str] = set()
         again = False
         away = ""
         for one in sorted(self.there.values(), key=lambda one: (bool(one.after), one.key)):
@@ -441,19 +496,39 @@ class _Board:
                 self.row["bad"].pop(name, None)
             except BROKEN as exc:
                 bad.add(one.key)
-                if isinstance(exc, TicketCallError) and self.moved(one):
-                    again = True
-                    continue
-                self.run.fails(self.row["bad"].setdefault(name, {}), why := ticket_writer.reason(exc))
+                why = ticket_writer.reason(exc)
                 away = why if ticket_writer.unreachable(exc) else ""
+                if one.row.get("new"):
+                    self.run.fails(self.row["bad"].setdefault(name, {}), why)
+                    continue
+                failures[name] = why
+                if isinstance(exc, TicketCallError) and not away:
+                    conflicts.add(name)
+        changed = self.moved(conflicts)
+        again |= bool(changed)
+        for name in failures.keys() - changed:
+            mine = self.row["bad"].setdefault(name, {})
+            ticket = self.there[name]
+            updates = {self.updating[key].original: self.updating[key].proof for key in changes.get(name, ())}
+            intended = {id_: ticket.now[id_] for id_ in updates}
+            ours = not mine or digest([mine, intended]) in updates.values()
+            self.run.fails(mine, failures[name])
+            if ours and updates and ticket.was | intended == ticket.now:
+                proof = digest([mine, intended])
+                for key in changes[name]:
+                    self.updating[key] = self.updating[key]._replace(proof=proof)
         had |= {
             key: self.now
             for key, word in words
             if (its := took.get(key)) is not None and bad.isdisjoint(its) and (later.isdisjoint(its) or word.kind in (FOUND, GROUP))
         }
         separate = self.row.setdefault("separate", {})
+        recovered = defaultdict[tuple[str, str], dict[str, Fault]](dict)
         for key, word in words:
             if key in had and word.kind == FOUND:
+                previous = self.updating.pop(key, None)
+                if previous and previous.proof and took.get(key) == {previous.ticket}:
+                    recovered[previous.ticket, previous.proof][previous.original] = self.there[previous.ticket].was[previous.original]
                 repo = word.repo if older.separate(word) else ""
                 separate[word.id] = repo if separate.get(word.id, repo) == repo else ""
                 if (one := self.new.get(key)) and key not in self.sent:
@@ -471,22 +546,27 @@ class _Board:
                         one.weight,
                         digest(older_told.corroboration(one)),
                     )
+        for (name, proof), confirmed in recovered.items():
+            if (mine := self.row["bad"].get(name)) and proof == digest([mine, confirmed]):
+                del self.row["bad"][name]
+        if not self.updating:
+            self.row.pop("updating", None)
         self.saves()
         return not again
 
-    def moved(self, one: Ticket) -> bool:
-        if one.row.get("new"):
-            return False
-        before = self.lines(one.key).get("version")
+    def moved(self, keys: Collection[str]) -> set[str]:
+        if not keys:
+            return set()
+        before = {key: (self.lines(key).get("version"), self.there[key].row["category"]) for key in keys}
         try:
-            rows = self.named([one.key])
+            rows = self.named(keys)
             self.reads(rows)
         except BROKEN:
-            return False
-        if not rows:
-            del self.row["tickets"][one.key]
-            return True
-        return rows[one.key]["version"] != before or rows[one.key]["category"] != one.row["category"]
+            return set()
+        gone = before.keys() - rows.keys()
+        for key in gone:
+            del self.row["tickets"][key]
+        return gone | {key for key, row in rows.items() if (row["version"], row["category"]) != before[key]}
 
     def fault(self, word: Word) -> Fault:
 
