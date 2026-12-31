@@ -986,6 +986,7 @@ class Look:
         titled = desk.unit_of(who.title)
         report = line if line and line.when > handed and line.when >= who.requested else None
         current = report.unit if report else titled or name
+        untitled = not titled and (not report or report.unit == report.sender[1])
         if report and report.unit not in (name, titled) and address not in self.leading:
             name = report.unit if not threads.TICKET.fullmatch(report.unit) else name
         active = not any(one.state in (REPAIR, STUCK) for one in found) and (not mine or report is not None or works and began > handed)
@@ -993,13 +994,14 @@ class Look:
         for unit, some in self.asks.get(address, {}).items():
             if unit in shown:
                 continue
-            if active and unit == current:
+            from_sender = all(ask.sender[1] == unit for ask in some)
+            if active and (unit == current or untitled and from_sender):
                 asks.extend(some)
                 continue
             if previous := [ask for ask in some if ask.kind == desk.WORD]:
                 other = Unit(
                     id=desk.key(address[1], "\nquestion " + unit),
-                    name=task_names.plain(unit) or name,
+                    name="Task" if from_sender else task_names.plain(unit) or name,
                     original=unit,
                     who=who._replace(requested=0),
                     now=False,
@@ -1041,22 +1043,29 @@ class Look:
                     todo.append(parent)
         return found
 
-    def named(self, address: Address, unit: str) -> tuple[str, str]:
+    def named(self, address: Address, unit: str, from_sender: bool) -> tuple[str, str]:
         title = self.world.titles.get(address, ("", 0.0))[0]
         its = self.tickets.get(address)
         own, titled = (next((one for one in threads.TICKET.findall(text) if one.rpartition("-")[0] in self.keys), "") for text in (unit, title))
         name = self.names.get(address, "")
-        if name != unit and unit.casefold() not in desk.ROLES and not threads.TICKET.fullmatch(unit) and not _COMMIT.fullmatch(unit):
+        if from_sender:
+            name = name if name and not desk.unit_of(title) else "Task"
+        elif name != unit and unit.casefold() not in desk.ROLES and not threads.TICKET.fullmatch(unit) and not _COMMIT.fullmatch(unit):
             name = ""
         return name or task_names.plain(unit), own or (its["ticket"] if its else "") or titled
 
     def _unit(self, who: Who, name: str, line: desk.Line | None) -> Unit:
         lead = who_hears.leads(self.world, who.address) or (self.world.now(line.lead) if line else None)
-        called, ticket = self.named(who.address, name)
+        hand = self.hands.get((who.address, name))
+        source = hand.receipt if hand and hand.receipt else line
+        from_sender = (source is not None and source.unit == name == source.sender[1]) or any(
+            ask.sender[1] == name for ask in self.asks.get(who.address, {}).get(name, ())
+        )
+        called, ticket = self.named(who.address, name, from_sender)
         said = self.says.get((who.address, name), (0.0, ""))[1]
         public_name = ""
         if line and name == line.unit and name not in (who.title, desk.unit_of(who.title)):
-            public_name = task_names.plain(name)
+            public_name = "" if from_sender else task_names.plain(name)
         elif who.title.partition(" · ")[0].casefold() in desk.ROLES:
             public_name = task_names.plain(desk.unit_of(who.title))
         return Unit(
