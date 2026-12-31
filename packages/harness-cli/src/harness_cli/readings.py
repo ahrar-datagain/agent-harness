@@ -28,6 +28,7 @@ from harness_core import (
     radar,
     reach,
     readings,
+    ready_hand,
     receipts,
     running,
     screen,
@@ -628,8 +629,9 @@ def _pictures(piece: Piece, thread: str, changed: Sequence[str]) -> tuple[Piece,
     return piece, f"Missing {missing} for this commit. Use `{command or _EXAMPLE}`."
 
 
-def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float) -> Said:
-    readings.look(state, mine, now)
+def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float, *, again: ready_hand.Attempt | None = None) -> Said:
+    if not again:
+        readings.look(state, mine, now)
     its = readings.known(state, desk.world(state, mine[0]), now)
     mine_ = [one for one in its.world.lines if one.sender == mine and one.unit == unit]
     if not line["tip"] or not mine_:
@@ -643,7 +645,8 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
     called = own_changes.identity(repo)
     before = any(one.tip == line["tip"] and its.world.now(one.sender) != its.world.now(mine) for one in its.world.lines)
     own = first and not before and 0 < threads.born(mine[1]) <= first and _alone(mine[1], repo)
-    desk.made(state, mine_[-1], called if open_ else "", bool(own), now)
+    if not again:
+        desk.made(state, mine_[-1], called if open_ else "", bool(own), now)
     older = open_ - {line["tip"]}
     if open_ and not base:
         return {"why": "alone"}, ["Nothing of this repository is published, so nobody can say where this piece begins. No reader begins."]
@@ -693,7 +696,27 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
     piece = piece._replace(
         unread={tip: new and [oid for oid in new if oid in open_] for tip, new in unread.items()}, mends=mends if needed is not None else None
     )
-    fresh_readers.keeps(state, mine, lead, unit, piece, models, now, mine_[-1].ticket, merged, integration=integration, shared=step.reading if theirs else None)
+    at = again.at if again else now
+    about = fresh_readers.details(mine, piece, models, at, mine_[-1].ticket, merged, integration)
+    eligible = bool(own and not (integration or theirs or merged or barred or step.reading))
+    attempt = ready_hand.prepare(state, mine, lead, unit, now, about, again, eligible)
+    fresh_readers.keeps(
+        state,
+        mine,
+        lead,
+        unit,
+        piece,
+        models,
+        at,
+        mine_[-1].ticket,
+        merged,
+        integration=integration,
+        shared=step.reading if theirs else None,
+        attempt=attempt,
+        again=bool(again),
+    )
+    if again:
+        return {"why": "restored", "at": at}, ["The original hand-in is complete. Its existing review requirements still apply."]
 
     def reply(info: Row, lines: list[str]) -> Said:
         if missing:
@@ -720,6 +743,8 @@ def answer(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: 
     try:
         found, out = ready(state, mine, unit, line, now)
     except desk.No as exc:
+        if exc.code in ("ready_unconfirmed", "ready_changed", "ready_missing", "ready_checkout"):
+            raise
         found, out = {"why": exc.code}, [exc.said]
     except readings.broken() as exc:
         name = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
