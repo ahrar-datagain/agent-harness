@@ -689,7 +689,7 @@ def update_shop(path: str, text: str) -> tuple[bool, bool]:
 style = update_shop("shop.css", "a { color: blue; }\n")
 delivered_style = stage.read_text().strip()
 git("update-ref", "refs/remotes/origin/main", "main", at=target)
-price = update_shop("price.py", "def price(n): return n + 1\n")
+price = update_shop("price.py", "def price(n): return 3 * n if n <= 2 else 2 * n\n")
 head = subprocess.check_output(["git", "rev-parse", "main"], cwd=target, env=ENV, text=True).strip()
 note("11-style", f"The style went live without a reader: {style == (False, True)}.")
 note(
