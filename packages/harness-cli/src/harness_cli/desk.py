@@ -25,6 +25,7 @@ from harness_core import (
     own_changes,
     parity,
     paths,
+    ready_hand,
     threads,
     ticket_of,
     ticket_starts,
@@ -308,7 +309,9 @@ def _beside(opts: argparse.Namespace, state: Path, mine: Address, now: float, wo
         ids, missing = parity.apart(picked, own_changes.identity)
         parts = {ids[repo]: picked[repo][1] for repo in ids}
         if not missing and len(parts) == len(picked) and all(parts):
-            live_pair.record(state, parts, now)
+            repeated = all(one.get("reading", {}).get("why") == "saved" for one in results.values())
+            if not repeated or live_pair.groups(world, tuple(parts)).get(live_pair.key(parts)) != parts:
+                live_pair.record(state, parts, now)
     taken = ", ".join(f"{repo.name} {tip[:12]}" for repo, (_, tip) in picked.items())
     details = [line if len(in_) == len(picked) else f"{', '.join(in_)}: {line}" for line, in_ in lines.items()]
     return {"ok": True, "repositories": results, "uncommitted": left}, [f"Handed in {taken}.{note}", *details]
@@ -366,6 +369,18 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float, *, ex
     if opts.ready and not tip and not (here / ".git").exists() and (repos := parity.members(here)):
         return _beside(opts, state, mine, now, world, unit, repos, outputs)
     its = board.Shown(people, before, comes)
+    about = {"text": text, "unchecked": unchecked, "asked": asked, "seen": seen, "different": different, "file": file, "branch": branch, "tip": tip}
+    if opts.ready and tip:
+        prior = ready_hand.begin(state, world, mine, lead, unit, now, about, its, not given and not asks)
+        if prior:
+            attempt, complete = prior
+            reply = {"ok": True, "unit": unit, "lead": list(lead), "ids": []}
+            if complete:
+                return {**reply, "reading": {"why": "saved", "at": attempt.at}}, ["This hand-in is already saved. No review or decision has been repeated."]
+            result, lines = readings.ready(state, mine, unit, about, now, again=attempt)
+            if result.get("why") != "restored":
+                raise desk.No("ready_unconfirmed", "The interrupted hand-in could not be completed. Check with your captain.")
+            return {**reply, "reading": result}, lines
     added = _ADDED if before else "People will see why this change can't be shown."
     if not opts.ready and (people or comes):
         if not board.adds(state, mine, unit, its, now) and comes:
@@ -495,7 +510,6 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float, *, ex
     answer = {"ok": True, "unit": unit, "lead": None if warning else list(to), "ids": ids, "rests": rests}
     if given:
         answer["names_lead"] = naming is not None
-    about = {"text": text, "unchecked": unchecked, "asked": asked, "seen": seen, "different": different, "file": file, "branch": branch, "tip": tip}
     after = list[str]()
     for tell in READY if opts.ready else ():
         more, lines = tell(state, mine, unit, about, now)
@@ -1302,7 +1316,11 @@ def run(argv: Sequence[str]) -> int:
             *graph.ANYBODY,
         )
         mine = _anybody() if anybody else desk.me()
-        result, out = does[opts.action](opts, state, mine, now)
+        try:
+            result, out = does[opts.action](opts, state, mine, now)
+        finally:
+            if opts.action == "say" and opts.ready:
+                ready_hand.forget(state, mine, now)
     except desk.No as exc:
         result, out = {"ok": False, "code": exc.code, "message": exc.said}, [exc.said]
         if exc.code in ("desk_no_line", "desk_not_open", "desk_not_yours"):

@@ -32,6 +32,7 @@ from harness_core import (
     places_linked,
     reading_order,
     readings,
+    ready_hand,
     review_archive,
     review_evidence,
     review_objections,
@@ -146,6 +147,21 @@ def _source(here: str, project: str, one: Reading) -> str:
     return json.dumps([here, project, one.repo, one.tip, one.writer, one.id])
 
 
+def details(mine: Address, piece: Piece, models: Sequence[Sequence[object]], now: float, ticket: str, merged: Collection[str], integration: Row | None) -> Row:
+    project = threads.about(mine[1])[0]
+    about: Row = {
+        **({"integration": integration} if integration else {}),
+        "said": now,
+        "merged": sorted(merged),
+        "piece": {**piece._asdict(), "folder": str(piece.folder), "older": sorted(piece.older)},
+        "provider": readings.thread_provider(mine[1], now),
+        "models": models,
+        "project": project,
+        "ticket": ticket,
+    }
+    return about
+
+
 def keeps(
     state: Path,
     mine: Address,
@@ -159,19 +175,18 @@ def keeps(
     *,
     integration: Row | None = None,
     shared: Reading | None = None,
+    attempt: ready_hand.Attempt | None = None,
+    again: bool = False,
 ) -> None:
-    project = threads.about(mine[1])[0]
-    about: Row = {
-        **({"integration": integration} if integration else {}),
-        "said": now,
-        "merged": sorted(merged),
-        "piece": {**piece._asdict(), "folder": str(piece.folder), "older": sorted(piece.older)},
-        "provider": readings.thread_provider(mine[1], now),
-        "models": models,
-        "project": project,
-        "ticket": ticket,
-    }
-    with readings.writing(state) as db:
+    about = details(mine, piece, models, now, ticket, merged, integration)
+    project = about["project"]
+    with ready_hand.saving(state, attempt, about, again) as db:
+        if again:
+            db.execute(
+                "INSERT INTO reading_hands(thread,tip,unit,lead,at,about) VALUES(?,?,?,?,?,?)",
+                (mine[1], piece.tip, unit, "\t".join(lead), now, json.dumps(about)),
+            )
+            return
         if shared:
             if not project or shared.state != OPEN or shared.repo != piece.repo or shared.tip != piece.tip:
                 raise desk.No("reading_unconfirmed", readings.UNKNOWN)
