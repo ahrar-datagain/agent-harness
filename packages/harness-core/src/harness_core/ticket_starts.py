@@ -716,26 +716,46 @@ class Starts:
             up = who_hears.leads(self.world, up)
         return False
 
-    def refresh_notices(self, fresh: Mapping[str, Collection[str]] | None = None) -> None:
+    def refresh_notices(self, failed: Mapping[str, Row], fresh: Mapping[str, Collection[str]] | None = None) -> None:
         if fresh is not None:
             self._saved_projects = self.place.get("repos_of", {})
             self._fresh = fresh
-        self._projects = None
+        pending: dict[str, dict[str, float]] = {}
+        for key, row in failed.items():
+            pending.setdefault(key.rpartition("-")[0] or key, {})[key] = row["failed"]
+        for key, row in self.rows.items():
+            if row["stage"] in (PLANS, SAYS) and not row.get("over") and not self._tickets.get(key, {}).get("gone"):
+                pending.setdefault(key.rpartition("-")[0], {})[_part(key)] = row["marked"]
+        self._projects = self._notice_projects(pending) if pending else None
+        if not pending:
+            self.place.pop("notice_repos", None)
 
-    def _notice_projects(self) -> dict[str, list[str]]:
+    def _notice_projects(self, pending: dict[str, dict[str, float]] | None = None) -> dict[str, list[str]]:
         saved = self._saved_projects if self._saved_projects is not None else self.place.get("repos_of", {})
-        known = {project: repos for project, repos in saved.items() if repos and not isinstance(repos, str)}
+        removed: dict[str, set[str]] = {}
         active: dict[str, Row] = {key: {"repos": repos} for key, repos in self._fresh.items()}
         for key, row in self._tickets.items():
             if row.get("gone"):
-                known.pop(key.rpartition("-")[0], None)
+                removed.setdefault(key.rpartition("-")[0], set()).update(row.get("repos", ()))
                 active.pop(key, None)
             elif row.get("repos"):
                 active.setdefault(key, row)
-        known.update(leaves(active))
-        counts = Counter(repo for repos in known.values() for repo in set(repos))
+        carried: dict[str, list[str]] = {}
+        if pending:
+            for name, old in self.place.get("notice_repos", {}).items():
+                if name in pending and any(old["pending"].get(key) == at for key, at in pending[name].items()):
+                    carried[name] = old["repos"]
+        known: dict[str, list[str]] = {}
+        for source in (carried, saved):
+            for project, repos in source.items():
+                if repos and not isinstance(repos, str) and (left := [repo for repo in repos if repo not in removed.get(project, ())]):
+                    known[project] = left
+        current = leaves(active)
+        if pending:
+            self.place["notice_repos"] = {name: {"repos": known[name], "pending": pending[name]} for name in pending.keys() - current.keys() if name in known}
+        known.update(current)
         for project, repos in known.items():
-            if any(counts[repo] != 1 for repo in repos) or len({self.world.now((desk.PART, repo)) for repo in repos}) != 1:
+            if len(repos) > 1 and len(notice_owners(self.world, repos)) != 1:
                 known[project] = []
         return known
 
@@ -1229,6 +1249,10 @@ def _reason(exc: Exception) -> str:
     from harness_core import ticket_writer
 
     return ticket_writer.reason(exc)
+
+
+def notice_owners(world: desk.World, repos: Collection[str]) -> set[Address]:
+    return {owner for repo in repos if (owner := world.now((desk.PART, repo))) != (desk.PART, repo)}
 
 
 def leads_of(world: desk.World, repos: Collection[str]) -> Address | None:
