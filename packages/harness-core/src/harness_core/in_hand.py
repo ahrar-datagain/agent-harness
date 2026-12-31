@@ -44,17 +44,21 @@ def what(state: Path, names: Sequence[str], here: Path, now: float) -> tuple[dic
     words = {_word(name) for name in names}
     keys = {one for one in words if ticket_of.KEY.fullmatch(one)}
     numbers = {one for one in words if NUMBER.fullmatch(one)}
+    references = {one for one in words if desk.answer_number(one)}
     looks: dict[str, Callable[[], Iterator[Line]]] = {}
-    if keys or numbers:
+    if keys or numbers or references:
         try:
             world = desk.world(state, threads.machine())
         except neighbours.broken() as exc:
             return {name: [] for name in names}, [f"what this machine knows ({type(exc).__name__})"]
-        looks["the known faults"] = lambda: _faults(state, world, keys, numbers)
+        if keys or numbers:
+            looks["the known faults"] = lambda: _faults(state, world, keys, numbers)
+        if numbers:
+            looks["the readings"] = lambda: _readings(state, world, numbers, now)
+        if numbers or references:
+            looks["the desks"] = lambda: _desks(state, world, numbers | references, now)
         if numbers:
             looks |= {
-                "the readings": lambda: _readings(state, world, numbers, now),
-                "the desks": lambda: _desks(state, world, numbers, now),
                 "what is handed out": lambda: _handed(state, world, numbers, now),
                 "the commits": lambda: _commits(state, sorted(numbers), here),
             }
@@ -138,15 +142,26 @@ def _readings(state: Path, world: desk.World, numbers: Set[str], now: float) -> 
 
 def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Iterator[Line]:
     left = {*numbers}
+    wanted = {desk.answer_number(name) or name for name in numbers}
     for ask in world.asks:
-        if ask.id not in numbers:
+        short = desk.answer_number(ask.id) or ask.id
+        if short not in wanted:
             continue
-        mark = world.marks.get(ask.id)
-        stands = "it was taken back" if ask.over else "it is open" if world.open(ask) else "it no longer holds"
-        if mark and mark.over >= ask.at:
+        reference = desk.answer_reference(ask)
+        matched = {short, reference} & numbers
+        if not matched:
+            continue
+        mark = world.mark(ask.id)
+        open_ = world.open(ask)
+        stands = "it was taken back" if ask.over else "it is open" if open_ else "it no longer holds"
+        answered = mark.over >= ask.at > 0
+        if ask.kind == desk.DONT:
+            answered = mark.over == ask.at > 0 and not (open_ or ask.over or world.dropped(ask))
+        if answered:
             stands = f"the answer: {mark.said}" if mark.said else "it is closed"
-        left.discard(ask.id)
-        yield ask.id, f"{ask.id} is from {ask.unit}, {since(now - ask.when)} ago: {ask.unit} {desk.KINDS.get(ask.kind, ask.kind)}: {ask.text} · {stands}"
+        left.difference_update(matched)
+        for number in matched:
+            yield number, f"{number} is from {ask.unit}, {since(now - ask.when)} ago: {ask.unit} {desk.KINDS.get(ask.kind, ask.kind)}: {ask.text} · {stands}"
     for line in world.lines:
         for number in {line.short, line.key} & numbers:
             left.discard(number)

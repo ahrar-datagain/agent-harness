@@ -930,7 +930,7 @@ def _pieces(state: Path, world: World, wait: float) -> None:
     if replies:
         counts = Counter(ask.id for ask in world.asks if not ask.over)
         for index, ask in enumerate(world.asks):
-            if ask.kind not in (WORD, STUCK) or ask.called or ask.over:
+            if ask.kind not in (WORD, STUCK) or ask.called or (ask.over and ours(ask)):
                 continue
             name = answer_reference(ask)
             if not (reply := replies.get(name)) or reply.over != ask.at:
@@ -2080,6 +2080,10 @@ def answer_reference(ask: Ask) -> str:
     return answer_id(ask.sender, ask.original or ask.lead, ask.kind, ask.id, ask.at)
 
 
+def answer_number(reference: str) -> str:
+    return match[1] if (match := _REFERENCE.fullmatch(reference)) else ""
+
+
 def _pending(id_: str, sender: Address | None = None) -> No:
     origin = f" from {sender[0]} ({sender[1]})" if sender else ""
     return No(
@@ -2948,22 +2952,29 @@ def gathered(asks: Collection[Ask], now: float, due: Callable[[Ask], float]) -> 
 
 
 def together(world_: World, asks: Sequence[Ask], now: float) -> dict[str, str]:
-    groups: dict[tuple[str, str], list[Ask]] = {}
+    groups: defaultdict[tuple[str, str], list[Ask]] = defaultdict(list)
+    lines: dict[str, list[str]] = {ask.id: [] for ask in asks}
     for ask in asks:
-        whose = ask.text.partition(" has no room left")[0]
-        key_ = (LIMIT, whose) if ask.kind == LIMIT and ask.meanwhile != AGAIN else (WENT, "") if ask.kind == WENT and ask.meanwhile != RESULT else ("", ask.id)
-        groups.setdefault(key_, []).append(ask)
-    said: dict[str, str] = {}
+        if ask.kind == LIMIT and ask.meanwhile != AGAIN:
+            groups[LIMIT, ask.text.partition(" has no room left")[0]].append(ask)
+        elif ask.kind == WENT and ask.meanwhile != RESULT:
+            groups[WENT, ""].append(ask)
+        else:
+            lines[ask.id].append(asked(world_, ask, now))
     for (kind, whose), its in groups.items():
         one = {ask.sender for ask in its}
         if len(one) < 2:
-            said |= {ask.id: asked(world_, ask, now) for ask in its}
-        elif kind == WENT:
+            for ask in its:
+                lines[ask.id].append(asked(world_, ask, now))
+            continue
+        if kind == WENT:
             text = "; ".join(dict.fromkeys(f"{ask.unit} {ask.text}" for ask in its))
-            said |= dict.fromkeys((ask.id for ask in its), f"{len(one)} threads have gone on, and there is nothing to do: {text}.")
+            group = f"{len(one)} threads have gone on, and there is nothing to do: {text}."
         else:
-            said |= dict.fromkeys((ask.id for ask in its), _stuck(world_, whose, its))
-    return {ask.id: said[ask.id] for ask in asks}
+            group = _stuck(world_, whose, its)
+        for id_ in {ask.id for ask in its}:
+            lines[id_].append(group)
+    return {id_: "\n".join(dict.fromkeys(entries)) for id_, entries in lines.items()}
 
 
 def _unanswered(world_: World, ask: Ask) -> str:
