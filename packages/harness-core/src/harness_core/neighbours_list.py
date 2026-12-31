@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
 import zlib
 from collections import defaultdict
@@ -9,7 +10,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import lru_cache, partial
-from itertools import zip_longest
+from itertools import chain, zip_longest
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -916,6 +917,117 @@ def keep_objections(db: Any, reports: Sequence[tuple[str, float, bytes]], previo
         )
 
 
+type Authors = dict[str, dict[str, float]]
+type _Report = tuple[str, str, int, float, bytes]
+_AUTHORS: Final = "repo:authors:"
+
+
+def _authors(report: Row) -> Authors:
+    return {who: {key: one[0] for key, one in row["keys"].items()} for who, row in report.get("people", {}).items() if row["keys"]}
+
+
+def _summary(raw: bytes, made: float, report: Row) -> str:
+    data = zlib.compress(text({"made": made, "authors": _authors(report)}).encode(), 1)
+    return text([_stamp(raw, data), data.hex()])
+
+
+def _stamp(raw: bytes, data: bytes) -> str:
+    mark = hashlib.sha256(raw)
+    mark.update(data)
+    return mark.hexdigest()
+
+
+def _save_reports(db: Any, rows: Sequence[_Report], summaries: Mapping[bytes, str], *, received: bool = False, renew: bool = False) -> None:
+    update = "said=excluded.said" if renew else "number=excluded.number, at=excluded.at, said=excluded.said"
+    if received:
+        update += " WHERE parts.number <= excluded.number"
+    insert = "INSERT INTO parts(machine, name, number, at, said) VALUES {} ON CONFLICT(machine, name) DO UPDATE SET " + update
+
+    def save(batch: list[_Report]) -> None:
+        values = ",".join(["(?,?,?,?,?)"] * len(batch))
+        db.execute(insert.format(values), tuple(chain.from_iterable(batch)))
+        authors = ((_AUTHORS + join((m, name)), at, summaries[raw]) for m, name, _, at, raw in batch)
+        values = ",".join(["(?,?,?)"] * len(batch))
+        db.execute(f"INSERT OR REPLACE INTO kept(name, at, said) VALUES {values}", tuple(chain.from_iterable(authors)))
+
+    other = (row for row in rows if not row[1].startswith(REPOSITORY))
+    if renew:
+        db.executemany("UPDATE parts SET said = ? WHERE machine = ? AND name = ?", ((raw, m, name) for m, name, _, _, raw in other))
+    else:
+        db.executemany(insert.format("(?,?,?,?,?)"), other)
+    if not summaries:
+        return
+    limit = min(1000, db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) // 5)
+    batch: list[_Report] = []
+    size = 0
+    for row in rows:
+        if not row[1].startswith(REPOSITORY):
+            continue
+        more = len(row[4]) + len(summaries[row[4]])
+        if batch and (len(batch) == limit or size + more > LARGEST):
+            save(batch)
+            batch, size = [], 0
+        batch.append(row)
+        size += more
+    if batch:
+        save(batch)
+
+
+def forget_authors(db: Any) -> None:
+    db.execute(
+        """DELETE FROM kept WHERE name GLOB 'repo:authors:*' AND name NOT IN
+           (SELECT 'repo:authors:' || machine || char(9) || name FROM parts WHERE name GLOB 'repo:*')"""
+    )
+
+
+@lru_cache(1024)
+def _reported(raw: bytes, saved: str | None) -> tuple[float, Authors, bool]:
+    if saved:
+        with suppress(*ODD, zlib.error):
+            stamp, encoded = json.loads(saved)
+            data = bytes.fromhex(encoded)
+            if stamp == _stamp(raw, data):
+                current = unpacked(data)
+                return current["made"], current["authors"], True
+    report = unpacked(raw)
+    return _time(report["made"]), _authors(report) if report.get("id") else {}, False
+
+
+def notice_folder(db: Any, machine: str, thread: str) -> str:
+    row = db.execute("SELECT said FROM parts WHERE machine = ? AND name = ?", (machine, THREADS)).fetchone()
+    if not row:
+        return ""
+    report, why = _known(THREADS, row[0])
+    return "" if why else report["threads"].get(thread, {}).get("folder", "")
+
+
+def first_authors(db: Any, wanted: Collection[Address], moves: Mapping[Address, Address]) -> dict[str, Address] | None:
+    query = """SELECT p.name, p.at, p.said, k.said FROM parts p
+               LEFT JOIN kept k ON k.name = 'repo:authors:' || p.machine || char(9) || p.name
+               WHERE p.name GLOB 'repo:*'"""
+    sources: list[tuple[str, bytes, float, Authors, bool]] = []
+    candidates: set[str] = set()
+    first: dict[str, tuple[float, Address]] = {}
+    with suppress(*ODD, zlib.error):
+        for name, at, raw, saved in db.execute(query):
+            made, by, checked = _reported(raw, saved)
+            sources.append((name, raw, at - made, by, checked))
+            for who, keys in by.items():
+                if threads.follow(moves, address(who)) in wanted:
+                    candidates.update(keys)
+        for name, raw, shift, by, checked in sources:
+            for who, keys in by.items():
+                if shared := candidates & keys.keys():
+                    if not checked and _known(name, raw)[1]:
+                        return None
+                    owner = threads.follow(moves, address(who))
+                    for key in shared:
+                        one = keys[key] + shift, owner
+                        first[key] = min(first.get(key, one), one)
+        return {key: owner for key, (_, owner) in first.items() if owner in wanted}
+    return None
+
+
 def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
     saved = migration_view.kept(db, "refused", "refused_threads")
     refused: dict[str, dict[str, str]] = saved.get("refused", {})
@@ -923,7 +1035,8 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
     before = text((refused, rejected))
     has = {(machine, name): (number, door) for machine, name, number, door in doors(db)}
     first = dict(db.execute("SELECT id, first FROM machines")) if rows else {}
-    better: list[tuple[str, str, int, float, bytes]] = []
+    better: list[_Report] = []
+    summaries: dict[bytes, str] = {}
     for row in cast(list[Any], rows) if isinstance(rows, list) else []:
         machine, name = sender, "something"
         revision = None
@@ -946,9 +1059,12 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
             made = _time(said["made"])
             at = now - max(0.0, _time(age))
             door = min(_number(said.get("door", 0)), DOOR)
-            kept = packed(plain(name, said), made, door)
+            accepted = plain(name, said)
+            kept = packed(accepted, made, door)
             if (_number(number), door) > current:
                 better.append((machine, name, number, at, kept))
+                if name.startswith(REPOSITORY):
+                    summaries[kept] = _summary(kept, made, accepted)
                 if name == THREADS:
                     has[machine, name] = number, door
                     rejected.pop(machine, None)
@@ -974,11 +1090,8 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
         previous = len(reports)
         reports.extend((machine, at, packed_) for machine, name, _, at, packed_ in better if name == THREADS)
         keep_objections(db, reports, previous)
-    db.executemany(
-        """INSERT INTO parts(machine, name, number, at, said) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
-           DO UPDATE SET number = ?3, at = ?4, said = ?5 WHERE number <= ?3""",
-        sorted(better, key=lambda row: (row[2], door_of(row[4]))),
-    )
+    better.sort(key=lambda row: (row[2], door_of(row[4])))
+    _save_reports(db, better, summaries, received=True)
     changed = text((refused, rejected)) != before
     if changed:
         keep(db, now, refused={machine: of for machine, of in refused.items() if of}, refused_threads=rejected)
@@ -1006,10 +1119,17 @@ def door_of(said: bytes) -> int:
 
 
 def renews(db: Any, machine: str) -> None:
-    ask = "SELECT name, said FROM parts WHERE machine = ?"
-    old = [row for row in db.execute(ask, (machine,)).fetchall() if door_of(row[1]) < DOOR]
-    rows = [(packed(said, said["made"]), machine, name) for name, raw in old for said, why in [_known(name, raw)] if not why]
-    db.executemany("UPDATE parts SET said = ? WHERE machine = ? AND name = ?", rows)
+    rows: list[_Report] = []
+    summaries: dict[bytes, str] = {}
+    for name, number, at, raw in db.execute("SELECT name, number, at, said FROM parts WHERE machine = ?", (machine,)):
+        if door_of(raw) < DOOR:
+            said, why = _known(name, raw)
+            if not why:
+                fresh = packed(said, said["made"])
+                rows.append((machine, name, number, at, fresh))
+                if name.startswith(REPOSITORY):
+                    summaries[fresh] = _summary(fresh, said["made"], said)
+    _save_reports(db, rows, summaries, renew=True)
 
 
 def doors(db: Any) -> list[tuple[str, str, int, int]]:
@@ -1019,19 +1139,19 @@ def doors(db: Any) -> list[tuple[str, str, int, int]]:
 
 def say(db: Any, machine: str, said: Mapping[str, Row], now: float, first: int = 0) -> set[str]:
     before = own(db, machine)
-    rows: list[tuple[str, str, int, float, bytes]] = []
+    rows: list[_Report] = []
+    summaries: dict[bytes, str] = {}
     for name, one in said.items():
         number, last = before.get(name, (0, {}))
         one = plain(name, one)
         if number and {**last, "made": 0} == {**json.loads(text(one)), "made": 0}:
             continue
         number = number + 1 if number else first or int(now * 1000)
-        rows.append((machine, name, number, now, packed(one, now)))
-    db.executemany(
-        """INSERT INTO parts(machine, name, number, at, said) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
-           DO UPDATE SET number = ?3, at = ?4, said = ?5""",
-        rows,
-    )
+        raw = packed(one, now)
+        rows.append((machine, name, number, now, raw))
+        if name.startswith(REPOSITORY):
+            summaries[raw] = _summary(raw, now, one)
+    _save_reports(db, rows, summaries)
     if THREADS in said:
         keep_roles(db, now)
     return {name for _, name, *_ in rows}

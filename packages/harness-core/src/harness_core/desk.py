@@ -3287,8 +3287,59 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     return text
 
 
+def _one_step(repo: Path) -> set[str] | None:
+    from harness_core import migration_map, own_changes
+
+    policy = migration_map.settings_of(repo)
+    if policy["live"] or policy["qa"]:
+        return None
+    warned: list[str] = []
+    raw = own_changes.ask(
+        repo,
+        "for-each-ref",
+        "--include-root-refs",
+        "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)%00%(parent)",
+        "HEAD",
+        "refs/remotes/*/main",
+        "refs/remotes/*/master",
+        "refs/remotes/origin/qa",
+        "refs/heads/main",
+        "refs/heads/master",
+        warned=warned,
+    )
+    if warned:
+        return None
+    refs = dict(line.split("\0", 1) for line in raw.splitlines())
+    remote = [name for name in refs if name.startswith("refs/remotes/")]
+    if remote != ["refs/remotes/origin/main"] or "HEAD" not in refs:
+        return None
+    ref, kind, head, parent = refs["HEAD"].split("\0")
+    other, target, main, *_ = refs[remote[0]].split("\0")
+    if not ref.startswith("refs/heads/") or other or kind != "commit" or target != "commit" or " " in parent:
+        return None
+    if head == main:
+        return set()
+    if parent != main:
+        return None
+    log = own_changes.ask(repo, "log", "--no-show-signature", "--no-walk", "--format=%H%x00%an%x00%at%x00%s", "HEAD", "--")
+    if len(log.splitlines()) != 1:
+        return None
+    oid, author, when, subject = log.removesuffix("\n").split("\0")
+    return {own_changes.key_of(author, when, subject)} if oid == head else None
+
+
+def _unpublished(repo: Path) -> set[str]:
+    from harness_core import own_changes
+
+    with suppress(HarnessError, OSError, ValueError):
+        if (keys := _one_step(repo)) is not None:
+            return keys
+    told = own_changes.published(repo, own_changes.lines_of(repo), ())[0]
+    return {one.key for one in own_changes.commits(repo, ["HEAD"], told).values()}
+
+
 def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
-    found, has, done = glimpse(state, threads.machine()), set[str](), _Shown()
+    found, done = glimpse(state, threads.machine()), _Shown()
     with migration_view.opened(store(state), HOOK_S) as db:
         told = {row[0] for row in db.execute("SELECT what FROM desk_told WHERE thread = ?", (thread,))} if db else set[str]()
     asks = [
@@ -3312,25 +3363,34 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
             whose[x.id] = {found.now(x.lead)}
     if not (asks := [x for x in asks if whose[x.id]]):
         return ""
-    from harness_core import neighbours_list, own_changes, parity
+    from harness_core import neighbours_list, own_changes, parity, radar
 
-    first = dict[str, tuple[float, Address]]()
     with neighbours.opened(state, HOOK_S) as db:
-        parts = neighbours_list.parts(db) if db else []
-    folders = {part.said["threads"][thread]["folder"] for part in parts if part.machine == found.here and thread in part.said.get("threads", {})} - {""}
+        if db is None:
+            return ""
+        version = db.execute("PRAGMA data_version").fetchone()
+        folder = neighbours_list.notice_folder(db, found.here, thread)
+        if not folder or not Path(folder).is_dir():
+            return ""
+        wanted = {who for x in asks for who in whose[x.id]}
+        first = neighbours_list.first_authors(db, wanted, found.moves)
+        if not first:
+            return ""
+        made: set[Address] = set()
+        remaining = set(first.values())
 
-    def new(repo: Path) -> set[str]:
-        told = own_changes.published(repo, own_changes.lines_of(repo), ())[0]
-        return {one.key for one in own_changes.commits(repo, ["HEAD"], told).values()}
+        def check(repo: Path) -> None:
+            if remaining:
+                made.update(first[key] for key in _unpublished(repo) & first.keys())
+                remaining.difference_update(made)
 
-    inside, closed = parity.apart(map(Path, folders), own_changes.around)
-    read, unread = parity.apart([repo for all_ in inside.values() for repo, _ in all_], new)
-    has.update(*read.values())
-    for part, who, keys in ((part, who, row["keys"]) for part in parts for who, row in part.said.get("people", {}).items()):
-        for key in has & keys.keys():
-            one = keys[key][0] + part.shift, threads.follow(found.moves, neighbours.address(who))
-            first[key] = min(first.get(key, one), one)
-    made = {who for _, who in first.values()}
+        with radar.one_look():
+            inside, closed = parity.apart([Path(folder)], own_changes.around)
+            if not (repos := inside.get(Path(folder))):
+                return ""
+            _, unread = parity.apart((repo for repo, _ in repos), check)
+        if version != db.execute("PRAGMA data_version").fetchone():
+            return ""
     said, names = _fits(
         [
             (
