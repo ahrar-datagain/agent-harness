@@ -25,6 +25,7 @@ from harness_core import (
     radar,
     receipts,
     routes,
+    ui_exports,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
@@ -445,6 +446,7 @@ def analyze_ui_impact(
     *,
     repo_filter: str = "",
     ref: str = "",
+    tree_sha: str | None = None,
 ) -> dict[str, Any]:
     ws = workspace.resolve()
     policy = load_ui_policy(ws)
@@ -498,6 +500,10 @@ def analyze_ui_impact(
         for c in changed:
             ui_files_changed.append(f"{repo_label}/{c}" if repo_label else c)
 
+        path = changed[0]
+        base = None
+        if not ref and len(changed) == 1 and path.endswith(_JS_TS_EXTENSIONS) and Path(path).name not in _PAGE_NAMES | _LAYOUT_NAMES:
+            base = ui_exports.baseline(repo, path)
         js_sources = _collect_js_sources_for_repo(repo, ref=ref)
         if not js_sources:
             continue
@@ -533,6 +539,9 @@ def analyze_ui_impact(
                 target = _resolve_js_import(rel, spec, known_files, aliases)
                 if target:
                     rev_graph.setdefault(target, set()).add(rel)
+
+        if base and path in rev_graph:
+            rev_graph[path].difference_update(ui_exports.independent_pages(repo, base, tree_sha, path, js_sources, page_files, rev_graph, _JS_TS_EXTENSIONS))
 
         sorted_pages = sorted(page_files.items(), key=lambda kv: ("[" in kv[1], kv[1], kv[0]))
 
@@ -1092,7 +1101,7 @@ def evaluate_visual_gate(
     policy = load_ui_policy(ws)
     eff_require_visual = require_visual or policy.require_visual_proof
 
-    impact = analyze_ui_impact(ws, changed_files, repo_filter=repo_key)
+    impact = analyze_ui_impact(ws, changed_files, repo_filter=repo_key, tree_sha=tree_sha)
     default_routes = cast(list[str], impact["default_capture_routes"])
     dynamic_routes = cast(list[str], impact["dynamic_routes"])
     traps = cast(list[dict[str, Any]], impact["default_view_traps"])
