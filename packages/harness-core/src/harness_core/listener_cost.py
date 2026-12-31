@@ -145,9 +145,21 @@ class Costs:
         row[1] = round(row[1] + ms, 2)
         row[2] += late
 
-    def cut(self, at: str) -> None:
-        cuts = self.hour().setdefault("cut", {})
+    def cut(self, at: str, timing: Row | None = None) -> None:
+        hour = self.hour()
+        cuts = hour.setdefault("cut", {})
         cuts[at] = cuts.get(at, 0) + 1
+        if timing is None:
+            return
+        totals = hour.setdefault("cut_time", {}).setdefault(timing["reason"], {"count": 0, "ms": 0.0, "last": {}, "parts": {}})
+        totals["count"] += 1
+        totals["ms"] = round(totals["ms"] + timing["ms"], 3)
+        last = timing["last"]
+        totals["last"][last] = totals["last"].get(last, 0) + 1
+        for name, ms in timing["parts"].items():
+            part = totals["parts"].setdefault(name, [0, 0.0])
+            part[0] += 1
+            part[1] = round(part[1] + ms, 3)
 
     def save(self) -> None:
         now = time.process_time()
@@ -169,6 +181,36 @@ def cost(state: Path) -> dict[str, Row]:
 def looks(row: Row) -> tuple[int, dict[str, int]]:
     cuts = row.get("cut", {})
     return row["parts"].get("notices", [0])[0] + cuts.get("messages", 0), cuts
+
+
+_CUTS: Final = {
+    "completed": "used up the budget after a check finished",
+    "skipped": "used up the budget after a check was skipped for space",
+    "failed": "used up the budget after a check failed",
+    "before": "used up the budget before any check",
+    "interrupted": "interrupted during a check",
+    "between": "interrupted outside a check",
+    "messages": "interrupted while checking messages",
+}
+
+
+def cut_summary(row: Row, *, detail: bool = False) -> str:
+    times: dict[str, Row] = row.get("cut_time", {})
+    counts: list[str] = []
+    for reason, total in times.items():
+        n = total["count"]
+        line = f"{n:,} {_CUTS[reason]}"
+        if detail:
+            last = ", ".join(f"{name or 'none'} ({many:,})" for name, many in total["last"].items())
+            line += f" · {total['ms'] / n:,.2f} ms mean elapsed · last attempted {last}"
+            if total["parts"]:
+                parts = (f"{name} {ms / calls:,.2f} ms ({calls:,})" for name, (calls, ms) in total["parts"].items())
+                line += f"\n      Mean elapsed per call · {', '.join(parts)}"
+        counts.append(line)
+    unknown = sum(row.get("cut", {}).values()) - sum(total["count"] for total in times.values())
+    if unknown:
+        counts.append(f"{unknown:,} with cause and timing unknown")
+    return ("\n    " if detail else ", ").join(counts)
 
 
 def per_step(rows: list[Row]) -> tuple[float, float, int]:

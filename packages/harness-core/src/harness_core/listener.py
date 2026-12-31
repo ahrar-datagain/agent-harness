@@ -338,7 +338,7 @@ class Front:
                             asked.map_if_slow = row["map_if_slow"]
                         continue
                     if "cut" in row:
-                        self.costs.cut(row["cut"])
+                        self.costs.cut(row["cut"], row.get("timing"))
                         continue
                     if "went" in row:
                         asked.ready.set()
