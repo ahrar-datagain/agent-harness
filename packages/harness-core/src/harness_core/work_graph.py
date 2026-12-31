@@ -195,6 +195,8 @@ class _Hand(NamedTuple):
     tip: str
     when: float
     began: float
+    receipt: desk.Line | None = None
+    disputed: Collection[str] = ()
 
 
 class _Piece(NamedTuple):
@@ -237,14 +239,15 @@ class _Reporting:
         subjects = who_hears.subjects(world, self.lead, repos & self.places[self.lead]) if self.lead else {}
         self.subjects = {who: name for who, name in subjects.items() if who in self.current and who not in self.unclear}
         self.known = reads
-        self.disputed = set[tuple[Address, str, float]]()
+        self.disputed: dict[tuple[Address, str, float], set[str]] = {}
         sent: dict[tuple[Address, str, float], tuple[Address, str, str, str]] = {}
         for line in world.lines:
             if line.ready:
                 event = threads.follow(world.moves, line.sender), line.unit, line.said
                 receipt = threads.follow(world.moves, line.original or line.lead), line.tip, line.ticket, line.route
-                if sent.setdefault(event, receipt) != receipt:
-                    self.disputed.add(event)
+                first = sent.setdefault(event, receipt)
+                if first != receipt:
+                    self.disputed.setdefault(event, {first[1]}).add(line.tip)
 
         self.reads: dict[tuple[Address, str, str], readings.Reading] = {}
         self.conflicts = set[tuple[Address, str, str]]()
@@ -557,9 +560,14 @@ class Look:
             if not self._works_here(who, line.lead, read.repo if read else ""):
                 continue
             key = who, line.unit
+            if line.ready and (tips := self.reporting.disputed.get((*key, line.said))):
+                self.lines.pop(key, None)
+                common = next(iter(tips)) if len(tips) == 1 else ""
+                self.hands[key] = _Hand(common, line.said, line.said, disputed=tips)
+                continue
             self.lines[key] = line
             if line.ready and line.tip:
-                self._hand(key, line.tip, line.when)
+                self._hand(key, line.tip, line.when, line)
         for one in self.reads.readings:
             if self.repos and one.repo and one.repo not in self.repos:
                 continue
@@ -569,9 +577,7 @@ class Look:
             key = who, one.unit
             if one.state == readings.FIX:
                 self.fixes[key].add(one.tip)
-            line = self.lines.get(key)
-            if not line or not line.ready or line.tip == one.tip:
-                self._hand(key, one.tip, one.when, first=True)
+            self._hand(key, one.tip, one.when)
         boards = world.boards
         local = world.told.get(world.here, ("", 0.0))[1]
         if world.here not in boards or any(line.sender[0] == world.here and line.said > local for line in self.lines.values()):
@@ -585,12 +591,18 @@ class Look:
             if world.open(ask) and ask.kind != desk.WENT:
                 self.asks[threads.follow(world.moves, ask.sender)].setdefault(ask.unit, []).append(ask)
 
-    def _hand(self, key: tuple[Address, str], tip: str, when: float, *, first: bool = False) -> None:
+    def _hand(self, key: tuple[Address, str], tip: str, when: float, receipt: desk.Line | None = None) -> None:
         last = self.hands.get(key)
+        if last and not receipt and (last.receipt or last.disputed):
+            if last.tip == tip and when < last.began:
+                self.hands[key] = last._replace(began=when)
+            return
         if last and last.tip == tip:
-            self.hands[key] = _Hand(tip, last.when if first else max(last.when, when), min(last.began, when))
-        elif not first or not last or last.when < when:
-            self.hands[key] = _Hand(tip, when, when)
+            self.hands[key] = _Hand(tip, max(last.when, when), min(last.began, when), receipt)
+        elif receipt or not last or last.when < when:
+            self.hands[key] = _Hand(tip, when, when, receipt)
+        elif last.when == when:
+            self.hands[key] = _Hand("", when, when)
 
     def _works_here(self, who: Address, lead: Address, repo: str = "") -> bool:
         if who in self.its:
@@ -600,7 +612,7 @@ class Look:
         return repo in self.repos if repo else self.world.now(lead) in {self.lead, *self.its}
 
     def _git(self) -> None:
-        hands = {key: hand for key, hand in self.hands.items() if self._recent(hand)}
+        hands = {key: hand for key, hand in self.hands.items() if hand.tip and self._recent(hand)}
         tips = {hand.tip for hand in hands.values()} | {line.tip for key, line in self.lines.items() if line.tip and key[0] in self.its}
         self.missing = {hand.tip for hand in hands.values()}
         every = running.All(self.state)
@@ -953,8 +965,12 @@ class Look:
         found: list[Unit] = []
         taken = set[str]()
         shown = set[str]()
+        submitted = {hand.tip for hand in waiting.values() if hand.receipt}
+        submitted.update(tip for hand in waiting.values() for tip in hand.disputed)
         for unit, hand in sorted(waiting.items(), key=lambda one: -one[1].when):
-            if hand.tip not in taken:
+            if not (hand.receipt or hand.disputed) and hand.tip in submitted:
+                continue
+            if not hand.tip or hand.tip not in taken:
                 taken.add(hand.tip)
                 taken.update(self._below(hand.tip) - self.goes)
                 shown.add(unit)
@@ -1150,19 +1166,20 @@ class Look:
 
     def _handed(self, who: Who, unit: str, hand: _Hand, open_: bool) -> Unit:
         line = self.lines.get((who.address, unit))
-        read = self.reporting.direct(who.address, unit, hand.tip, line)
+        disputed = bool(hand.disputed) or not hand.tip
+        read = None if disputed else self.reporting.direct(who.address, unit, hand.tip, hand.receipt)
         one = self._unit(who, unit, line)
         one.people = self.sentence((who.address, unit))
         one.tip, one.since, one.now, one.closed = hand.tip, hand.began, False, not open_
         one.ticket = next((x.ticket for x in (line, read) if x and x.tip == hand.tip and x.ticket), one.ticket)
         lead, whom = one.lead or self.lead, self._hears(one)
-        if lead and (not read or read.state == readings.VOID):
-            earlier = self._earlier(who.address, lead, unit, hand._replace(when=line.said) if line and line.ready else hand)
+        if lead and not disputed and (not read or read.state == readings.VOID):
+            earlier = self._earlier(who.address, lead, unit, hand._replace(when=hand.receipt.said) if hand.receipt else hand)
             if earlier and earlier.tip != hand.tip:
                 read = earlier
         one.round = read.round if read else 0
         said = (read.ended or read.when) if read else 0.0
-        reader = self.reporting.reader(line, read) if read else None
+        reader = self.reporting.reader(hand.receipt, read) if read else None
         if reader and read:
             model = read.model.partition("/")[2]
             if not model and read.target.get("model") == read.model:
@@ -1213,7 +1230,12 @@ class Look:
             plan = self.reads.plan(chief, unit) if chief else None
             stop = self.reads.stopped(chief, unit) if chief else None
             joined = self.reads.read_with(chief, unit, read)[0] if chief else ""
-            if plan and not plan.target and not plan.joined:
+            prior = self.reads.of(hand.tip)
+            if not stop and (disputed or prior and prior.state != readings.VOID):
+                one.state, one.next, one.by = WAITS, "confirm which review applies", self.called(whom)
+                one.why = "The records disagree about this submission." if disputed else "A review of this commit could not be matched to this submission."
+                self._hold(one, VERDICT, hand.began, whom, "checks which review applies")
+            elif plan and not plan.target and not plan.joined and not stop:
                 one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self._puts(hand, whom)
                 self._hold(one, LANDING, hand.began, whom, self._lands(hand), "nobody has to read it")
             elif not (plan or read or stop or self.reads.queued(who.address, hand.tip)) and (who.address, hand.tip) not in self.unconfirmed:
