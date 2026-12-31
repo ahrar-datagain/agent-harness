@@ -343,7 +343,10 @@ class Starts:
         self._offers: neighbours_list.World | None = None
         self._checked_replies = False
         self._tickets: Mapping[str, Row] = tickets if tickets is not None else {}
+        self._saved_projects: Mapping[str, list[str]] | None = None
+        self._fresh: Mapping[str, Collection[str]] = {}
         self._projects: dict[str, list[str]] | None = None
+        self._local: dict[str, list[str]] | None = None
         self._questions: dict[str, str] = {}
 
     def rules(self, key: str) -> Rules | None:
@@ -713,21 +716,48 @@ class Starts:
             up = who_hears.leads(self.world, up)
         return False
 
+    def refresh_notices(self, fresh: Mapping[str, Collection[str]] | None = None) -> None:
+        if fresh is not None:
+            self._saved_projects = self.place.get("repos_of", {})
+            self._fresh = fresh
+        self._projects = None
+
+    def _notice_projects(self) -> dict[str, list[str]]:
+        saved = self._saved_projects if self._saved_projects is not None else self.place.get("repos_of", {})
+        known = {project: repos for project, repos in saved.items() if repos and not isinstance(repos, str)}
+        active: dict[str, Row] = {key: {"repos": repos} for key, repos in self._fresh.items()}
+        for key, row in self._tickets.items():
+            if row.get("gone"):
+                known.pop(key.rpartition("-")[0], None)
+                active.pop(key, None)
+            elif row.get("repos"):
+                active.setdefault(key, row)
+        known.update(leaves(active))
+        counts = Counter(repo for repos in known.values() for repo in set(repos))
+        for project, repos in known.items():
+            if any(counts[repo] != 1 for repo in repos) or len({self.world.now((desk.PART, repo)) for repo in repos}) != 1:
+                known[project] = []
+        return known
+
     def notice_repos(self, key: str) -> Collection[str]:
-        if exact := self._tickets.get(key, {}).get("repos"):
+        ticket = self._tickets.get(key, {})
+        if ticket.get("gone"):
+            return ()
+        if exact := self._fresh.get(key) or ticket.get("repos"):
             return exact
         project = key.rpartition("-")[0] or key
-        if known := self.place.get("repos_of", {}).get(project):
-            return known
         if self._projects is None:
+            self._projects = self._notice_projects()
+        if project in self._projects:
+            return self._projects[project]
+        if self._local is None:
             folders = older.repositories(self.state)
             unique = Counter(folders.values())
-            self._projects = {}
+            self._local = {}
             for repo, folder in folders.items():
                 if unique[folder] == 1 and (name := older.project(folder)):
-                    self._projects.setdefault(name, []).append(repo)
-            self._projects.update(leaves(self._tickets))
-        return self._projects.get(project, ())
+                    self._local.setdefault(name, []).append(repo)
+        return self._local.get(project, ())
 
     def _ask(self, texts: Mapping[str, str]) -> bool:
         questions = {
