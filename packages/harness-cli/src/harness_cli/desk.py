@@ -860,8 +860,11 @@ def _released_today(state: Path, repo: str, root: Path, start: float, now: float
     versions = [(run.new, run.seen_at) for run in history[first:]]
     earlier = set[str]()
     for run in history[:first]:
-        if run.state in (live.LIVE, live.BACK) or run.seen_at:
-            earlier.update((run.old, run.new, *run.was.values(), *run.places.values()))
+        earlier.add(run.old)
+        earlier.update(run.was.values(), run.places.values())
+        earlier.update(live._installed(run, name) for name in run.installations)  # pyright: ignore[reportPrivateUsage]
+        if run.state in (live.LIVE, live.BACK) or run.seen_at or run.had:
+            earlier.add(run.new)
     if any(len(tip) != len(head.tip) or not older_git.COMMIT.fullmatch(tip) for tip in earlier):
         return {}, set()
     commits = own_changes.commits(root, [history[-1].new], [history[first].old], before=earlier)
