@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from harness_cli import graph, reach, readings, rule_tries, words
 from harness_core import (
@@ -36,6 +36,9 @@ from harness_core import words as desk_words
 from harness_core.errors import HarnessError
 from harness_core.neighbours import since
 from harness_core.threads import Address
+
+if TYPE_CHECKING:
+    from harness_core import live
 
 _SAY = """harness desk say "What holds now, in one sentence"
        harness desk say "What it does" --ready --asked "..." --seen "..." --not-done "..." --different "..." --people "..."
@@ -766,7 +769,52 @@ def _subjects(state: Path, world: desk.World, mine: Address, asks: Sequence[desk
         return ["Subject reports incomplete. The desk could not confirm the current records."]
 
 
-def _released_today(state: Path, repo: str, root: Path, start: float, now: float) -> dict[str, float]:
+def _after_interruption(history: Sequence[live.Run], first: int, start: float, positions: Mapping[str, int]) -> int | None:
+    from harness_core import live
+
+    boundary = next((i for i in range(len(history) - 1, first - 1, -1) if len(set(history[i].was.values())) > 1), None)
+    if boundary is None or boundary == 0 or boundary + 1 == len(history):
+        return None
+    prior, settled = history[boundary - 1], history[boundary]
+    if (
+        prior.state != live.LIVE
+        or prior.seen_at
+        or prior.new != settled.old
+        or settled.new != history[boundary + 1].old
+        or prior.places != settled.was
+        or set(settled.was.values()) != {prior.old, prior.new}
+        or not 0 < prior.at <= prior.ended < settled.seen_at
+        or not start <= settled.seen_at <= settled.ended < history[boundary + 1].seen_at
+        or positions.get(settled.old, -1) <= positions.get(settled.new, len(positions))
+        or settled.away
+        or settled.outstanding
+        or settled.diverged
+        or settled.missed
+    ):
+        return None
+    places = settled.was.keys()
+    batches = {run.batch for run in history[:boundary]}
+    ids = set[str]()
+    for run in history[boundary:]:
+        if (
+            not live._completed(run)  # pyright: ignore[reportPrivateUsage]
+            or not run.id
+            or run.id in ids
+            or run.batch in batches
+            or run.places.keys() != places
+            or run.was.keys() != places
+            or set(run.had) != places
+            or run.installations.keys() != places
+            or set(run.places.values()) != {run.new}
+            or any(live._installed(run, name) != run.new for name in places)  # pyright: ignore[reportPrivateUsage]
+        ):
+            return None
+        batches.add(run.batch)
+        ids.add(run.id)
+    return boundary + 1
+
+
+def _released_today(state: Path, repo: str, root: Path, start: float, now: float) -> tuple[dict[str, float], set[float]]:
     from harness_core import change_page, files, live, older_git, running, wish_to_live
 
     native, _ = change_page.histories(paths.resolve(state_dir=str(state)), root, repo)
@@ -774,31 +822,51 @@ def _released_today(state: Path, repo: str, root: Path, start: float, now: float
     history = [live.Run(**row) for row in saved.get("runs", ())]
     first = next((i for i, run in enumerate(history) if run.seen_at >= start), None)
     if first is None or parity.history_cut(root):
-        return {}
-    if first and history[first - 1].state == live.LIVE and history[first - 1].new != history[first].old:
-        return {}
-    history = history[first:]
+        return {}, set()
+    if first and history[first - 1].state == live.LIVE:
+        prior = history[first - 1]
+        if prior.new != history[first].old:
+            return {}, set()
+        if not prior.seen_at:
+            first -= 1
     head = older_git.version(root)
-    before = history[0].old
+    before = history[first].old
     if not head.tip or not older_git.COMMIT.fullmatch(before):
-        return {}
+        return {}, set()
     path = parity.read(root, "rev-list", "--first-parent", "--parents", "--exclude-first-parent-only", head.tip, "^" + before, "--")
     positions: dict[str, int] = {}
     expected = head.tip
     for index, row in enumerate(path.decode().splitlines()):
         oid, *parents = row.split()
         if oid != expected or not parents:
-            return {}
+            return {}, set()
         positions[oid], expected = index, parents[0]
     if expected != before:
-        return {}
+        return {}, set()
     positions[before] = len(positions)
-    versions = tuple((run.new, run.seen_at) for run in history)
-    runs = running.Runs(root, head.tip, head.ref, sees=True, versions=((before, 0.0), *versions), at=max(run.ended for run in history))
-    if not desk._releases(history, runs, positions, now):  # pyright: ignore[reportPrivateUsage]
-        return {}
-    published = wish_to_live.first_live(versions, own_changes.commits(root, [runs.tip], [before]))
-    return {tip: at for tip, (_, at) in published.items()}
+
+    def verified(rows: Sequence[live.Run]) -> bool:
+        versions = ((rows[0].old, 0.0), *((row.new, row.seen_at) for row in rows))
+        runs = running.Runs(root, head.tip, head.ref, sees=True, versions=versions, at=max(row.ended for row in rows))
+        return bool(desk._releases(rows, runs, positions, now))  # pyright: ignore[reportPrivateUsage]
+
+    ends = set[float]()
+    if not verified(history[first:]):
+        recovered = _after_interruption(history, first, start, positions)
+        if recovered is None or not verified(history[recovered:]):
+            return {}, set()
+        first = recovered
+        ends = {run.ended for run in history[first:]}
+    versions = [(run.new, run.seen_at) for run in history[first:]]
+    earlier = set[str]()
+    for run in history[:first]:
+        if run.state in (live.LIVE, live.BACK) or run.seen_at:
+            earlier.update((run.old, run.new, *run.was.values(), *run.places.values()))
+    if any(len(tip) != len(head.tip) or not older_git.COMMIT.fullmatch(tip) for tip in earlier):
+        return {}, set()
+    commits = own_changes.commits(root, [history[-1].new], [history[first].old], before=earlier)
+    published = wish_to_live.first_live(versions, commits)
+    return {tip: at for tip, (_, at) in published.items()}, ends
 
 
 def _summary(state: Path, world: desk.World, mine: Address, repos: set[str], asks: Sequence[desk.Ask]) -> list[str]:
@@ -838,7 +906,7 @@ def _summary(state: Path, world: desk.World, mine: Address, repos: set[str], ask
     waiting: dict[Address, Counter[str]] = {who: Counter() for who in subjects}
     builds, handed, reviewing, released = range(4)
     roots: dict[str, Path] | None = None
-    releases: dict[str, dict[str, float]] = {}
+    releases: dict[str, tuple[dict[str, float], set[float]]] = {}
     changes = defaultdict[Address, list[desk.Assignment]](list)
     for word in sorted(world.words):
         changes[threads.follow(world.moves, word.writer)].append(word)
@@ -876,13 +944,21 @@ def _summary(state: Path, world: desk.World, mine: Address, repos: set[str], ask
                 partial = True
                 continue
             if repo not in releases:
-                releases[repo] = {}
+                releases[repo] = {}, set()
                 with suppress(*core.broken(), AttributeError):
                     if roots is None:
                         roots = older.repositories(state)
                     if repo in roots:
                         releases[repo] = _released_today(state, repo, roots[repo], start, now)
-            at = releases[repo].get(line.tip, 0.0)
+            times, ends = releases[repo]
+            if ends:
+                partial = True
+                made = world.mark(desk._itself(line))  # pyright: ignore[reportPrivateUsage]
+                if mark.seen not in ends or made.seen <= made.over or made.seen + (line.when - line.at) != line.said:
+                    continue
+                if who in subjects and captain(who, line.said) != who:
+                    continue
+            at = times.get(line.tip, 0.0)
             if not (0 < line.said <= line.when <= at <= mark.seen <= mark.first <= now and at >= start):
                 partial = True
                 continue
