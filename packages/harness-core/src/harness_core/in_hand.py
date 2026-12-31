@@ -143,6 +143,11 @@ def _readings(state: Path, world: desk.World, numbers: Set[str], now: float) -> 
 def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Iterator[Line]:
     left = {*numbers}
     wanted = {desk.answer_number(name) or name for name in numbers}
+    receipts: defaultdict[str, int] = defaultdict(int)
+    if world.halted:
+        for name, proof in world.marks.items():
+            if desk.receipt_for(name, proof.seen, proof.over) and name.split(":", 2)[1] in wanted:
+                receipts[name.rpartition(":")[0]] += 1
     for ask in world.asks:
         short = desk.answer_number(ask.id) or ask.id
         if short not in wanted:
@@ -155,10 +160,26 @@ def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Ite
         open_ = world.open(ask)
         stands = "it was taken back" if ask.over else "it is open" if open_ else "it no longer holds"
         answered = mark.over >= ask.at > 0
+        previous = ""
         if ask.kind == desk.DONT:
-            answered = mark.over == ask.at > 0 and not (open_ or ask.over or world.dropped(ask))
+            stopped = world.dropped(ask)
+            answered = mark.over == ask.at > 0 and not (open_ or ask.over or stopped)
+            if stopped and not ask.over and mark.over == ask.at > 0 and mark.said:
+                name = desk.objection(ask.sender, ask.id, ask.at)
+                proof = world.mark(name)
+                unique = proof.seen == proof.over == ask.at and receipts[name.rpartition(":")[0]] == 1
+                if unique and 0 < proof.first < stopped and 0 < mark.first < stopped:
+                    previous = mark.said
+        elif ask.over and desk.ours(ask) and ask.kind in (desk.WORD, desk.STUCK):
+            answered = False
+            reply = world.mark(reference)
+            closed = ask.over + (ask.when - ask.at)
+            if reference != ask.id and not ask.called and reply.seen == reply.over == ask.at and 0 < reply.first < closed:
+                previous = reply.said
         if answered:
             stands = f"the answer: {mark.said}" if mark.said else "it is closed"
+        elif previous:
+            stands += f" · previous answer: {previous}"
         left.difference_update(matched)
         for number in matched:
             yield number, f"{number} is from {ask.unit}, {since(now - ask.when)} ago: {ask.unit} {desk.KINDS.get(ask.kind, ask.kind)}: {ask.text} · {stands}"
