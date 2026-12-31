@@ -591,8 +591,111 @@ class Starts:
             migration_view.away("from harness_core.kept_messages import goes; goes()")
         return restored
 
-    def takes(self, words: dict[str, Row]) -> None:
+    @staticmethod
+    def assigned_at(world: desk.World, key: str, who: Address) -> float | None:
+        machine, thread = who
+        if machine in world.unseen or machine in world.unread or who in world.done or who in world.moving or who in world.moves or not world.states.get(who):
+            return None
+        shift, tickets = world.tickets.get(machine, (0.0, {}))
+        current = tickets.get("threads", {}).get(thread, {})
+        if tickets.get("unavailable") or current.get("ticket") != key or current.get("helps") is not False or "steps" not in current:
+            return None
+        since = current.get("since", 0)
+        if not 0 < since <= world.listed.get(machine, 0) - shift:
+            return None
+        proof = tickets.get("history", {}).get(thread)
+        if proof is not None and (proof.get("partial") or not proof.get("on") or proof["on"][-1] != [key, since]):
+            return None
+        return since
+
+    def notice_start(self, key: str) -> Row | None:
+        row = self.rows.get(key)
+        if not row or row.get("over") or row["stage"] not in _HAS_THREAD:
+            return None
+        writer = _address(row)
+        return {
+            "target": neighbours_list.join(threads.follow(self.world.moves, writer)),
+            "writer": neighbours_list.join(writer),
+            "order": _operation(key, row, ""),
+            "nth": row.get("nth"),
+            "begun": row.get("begun"),
+            "head": row.get("head"),
+        }
+
+    def reply_to(self, one: Row, audience: Sequence[Address]) -> Row | None:
+        key, text = one["key"], one["text"].strip()
+        row = self.rows.get(key)
+        if not text or one["kind"] == "transitioned":
+            return {}
+        answer = _answer(text)
+        if row and one["kind"] in ("commented", "decision_answered") and _STOP.match(answer):
+            return None
+        if not one.get("user") and not ((its := self.rules(key)) and its.who == "anybody"):
+            return {}
+        if not row or row["stage"] != SAYS:
+            if _YES.match(answer):
+                if row and row["stage"] in _HAS_THREAD and one["at"] < row["since"]:
+                    return {"expired": True}
+                for machine, thread in audience:
+                    shift, tickets = self.world.tickets[machine]
+                    if tickets["threads"][thread]["since"] + shift > one["at"]:
+                        return {"expired": True}
+            return {}
+        if _NO.match(answer):
+            return None
+        return self.notice_start(key) or {"expired": True}
+
+    def _confirmed_replies(self, words: Mapping[str, Row], recipients: Mapping[str, list[Address]], of: Row) -> set[str]:
+        keys = {one["key"] for one in words.values() if one.get("appointed") and len(recipients.get(one["key"], ())) == 1}
+        if not keys:
+            return set()
+        current = desk.world(self.state, self.world.here)
+        if current.trouble:
+            return set()
+        for machine, (_, tickets) in current.tickets.items():
+            for thread, item in tickets.get("threads", {}).items():
+                key = item.get("ticket")
+                who = machine, thread
+                if key in keys and not item.get("helps") and who not in recipients[key] and current.states.get(who) in desk.WORKS:
+                    keys.discard(key)
+        for question in current.asks:
+            if (
+                question.unit in keys
+                and question.sender == (current.here, _part(question.unit))
+                and current.mark(question.id).said != self.world.mark(question.id).said
+            ):
+                keys.discard(question.unit)
+        confirmed: dict[str, tuple[list[float], float]] = {}
+        for key in keys:
+            target = recipients[key][0]
+            machine, thread = target
+            row = self.rows.get(key)
+            if not row or row["stage"] != SAYS or row.get("over") or target != threads.follow(current.moves, _address(row)):
+                continue
+            shift, tickets = current.tickets.get(machine, (0.0, {}))
+            since = self.assigned_at(current, key, target)
+            order = tickets.get("orders", {}).get(thread)
+            history = of.get(neighbours_list.join(target), {})
+            turns = history.get("on", ())
+            offset = history.get("shift", 0)
+            if (
+                since
+                and since == self.assigned_at(self.world, key, target)
+                and since + shift <= row["since"]
+                and (not order or neighbours_list.digest([order]) == row.get("order"))
+                and turns
+                and turns[-1] == [key, since + offset]
+            ):
+                confirmed[key] = [since + offset, offset], history.get("seen", 0)
+        return {
+            name
+            for name, one in words.items()
+            if (proof := confirmed.get(one["key"])) and one.get("appointed") == proof[0] and self.rows[one["key"]]["since"] <= one["at"] <= proof[1]
+        }
+
+    def takes(self, words: dict[str, Row], recipients: Mapping[str, list[Address]], of: Row) -> None:
         replies = self._order_replies(words)
+        confirmed = self._confirmed_replies(words, recipients, of)
         for name, one in list(words.items()):
             row, text = self.rows.get(one["key"]), one["text"].strip()
             if not row or "sent" in one or one.get("lead"):
@@ -600,6 +703,8 @@ class Starts:
             change = f"ticket:{name}"
             if change == row.get("approval_id") or (one["kind"] == "transitioned" and not row.get("over")):
                 words.pop(name)
+                continue
+            if "for_plan" in one and one["for_plan"] != self.reply_to(one, recipients.get(one["key"], ())):
                 continue
             if one["at"] <= row["marked"]:
                 continue
@@ -619,8 +724,12 @@ class Starts:
                 may = one.get("user") or (its := self.rules(one["key"])) and its.who == "anybody"
                 if may:
                     answer = _answer(text)
+                    if not _NO.match(answer) and name not in confirmed:
+                        continue
                     reply = replies.get(one["key"])
-                    if reply and reply.first <= one["at"] and _YES.match(answer) and (_STOP.match(reply.said) or _NO.match(reply.said)):
+                    if reply and _YES.match(answer) and (_STOP.match(reply.said) or _NO.match(reply.said)):
+                        if reply.first > one["at"]:
+                            continue
                         row["approval_id"] = change
                         row.setdefault("later", []).append(text)
                         row["close_ask"] = True

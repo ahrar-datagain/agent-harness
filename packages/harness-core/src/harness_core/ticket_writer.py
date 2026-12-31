@@ -64,6 +64,7 @@ _REVIEW: Final = ("review", "reader", "reading")
 _LANDED: Final = ("landed", "merged", "ready to")
 BROKEN: Final = (HarnessError, *neighbours_list.ODD)
 _PLACE, _OF, _FEED, _HEARD, _WORDS, _STARTS = "\tplace", "\tof", "\tfeed", "\theard", "\twords", "\tstarts"
+_PENDING: Final = "\tpending_notices"
 PART: Final = "tickets"
 FAULTS: Final = "\tfaults"
 
@@ -231,7 +232,6 @@ class Run:
             if said:
                 words[name] = said
             del heard[name]
-        self.save(_HEARD, _WORDS)
 
     def working(self, facts: Mapping[str, Facts]) -> dict[str, list[Address]]:
         return {
@@ -240,18 +240,93 @@ class Run:
             if (its_ := [one.address for one in its.who if one.state and one.state != ticket_shows.ELSEWHERE and one.address not in self.world.done])
         }
 
-    def back(self, who: Mapping[str, list[Address]]) -> None:
+    def _recipients(
+        self, keys: Collection[str], facts: Mapping[str, Facts], working: Mapping[str, list[Address]], started: Mapping[str, list[Address]]
+    ) -> dict[str, list[Address]]:
+        recipients: dict[str, list[Address]] = {}
+        current = desk.world(self.state, self.world.here) if any(key in working for key in keys) else self.world
+        for key in keys:
+            known = facts.get(key)
+            if key not in started and key not in working and not (known and (known.unseen or known.unconfirmed_writer)):
+                continue
+            recipients[key] = []
+            for who in dict.fromkeys(working.get(key, ())):
+                since = self.starts.assigned_at(self.world, key, who)
+                if not since or current.trouble or since != self.starts.assigned_at(current, key, who):
+                    continue
+                if key in started and current.states.get(who) in threads.RESTS and who != threads.follow(current.moves, started[key][0]):
+                    continue
+                recipients[key].append(who)
+        return recipients
+
+    def _appointment(self, key: str, target: str) -> list[float] | None:
+        prior = self.kept[_OF].get(target, {})
+        provisional = set(prior.get("provisional", ()))
+        since = self.starts.rows[key]["since"]
+        for ticket, at in reversed(prior.get("on", ())):
+            if at <= since and at not in provisional:
+                return [at, prior.get("shift", 0)] if ticket == key else None
+        return None
+
+    def back(self, facts: Mapping[str, Facts], working: Mapping[str, list[Address]], started: Mapping[str, list[Address]]) -> None:
+        reading = bool(self.kept.get(_HEARD))
         self.reads()
         words: Row = self.kept.setdefault(_WORDS, {})
-        if not words:
+        pending: Row = self.kept.setdefault(_PENDING, {})
+        waiting = set(pending)
+        keys = {one["key"] for group in (words, pending) for one in group.values() if "sent" not in one and not one.get("lead")}
+        recipients = self._recipients(keys, facts, working, started)
+        appointments: dict[str, list[float] | None] = {}
+        changed = False
+        for name, one in list(words.items()):
+            if "sent" in one or one.get("lead"):
+                if pending.pop(name, None):
+                    changed = True
+                continue
+            key = one["key"]
+            if name in pending:
+                words.pop(name)
+                changed = True
+                continue
+            if one["wanted"] and not one["text"]:
+                continue
+            plan = self.starts.reply_to(one, recipients.get(key, ()))
+            if plan is None:
+                continue
+            if plan:
+                one["for_plan"] = plan
+                if key not in appointments:
+                    appointments[key] = self._appointment(key, plan["target"]) if "target" in plan else None
+                one["appointed"] = appointments[key]
+            if plan or recipients.get(key) == []:
+                pending[name] = words.pop(name)
+                changed = True
+        if changed or reading:
+            self.kept.setdefault(_HEARD, {})
+            self.save(_HEARD, _WORDS, _PENDING)
+        if not words and not pending:
             return
-        many = len(words)
-        self.starts.takes(words)
-        if len(words) != many:
-            self.save(_WORDS)
+
+        expired = {name for name, one in pending.items() if self.now - one["at"] > ticket_back.OVER_S}
+        remaining = words | {name: one for name, one in pending.items() if name not in expired and (name not in waiting or "for_plan" in one)}
+        before = set(remaining)
+        self.starts.takes(remaining, recipients, self.kept[_OF])
+        removed = expired | (before - remaining.keys())
+        if removed:
+            for name in removed:
+                words.pop(name, None)
+                pending.pop(name, None)
+            self.save(_WORDS, _PENDING)
+        for name, one in list(pending.items()):
+            key = one["key"]
+            if "for_plan" in one or len(recipients.get(key, ())) != 1:
+                continue
+            start = self.starts.rows.get(key, {})
+            if start.get("stage") != ticket_starts.STOPPED and not self.kept.get(key, {}).get("gone"):
+                words[name] = pending.pop(name)
         places = {key: self.starts.notice_repos(key) for key in {one["key"] for one in words.values() if not one.get("lead")}}
-        if ticket_back.goes(self.state, self.world, words, who, places, self.now):
-            self.save(_WORDS)
+        if ticket_back.goes(self.state, self.world, words, recipients, places, self.now):
+            self.save(_WORDS, _PENDING)
 
     def wanted(self, facts: Mapping[str, Facts], projects: Collection[str]) -> dict[str, Want]:
         found: dict[str, Want] = {}
@@ -270,12 +345,13 @@ class Run:
             self.kept[ticket_facts.PAUSES] = pauses
             self.save(ticket_facts.PAUSES)
         who = self.working(facts)
-        who |= {key: its for key, its in self.starts.who().items() if key not in who}
+        started = self.starts.who()
         self.starts.refresh_notices(
             self._failed(),
             {key: repos for key, its in facts.items() if not its.unseen and not its.unconfirmed_writer and (repos := ticket_facts.places(self.world, its))},
         )
-        self.back(who)
+        self.back(facts, who, started)
+        who |= {key: its for key, its in started.items() if key not in who}
         self.place["repos_of"] = ticket_starts.leaves(self.kept)
         self.starts.goes(facts, pauses.keys())
         if not only:
