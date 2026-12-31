@@ -772,16 +772,26 @@ def _released_today(state: Path, repo: str, root: Path, start: float, now: float
     saved = cast(dict[str, Any], files.read_state(native))
     history = [live.Run(**row) for row in saved.get("runs", ())]
     first = next((i for i, run in enumerate(history) if run.seen_at >= start), None)
-    if first is None or parity.history_cut(root) or own_changes.identity(root) != repo:
+    if first is None or parity.history_cut(root):
         return {}
     if first and history[first - 1].state == live.LIVE and history[first - 1].new != history[first].old:
         return {}
     history = history[first:]
     head = older_git.version(root)
-    if not head.tip:
-        return {}
-    positions = {oid: i for i, oid in enumerate(parity.read(root, "rev-list", "--first-parent", head.tip).decode().split())}
     before = history[0].old
+    if not head.tip or not older_git.COMMIT.fullmatch(before):
+        return {}
+    path = parity.read(root, "rev-list", "--first-parent", "--parents", "--exclude-first-parent-only", head.tip, "^" + before, "--")
+    positions: dict[str, int] = {}
+    expected = head.tip
+    for index, row in enumerate(path.decode().splitlines()):
+        oid, *parents = row.split()
+        if oid != expected or not parents:
+            return {}
+        positions[oid], expected = index, parents[0]
+    if expected != before:
+        return {}
+    positions[before] = len(positions)
     versions = tuple((run.new, run.seen_at) for run in history)
     runs = running.Runs(root, head.tip, head.ref, sees=True, versions=((before, 0.0), *versions), at=max(run.ended for run in history))
     if not desk._releases(history, runs, positions, now):  # pyright: ignore[reportPrivateUsage]
@@ -818,7 +828,9 @@ def _summary(state: Path, world: desk.World, mine: Address, repos: set[str], ask
     if not subjects:
         return []
     partial |= len(subjects) != len(team.subjects)
-    pieces: dict[Address, dict[str, int]] = {who: {} for who in subjects}
+    submissions: dict[Address, dict[str, int]] = {who: {} for who in subjects}
+    submitted = defaultdict[tuple[Address, str], set[str]](set)
+    updates = defaultdict[tuple[Address, str], dict[str, int]](dict)
     waiting: dict[Address, Counter[str]] = {who: Counter() for who in subjects}
     builds, handed, reviewing, released = range(4)
     roots: dict[str, Path] | None = None
@@ -882,10 +894,22 @@ def _summary(state: Path, world: desk.World, mine: Address, repos: set[str], ask
             if kind == handed and read and read.state == core.OPEN and read.began:
                 partial = True
         owner = captain(who, at)
-        if owner:
-            pieces[owner][unit] = max(pieces[owner].get(unit, builds), kind)
-        elif kind == released or who in team.unclear:
-            partial = True
+        if not owner:
+            partial |= kind == released or who in team.unclear
+        elif line.ready and line.tip:
+            submitted[owner, unit].add(line.ticket)
+            hands = submissions[owner]
+            hands[line.tip] = max(hands.get(line.tip, handed), kind)
+        else:
+            reports = updates[owner, unit]
+            reports[line.ticket] = max(reports.get(line.ticket, builds), kind)
+    totals = {owner: Counter(hands.values()) for owner, hands in submissions.items()}
+    for (owner, unit), reports in updates.items():
+        tickets = submitted[owner, unit]
+        for ticket, kind in reports.items():
+            if ticket in tickets or (not ticket and (tickets or len(reports) > 1)):
+                continue
+            totals[owner][kind] += 1
     for ask in asks:
         if ask.kind not in (desk.RESTS, desk.WENT) and (owner := captain(threads.follow(world.moves, ask.sender), now)):
             waiting[owner][ask.kind] += 1
@@ -893,10 +917,10 @@ def _summary(state: Path, world: desk.World, mine: Address, repos: set[str], ask
     out = [f"Subject reports · {today:%d %b %Z} · confirmed records only" + (" · stale or incomplete" if partial else "")]
     labels = {desk.WORD: "to answer", desk.DONT: "on hold", desk.STUCK: "stuck"}
     for who, name in sorted(subjects.items(), key=lambda pair: (pair[1].casefold(), pair[0])):
-        counts = Counter(pieces[who].values())
+        counts = totals[who]
         work = [f"{counts[k]} {label}" for k, label in enumerate(("in progress", "handed in", "in review", "live today")) if counts[k]]
         if len(work) > 1:
-            work.insert(0, f"{len(pieces[who])} pieces")
+            work.insert(0, f"{counts.total()} pieces")
         needs = [f"{n} {labels.get(k, 'to check')}" for k, n in waiting[who].items()]
         attention = "For you · " + ", ".join(needs) if needs else "no requests seen"
         out.append(f"{threads.one_line(name)} · {', '.join(work) or 'no recent work reported'} · {attention}")
