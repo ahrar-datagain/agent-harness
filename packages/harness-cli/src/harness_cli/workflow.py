@@ -749,6 +749,9 @@ def run_ui(argv: Sequence[str]) -> int:
         help="Also discover matching Colophon design spec sites for affected routes.",
     )
 
+    def optional_png(value: str) -> Path | None:
+        return None if value == ui_proof.NOTHING else Path(value)
+
     att_p = sub.add_parser(
         "attach",
         parents=[sub_common],
@@ -777,22 +780,28 @@ def run_ui(argv: Sequence[str]) -> int:
     )
     att_p.add_argument(
         "--spec-image",
-        type=Path,
-        default=None,
-        help="Optional design spec PNG screenshot.",
+        action="append",
+        type=optional_png,
+        default=[],
+        metavar="PNG",
+        help="Design PNG for each --image, in order. Use nothing only where a design is optional.",
     )
     att_p.add_argument(
         "--compare-image",
-        type=Path,
-        default=None,
-        help="Optional side-by-side comparison PNG.",
+        action="append",
+        type=optional_png,
+        default=[],
+        metavar="PNG",
+        help="Side-by-side comparison PNG for each --image, in order. Use nothing to skip one.",
     )
     att_p.add_argument("--base-url", default="", help="Optional app base URL.")
     att_p.add_argument("--spec-url", default="", help="Optional design spec URL.")
     att_p.add_argument(
         "--viewport",
-        default="",
-        help="Optional expected viewport WIDTHxHEIGHT (defaults to the PNG's actual dimensions).",
+        action="append",
+        default=[],
+        metavar="WIDTHxHEIGHT",
+        help="Expected viewport for each --image, in order. Use auto for the PNG's actual dimensions (the default).",
     )
 
     pub_p = sub.add_parser(
@@ -900,17 +909,20 @@ def run_ui(argv: Sequence[str]) -> int:
             cli.error("Name one --route for each --image, in the same order.")
         if opts.before and len(opts.before) != len(opts.image):
             cli.error("Name one --before for each --image, in the same order. For a page that didn't exist: --before nothing.")
+        for flag, values in (("--spec-image", opts.spec_image), ("--compare-image", opts.compare_image), ("--viewport", opts.viewport)):
+            if values and len(values) != len(opts.image):
+                cli.error(f"Name one {flag} for each --image, in the same order.")
         res = ui_proof.attach_visual_proof(
             config,
             ws,
             actor,
             pictures=list(zip(opts.route, opts.image, strict=True)),
             before=[None if desk.NOTHING.fullmatch(old) else Path(old) for old in opts.before],
-            spec_image_path=opts.spec_image,
-            compare_image_path=opts.compare_image,
+            spec_images=opts.spec_image,
+            compare_images=opts.compare_image,
             base_url=opts.base_url,
             spec_url=opts.spec_url,
-            viewport=opts.viewport,
+            viewports=opts.viewport,
             repo_filter=repo_rel,
             raw_paths=radar_cli.names_typed(ws, opts.paths, named),
         )
