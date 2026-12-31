@@ -487,7 +487,10 @@ def _returns(db: sqlite3.Connection, rows: Sequence[Row]) -> list[Row]:
             matches = links[one["repo"], number]
             if any(weight != "LOW" for _, weight in matches):
                 returning.add(one["reader"])
-            evidence.append([number, *matches[0]] if len(matches) == 1 else [number, "", ""])
+            if not matches and not one["reader"].endswith(OURS + one["id"]):
+                evidence.append([number, "unlinked", ""])
+            else:
+                evidence.append([number, *matches[0]] if len(matches) == 1 else [number, "", ""])
         one["mends"] = evidence
     return [one for one in history if one["reader"] in returning]
 
