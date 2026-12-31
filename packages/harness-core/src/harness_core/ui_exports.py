@@ -450,3 +450,161 @@ def remove_type_imports(
         if blocked.isdisjoint(Path(rel).parents):
             for target in erased:
                 graph[target].discard(rel)
+
+
+def _module_literal(value: SgNode) -> bool:
+    if value.kind() == "number":
+        return bool(re.fullmatch(r"0|[1-9][0-9]*", value.text()))
+    return value.kind() in ("string", "true", "false", "null")
+
+
+def _shape(node: SgNode) -> tuple[str, ...]:
+    return tuple(child.kind() for child in node.children() if child.kind() != ";")
+
+
+def _constant_except_value(path: str, text: str) -> tuple[str, str, str] | None:
+    root = _parse(path, text)
+    if not root or _shape(root) != ("export_statement",):
+        return None
+    export = root.children()[0]
+    if _shape(export) != ("export", "lexical_declaration"):
+        return None
+    declaration = export.children()[1]
+    if _shape(declaration) != ("const", "variable_declarator"):
+        return None
+    binding = declaration.children()[1]
+    match binding.children():
+        case [name, equals, value] if name.kind() == "identifier" and equals.kind() == "=" and _module_literal(value):
+            span = value.range()
+            return name.text(), text[: span.start.index], text[span.end.index :]
+        case _:
+            return None
+
+
+class _Consumer(NamedTuple):
+    source: str
+    imported: str
+    fixed: frozenset[str]
+
+
+def _consumer(path: str, text: str, page: bool) -> _Consumer | None:
+    root = _parse(path, text)
+    if not root:
+        return None
+    match root.named_children():
+        case [load, *functions] if load.kind() == "import_statement" and functions:
+            pass
+        case _:
+            return None
+    if _shape(load) != ("import", "import_clause", "from", "string"):
+        return None
+    clause, source = load.named_children()
+    if _shape(clause) != ("named_imports",):
+        return None
+    items = clause.children()[0]
+    if _shape(items) != ("{", "import_specifier", "}") or _shape(items.children()[1]) != ("identifier",):
+        return None
+    imported = items.children()[1].text()
+    spec = source.text()[1:-1]
+    if not spec.startswith(("./", "../")) or re.search(r"[?#%]", spec) or (page and len(functions) != 1):
+        return None
+    seen = {"then", "__esModule", "arguments", "eval"}
+    if imported in seen:
+        return None
+    seen.add(imported)
+    fixed: set[str] = set()
+    used = False
+    expected = ("export", "default", "function_declaration") if page else ("export", "function_declaration")
+    for export in functions:
+        if _shape(export) != expected:
+            return None
+        fn = export.named_children()[0]
+        if _shape(fn) != ("function", "identifier", "formal_parameters", "statement_block"):
+            return None
+        name, params, body = fn.named_children()
+        if name.text() in seen or params.named_children() or _shape(body) != ("{", "return_statement", "}"):
+            return None
+        seen.add(name.text())
+        match body.named_children()[0].named_children():
+            case [value]:
+                pass
+            case _:
+                return None
+        if page:
+            if value.kind() != "call_expression" or _shape(value) != ("identifier", "arguments"):
+                return None
+            callee, args = value.named_children()
+            if callee.text() != imported or args.named_children():
+                return None
+        elif _module_literal(value):
+            fixed.add(name.text())
+        elif value.kind() == "identifier" and value.text() == imported:
+            used = True
+        else:
+            return None
+    if not page and not (used and fixed):
+        return None
+    return _Consumer(spec, imported, frozenset(fixed))
+
+
+def remove_fixed_calls(
+    repo: Path,
+    base: Baseline,
+    tree_sha: str | None,
+    path: str,
+    sources: Mapping[str, str],
+    pages: Collection[str],
+    graph: dict[str, set[str]],
+    extensions: Sequence[str],
+) -> None:
+    if path not in sources or not re.match(r"\s*export\s+const\b", sources[path]):
+        return
+
+    def unambiguous(target: str) -> bool:
+        stem = posixpath.splitext(target)[0]
+        return not any((stem + e != target and stem + e in sources) or stem + "/index" + e in sources for e in extensions)
+
+    def direct(caller: str, spec: str, target: str) -> bool:
+        resolved = posixpath.normpath(posixpath.join(posixpath.dirname(caller), spec))
+        return resolved in (posixpath.splitext(target)[0], target) and unambiguous(target)
+
+    try:
+        current = _constant_except_value(path, sources[path])
+        if not current:
+            return
+        parse = cache(_consumer)
+        fixed: list[tuple[str, str]] = []
+        for helper in graph[path]:
+            if helper not in graph or helper in pages:
+                continue
+            module = parse(posixpath.basename(helper), sources[helper], False)
+            if not module or module.imported != current[0] or not direct(helper, module.source, path):
+                continue
+            for page in graph[helper]:
+                if page not in pages or page in graph or "[" in page or "(" in page or not unambiguous(page):
+                    continue
+                caller = parse(posixpath.basename(page), sources[page], True)
+                if caller and caller.imported in module.fixed and direct(page, caller.source, helper):
+                    fixed.append((helper, page))
+        if not fixed:
+            return
+        with within(10):
+            originals = reach.programs(repo, base.tree, {path}.__contains__)
+            original = dict(reach.texts(repo, originals)).get(path)
+            if not original or original == sources[path] or _constant_except_value(path, original) != current:
+                return
+            parents = {parent for _, page in fixed for parent in Path(page).parents}
+            inputs, blocked = _render_inputs(repo, base.tree, sources, parents)
+            if path in inputs or not inputs.issubset(sources):
+                return
+            for entry in inputs:
+                if not _plain_shell(entry, sources[entry]):
+                    blocked.add(Path(entry).parent)
+            wanted = {name for edge in fixed for name in edge} | inputs | {path}
+            if not _same_sources(repo, base.tree, tree_sha, wanted, {path}, sources) or baseline(repo, path) != base:
+                return
+    except HarnessError, OSError, ValueError, IndexError, ImportError:
+        return
+    for helper, page in fixed:
+        if helper not in inputs and blocked.isdisjoint(Path(page).parents):
+            graph[helper].discard(page)
