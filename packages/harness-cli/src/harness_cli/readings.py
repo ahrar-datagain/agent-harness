@@ -242,29 +242,82 @@ def _who(target: Row) -> str:
     return f"{target['providerInstanceId']}/{target['model']} {options}".strip()
 
 
-def _dropped(world: desk.World, units: Collection[str]) -> list[str]:
-    about = [one for one in (*world.newest.values(), *world.asks) if one.unit in units]
-    left = {one.unit: one for one in about if (world.open(one) if isinstance(one, desk.Ask) else not world.dealt(one))}
-    known = {one.unit for one in about}
-    out: list[str] = []
-    if gone := ", ".join(unit for unit in units if unit in known and unit not in left):
-        out.append(f"Dropped: {gone}. It leaves every desk and the page, and no reader begins for it. `harness desk go-on NAME` takes that back.")
-    for unit, one in left.items():
-        lead = world.titles.get(world.now(one.lead), ("",))[0] or "somebody"
-        out.append(f'{unit} stays: it is with "{threads.one_line(lead, 80)}", whom you don\'t lead.')
-    if unknown := ", ".join(unit for unit in units if unit not in known):
-        out.append(f"Nobody has said anything about {unknown} yet, so nothing is dropped there. `harness desk units` has the names.")
-    for who, name in {(world.now(one.sender), one.unit) for one in about if one.unit not in left}:
-        if world.states.get(who) in desk.WORKS:
+def _dropped(before: desk.World | None, its: readings.Known, mine: Address, units: Collection[str], now: float) -> Said:
+    world = its.world
+    seen = {stop.unit for stop in its.stops if stop.who == mine and stop.stops and stop.when == now}
+    effects = {unit: dict[str, str]() for unit in units}
+    writers: set[tuple[Address, str]] = set()
+    uncertain = "Could not confirm the current effect."
+
+    def incomplete(view: desk.World, machine: str) -> bool:
+        return bool(
+            view.trouble or machine in view.lost or machine in view.unread or machine in view.unseen or view.machines.get(machine, machine != view.here)
+        )
+
+    for one in (*world.newest.values(), *world.asks):
+        if one.unit not in effects:
+            continue
+        result = effects[one.unit]
+        lead = world.now(one.lead) if one.lead[1] else who_hears.leads(world, one.sender)
+        machines = one.sender[0], (lead or one.sender)[0]
+        if isinstance(one, desk.Ask):
+            active = world.open(one)
+            closed = one.over or world.mark(one.id).over >= one.at
+        else:
+            active = not world.dealt(one)
+            closed = world.mark(one.key).over >= one.at
+        if one.unit not in seen or any(incomplete(world, m) for m in machines):
+            result["unconfirmed"] = uncertain
+        elif active:
+            title = world.titles.get(lead, ("",))[0] if lead else ""
+            result["still_open"] = f'Still open with "{threads.one_line(title, 80)}".' if title else "Still open."
+        elif closed:
+            result["closed"] = "Already closed."
+        elif before is None or any(incomplete(before, m) for m in machines):
+            result["unconfirmed"] = uncertain
+        elif before.dropped(one) and world.dropped(one):
+            result["already_stopped"] = "Already stopped."
+        elif world.dropped(one) == now:
+            result["dropped"] = "Dropped now."
+            writers.add((world.now(one.sender), one.unit))
+        else:
+            result["unconfirmed"] = uncertain
+    out = ["Stop saved for matching reviews."]
+    for name, result in effects.items():
+        if len(result) > 1:
+            result.pop("closed", None)
+        if "dropped" in result and len(result) > 1:
+            result["dropped"] = "Part of the work was dropped."
+        if not result:
+            if name not in seen or world.trouble or world.blind or world.lost or world.unread or world.unseen or world.listed_before_silence:
+                result["unconfirmed"] = uncertain
+            else:
+                result["no_match"] = "No matching desk entry. The stop applies to future reviews."
+        out.append(f"{name} — {' '.join(result.values())}")
+    if writers:
+        out.append("`harness desk go-on NAME` lifts your stop.")
+    for who, name in sorted(writers):
+        if effects[name].keys() == {"dropped"} and world.states.get(who) in desk.WORKS:
             out.append(f"The writer of {name} is at work and doesn't hear this by itself: {desk.message(world, who, f'{name} is dropped. Stop there.')}")
-    return out
+    return {"saved": True, "effects": effects}, out
 
 
 def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stops: bool) -> Said:
     units = _units(opts.units)
     leads = {} if stops else _unit_leads(state, mine, units, resume=True)
+    before = None
+    if stops and units:
+        with suppress(*readings.broken()):
+            before = desk.world(state, mine[0], wait=0)
     readings.says(state, mine, units, stops, now)
-    its = readings.known(state, desk.world(state, mine[0]), now)
+    try:
+        its = readings.known(state, desk.world(state, mine[0]), now)
+    except readings.broken():
+        if not stops or not units:
+            raise
+        message = f"Stop saved for {', '.join(units)}. Could not confirm the current effect."
+        effects = {unit: {"unconfirmed": "Could not confirm the current effect."} for unit in units}
+        return {"ok": False, "code": "desk_unavailable", "message": message, "saved": True, "units": units, "effects": effects}, [message]
     still = {unit for unit, owners in leads.items() if any(its.stopped(lead, unit) for lead in owners)}
     resumed = [unit for unit in units if unit not in still]
     answered = [] if stops or units and not resumed else _answered(state, its, mine, resumed, now)
@@ -283,9 +336,10 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
         if still:
             out.append(f"Still stopped: {', '.join(sorted(still))}. Only whoever set each remaining stop can lift it.")
         return {"ok": not still, "units": units, "stopped": bool(still)}, out
+    receipt: Row = {}
     out = [f"No reader begins any more for {named}{whose}. `harness desk go-on` lifts it."]
     if units:
-        out = _dropped(its.world, units)
+        receipt, out = _dropped(before, its, mine, units, now)
     runs = [one for one in its.readings if one.state == readings.OPEN and one.began]
     runs = [one for one in runs if whose or its.world.now(one.lead) == mine or units and who_hears.over(its.world, mine, one.lead)]
     runs = [one for one in runs if not units or one.unit in units]
@@ -304,7 +358,7 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
         else:
             wakes = desk.message(its.world, to, f"The reading of {one.unit} was stopped. End its reader.")
             out.append(f"{said}, who rests. This wakes them: {wakes}")
-    return {"ok": True, "units": units, "running": [one.id for one in runs]}, out
+    return {"ok": True, "units": units, "running": [one.id for one in runs], **receipt}, out
 
 
 def _answered(state: Path, its: readings.Known, lead: Address, units: Collection[str], now: float) -> list[str]:
