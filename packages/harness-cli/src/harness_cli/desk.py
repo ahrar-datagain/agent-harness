@@ -769,6 +769,31 @@ def _subjects(state: Path, world: desk.World, mine: Address, asks: Sequence[desk
         return ["Subject reports incomplete. The desk could not confirm the current records."]
 
 
+def _before_recovery(prior: live.Run, settled: live.Run, positions: Mapping[str, int]) -> bool:
+    from harness_core import live
+
+    if prior.places != settled.was or prior.new != settled.old:
+        return False
+    if not prior.seen_at:
+        return set(prior.places.values()) == {prior.old, prior.new}
+    current = {name for name, tip in prior.places.items() if tip == prior.new}
+    behind = prior.places.keys() - current
+    return (
+        live._completed(prior)  # pyright: ignore[reportPrivateUsage]
+        and settled.previous == prior.batch
+        and settled.policy == prior.policy
+        and not prior.away
+        and not prior.missed
+        and behind == set(prior.outstanding) == set(prior.diverged)
+        and current == set(prior.had) == prior.was.keys() == prior.installations.keys()
+        and set(prior.was.values()) == {prior.old}
+        and all(live._installed(prior, name) == prior.new for name in current)  # pyright: ignore[reportPrivateUsage]
+        and all(prior.installations[name][1] == settled.installations[name][1] for name in current)
+        and positions.get(prior.old, -1) > positions.get(prior.new, len(positions))
+        and all(positions.get(prior.places[name], -1) > positions[prior.old] for name in behind)
+    )
+
+
 def _after_interruption(history: Sequence[live.Run], first: int, start: float, positions: Mapping[str, int]) -> int | None:
     from harness_core import live
 
@@ -778,11 +803,7 @@ def _after_interruption(history: Sequence[live.Run], first: int, start: float, p
     prior, settled = history[boundary - 1], history[boundary]
     if (
         prior.state != live.LIVE
-        or prior.seen_at
-        or prior.new != settled.old
         or settled.new != history[boundary + 1].old
-        or prior.places != settled.was
-        or set(settled.was.values()) != {prior.old, prior.new}
         or not 0 < prior.at <= prior.ended < settled.seen_at
         or not start <= settled.seen_at <= settled.ended < history[boundary + 1].seen_at
         or positions.get(settled.old, -1) <= positions.get(settled.new, len(positions))
@@ -811,7 +832,7 @@ def _after_interruption(history: Sequence[live.Run], first: int, start: float, p
             return None
         batches.add(run.batch)
         ids.add(run.id)
-    return boundary + 1
+    return boundary + 1 if _before_recovery(prior, settled, positions) else None
 
 
 def _released_today(state: Path, repo: str, root: Path, start: float, now: float) -> tuple[dict[str, float], set[float]]:
