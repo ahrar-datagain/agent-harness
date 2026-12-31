@@ -74,7 +74,7 @@ RUNS: Final = (LIVE, LANDED, BACK)
 OVER_S: Final = KEPT_S
 PAST_S: Final = 90 * 86_400
 _EACH_S: Final = 2 * 86_400
-_ASKED_S, _APART_S = 86_400, 60
+_ASKED_S: Final = 86_400
 MOST: Final = 500
 SENT: Final = 5000
 LETTERS: Final = 300
@@ -181,11 +181,11 @@ _CAME: Final = f"""
      WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? ORDER BY m.updated_at DESC LIMIT 200
 """
 _ASKED: Final = f"""
-    SELECT m.updated_at, {_json("m", "text", "linkedSender.environmentId", "linkedSender.threadId", "senderThreadId", "linkedSender.title")}
+    SELECT DISTINCT {_json("m", "text", "linkedSender.environmentId", "linkedSender.threadId", "senderThreadId", "linkedSender.title")}
       FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ?1 AND m.role = 'user' AND m.updated_at >= ?2 AND {_json("m", "createdBy")} = 'agent'
        AND instr({_json("m", "text")}, ?3) > 0
-     ORDER BY m.updated_at LIMIT 1
+     LIMIT 2
 """
 
 
@@ -687,7 +687,7 @@ def _needed(marks: Mapping[str, Sequence[Any]], named: Collection[str], now: flo
 
     def gone(name: str) -> bool:
         its = _SUBJECT.match(name)
-        return bool(len(named) > int("low." in named) and its and its[1] not in named)
+        return bool(len(named) > int("low." in named) and its and its[1] not in named and not (name in named and _REFERENCE.fullmatch(name)))
 
     pairs = {name for name in marks if name.startswith(PAIRED)}
     held = {name for name, mark in marks.items() if mark[1] or name.startswith(_OWN)} - pairs
@@ -718,6 +718,9 @@ def _needed(marks: Mapping[str, Sequence[Any]], named: Collection[str], now: flo
                     break
     read = sorted((name for name in marks.keys() - held - pairs if not name.startswith("!")), key=lambda name: -marks[name][3])
     return whole | {name: marks[name] for name in read[: max(2 * MOST, 4 * MOST - len(whole))]}
+
+
+_SCOPED_REPLIES: Final = "desk:scoped-replies:"
 
 
 def everywhere(
@@ -753,6 +756,8 @@ def everywhere(
                    ON CONFLICT(name) DO UPDATE SET at = at + 1 RETURNING CAST(at AS INTEGER)"""
             ).fetchone()[0]
     marks = _needed(said["marks"], named, now, lines, turn)
+    if here:
+        marks[_SCOPED_REPLIES + here] = list(_NONE)
     holds: list[Row] = []
     other: list[Row] = []
     for row in said["asks"]:
@@ -804,6 +809,11 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
     def address(joined: str) -> Address:
         return neighbours.address(joined)
 
+    if "marks" in said and "asks" in said:
+        capability = _SCOPED_REPLIES + machine
+        world.marks.pop("!" + capability, None)
+        if said["marks"].get(capability) == list(_NONE):
+            world.marks["!" + capability] = _NONE
     for name, project, repos in said.get("origins", ()):
         world.origins[machine, name] = project, repos
     for row in said.get("lines", ()):
@@ -854,6 +864,8 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
     for when, thread, to in said.get("spoke", ()):
         world.reported.append((when + shift, (machine, thread), address(to), when))
     for what, (seen, over, text, first) in said.get("marks", {}).items():
+        if what.startswith((_SCOPED_REPLIES, "!" + _SCOPED_REPLIES)):
+            continue
         if receipt_for(what, seen, over):
             world.marks[what.rpartition(":")[0]] = Mark(seen, over, "", first + shift)
         if what.startswith(HANDOVER):
@@ -913,6 +925,20 @@ def _stops(world: World, machine: str, said: Row, shift: float) -> None:
 
 def _pieces(state: Path, world: World, wait: float) -> None:
     from harness_core import readings, who_hears
+
+    replies = {name: mark for name, mark in world.marks.items() if mark.over and _REFERENCE.fullmatch(name)}
+    if replies:
+        counts = Counter(ask.id for ask in world.asks if not ask.over)
+        for index, ask in enumerate(world.asks):
+            if ask.kind not in (WORD, STUCK) or ask.called or ask.over:
+                continue
+            name = answer_reference(ask)
+            if not (reply := replies.get(name)) or reply.over != ask.at:
+                continue
+            if not ours(ask):
+                world.asks[index] = ask._replace(id=name)
+            elif counts[ask.id] == 1 and world.mark(ask.id).over < ask.at:
+                world.marks[ask.id] = reply
 
     world.newest = {(world.now(line.sender), line.unit): line for line in world.latest()}
     world.last_line = {who: line for (who, _), line in sorted(world.newest.items(), key=lambda one: one[1].said) if not line.note}
@@ -2040,28 +2066,90 @@ def note(state: Path, names: Collection[str], now: float, wait: float = 5) -> No
     _set(state, [(name, now, 0.0, "", now) for name in names], wait)
 
 
+_REFERENCE: Final = re.compile(r"([0-9a-f]{6})\.([0-9]{1,12}\.[0-9]{1,16})\.[0-9a-f]{16}")
+
+
+def answer_id(sender: Address, lead: Address, kind: str, id_: str, at: float) -> str:
+    identity = key("\t".join((*sender, *lead, kind)), f"{id_}.{float(at)}")
+    return f"{id_}.{float(at)}.{identity}"
+
+
+def answer_reference(ask: Ask) -> str:
+    if ask.kind not in KINDS or not re.fullmatch("[0-9a-f]{6}", ask.id):
+        return ask.id
+    return answer_id(ask.sender, ask.original or ask.lead, ask.kind, ask.id, ask.at)
+
+
+def _pending(id_: str, sender: Address | None = None) -> No:
+    origin = f" from {sender[0]} ({sender[1]})" if sender else ""
+    return No(
+        "desk_answer_pending",
+        f"Answer pending for {id_}{origin}. No answer was saved or sent. Run `harness desk` after the desks update, "
+        "check the sender and question, then use the full answer command shown there.",
+    )
+
+
 def open_ask(world_: World, lead: Address, id_: str) -> Ask:
-    found = next((ask for ask in world_.of(lead)[1] if ask.id == id_), None)
-    if not found and not world_.mark(id_).over and id_ not in {ask.id for ask in world_.asks}:
-        found = _in_message(world_, lead, id_)
-    if not found:
-        raise No("desk_not_open", f"Nothing on your desk that is open is called {id_}, and no message to you today names it. `harness desk` shows what is.")
-    return found
+    reference = _REFERENCE.fullmatch(id_)
+    short_id = reference[1] if reference else id_
+    matches = [ask for ask in world_.of(lead)[1] if ask.id == short_id]
+    if matches and not reference and matches[0].kind not in KINDS:
+        return matches[0]
+    if matches:
+        found = next((ask for ask in matches if not reference or answer_reference(ask) == id_), None)
+        if not found or found.called:
+            raise _pending(short_id)
+        if sum(ask.id == short_id and not ask.over and (ours(found) or world_.open(ask)) for ask in world_.asks) > 1:
+            if reference and found.kind in (WORD, STUCK) and not ours(found):
+                return found
+            raise No(
+                "desk_answer_pending",
+                f"Answer pending. Several open questions share {short_id}. No answer was saved or sent. "
+                "Check the senders in `harness desk`. Use the full command for an agent's ordinary question. "
+                "Otherwise wait for a unique number after the other requests are withdrawn or the desk updates.",
+            )
+        if not reference and (notice := _in_message(world_, lead, short_id)) and notice.id != answer_reference(found):
+            raise _pending(short_id)
+        return found
+    if not world_.mark(id_).over and not any(ask.id == short_id for ask in world_.asks):
+        if (notice := _in_message(world_, lead, short_id)) and not world_.mark(notice.id).over:
+            if notice.kind == DONT or reference and notice.id != id_:
+                raise _pending(short_id)
+            return notice
+        if reference:
+            raise _pending(short_id)
+    raise No("desk_not_open", f"Nothing on your desk that is open is called {id_}. `harness desk` shows what is.")
 
 
 def _in_message(world_: World, lead: Address, id_: str) -> Ask | None:
     if lead[0] != world_.here or not lead[1] or not re.fullmatch(r"[0-9a-f]{6}", id_):
         return None
     begin = datetime.fromtimestamp(time.time() - _ASKED_S, UTC).isoformat()[:19]
-    with _t3() as db:
-        row = db.execute(_ASKED, (lead[1], begin, f"desk answer {id_}")).fetchone()
-    if not row:
+    try:
+        with _t3() as db:
+            rows = db.execute(_ASKED, (lead[1], begin, f"desk answer {id_}")).fetchall()
+    except No as exc:
+        raise _pending(id_) from exc
+    if not rows:
         return None
-    text, machine, far, near, title = json.loads(row[1])
+    if len(rows) != 1:
+        raise _pending(id_)
+    text, machine, far, near, title = json.loads(rows[0][0])
+    if any(value is not None and not isinstance(value, str) for value in (machine, far, near, title)):
+        raise _pending(id_)
     sender = machine or world_.here, far or near or ""
+    if not is_thread(sender) or sender == lead or bool(machine) != bool(far) or far and near and far != near:
+        raise _pending(id_)
+    refs = re.findall(rf"\(harness desk answer ({id_}[^)]*)\)", text)
+    if len(refs) != 1 or not (ref := _REFERENCE.fullmatch(refs[0])):
+        raise _pending(id_, sender)
+    at = float(ref[2])
+    kind = next((kind for kind in KINDS if answer_id(sender, lead, kind, id_, at) == ref[0]), "")
+    if not kind:
+        raise _pending(id_)
     unit = unit_of(title or world_.titles.get(sender, ("",))[0]) or "Whoever asked"
-    said = threads.one_line(text.partition(f"(harness desk answer {id_})")[0], 300)
-    return Ask(id_, sender, unit, lead, WORD, said, "", time.time() + _APART_S, 0, _seconds(row[0]))
+    said = threads.one_line(text.partition(f"(harness desk answer {ref[0]})")[0], LETTERS)
+    return Ask(ref[0], sender, unit, lead, kind, said, "", at, 0, at)
 
 
 def ours(ask: Ask) -> bool:
@@ -2390,9 +2478,33 @@ def _on(repo: Path, tips: Collection[str], line: str, now: float, known: Collect
 _FEW, _DAYS, _LONG = 5, 30, 100
 
 
+def _can_receive(world_: World, ask: Ask, now: float) -> bool:
+    source = ask.sender[0]
+    if source == world_.here:
+        return True
+    if world_.trouble or world_.machines.get(source) or source in world_.lost or source in world_.unread or source in world_.unseen:
+        return False
+    if source not in world_.told:
+        return bool(_REFERENCE.fullmatch(ask.id))
+    last = min(world_.listed.get(source, 0), world_.told[source][1])
+    return "!" + _SCOPED_REPLIES + source in world_.marks and 0 < last <= max(now, world_.at) <= last + neighbours.SILENT_S
+
+
 def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: float) -> Ask:
     found = open_ask(world_, lead, id_)
-    _resolve(state, found, text, now)
+    if found.kind in (WORD, STUCK):
+        name = answer_reference(found)
+        if not _REFERENCE.fullmatch(name):
+            raise _pending(id_, found.sender)
+        if not _can_receive(world_, found, now):
+            raise No(
+                "desk_answer_pending",
+                f"Answer pending for {found.unit} from {found.sender[0]} ({found.sender[1]}). No answer was saved or sent. "
+                "After the sender's machine updates Harness and shares its desk, run `harness desk` and retry the full answer command.",
+            )
+        _resolve(state, found._replace(id=name), text, now)
+    else:
+        _resolve(state, found, text, now)
     return found
 
 
@@ -2785,7 +2897,7 @@ def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
 
     until = f" · until then: {ask.meanwhile}" if ask.meanwhile else ""
     until += f" · {why}" if (why := who_hears.instead(world_, ask)) else ""
-    way = f' -> `harness desk answer {ask.id} "..."`' if answers else ""
+    way = f' -> `harness desk answer {answer_reference(ask)} "..."`' if answers else ""
     return f"{ask.unit} {KINDS[ask.kind]}, {since(now - ask.when)} ago: {ask.text}{until}{way}"
 
 
