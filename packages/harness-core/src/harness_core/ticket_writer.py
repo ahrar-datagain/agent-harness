@@ -106,9 +106,12 @@ def turn(state: Path, world: desk.World, now: float) -> bool:
     row: Row = kept(state, FAULTS).get(FAULTS, {})
     has, mine = int(row.get("turn") or 0), whose == world.here
     if mine and (not has or has < highest):
-        keeps(state, {FAULTS: {**row, "turn": highest + 1, "asked": 0}}, now)
-    elif has and not mine:
-        keeps(state, {FAULTS: {**row, "turn": 0}}, now)
+        keeps(state, {FAULTS: {**row, "turn": highest + 1, "term": uuid.uuid4().hex, "asked": 0}}, now)
+    elif not mine and (has or row.get("pending") or row.get("clearing")):
+        from harness_core import older_board
+
+        if older_board.handoff(state, world, row, whose, now) or has:
+            keeps(state, {FAULTS: {**row, "turn": 0}}, now)
     return mine
 
 
