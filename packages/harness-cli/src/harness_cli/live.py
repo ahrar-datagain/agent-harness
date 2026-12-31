@@ -90,7 +90,14 @@ def _parser() -> argparse.ArgumentParser:
         description=_STAGING,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    those.add_parser("allow", help="As the project lead, approve the settings requested on your desk.")
+    allow = those.add_parser("allow", help="As the project lead, approve the settings requested on your desk.")
+    allow.add_argument(
+        "--coordinate",
+        nargs="?",
+        const="",
+        metavar="DIGEST",
+        help="Preview the verified project inventory. Confirm its digest to coordinate releases. If only the guard is ready, the lead runs live go until every participant acknowledges it.",
+    )
     go = those.add_parser("go", help="Bring out what is ready on the main line.")
     go.add_argument("--visit", default="", help=argparse.SUPPRESS)
     go.add_argument("--by-itself", action="store_true", help="As the harness calls it: only what has its reader's yes.")
@@ -121,7 +128,17 @@ def _me() -> str:
         return "somebody at a shell"
 
 
+def _targets(config: paths.HarnessPaths) -> dict[str, str]:
+    from harness_cli import version_out
+
+    return version_out.destinations(config)
+
+
 def run(argv: Sequence[str]) -> int:
+    if list(argv) == ["--project-request"]:
+        from harness_core import live_route
+
+        return live_route.serve(_targets)
     parser = _parser()
     args = parser.parse_args(argv)
     if args.action == "go" and args.unseen and args.by_itself:
@@ -130,6 +147,10 @@ def run(argv: Sequence[str]) -> int:
     if not workspace_policy.load_section(root, live.SECTION):
         print(json.dumps({"live": None}) if args.json else _BEGIN)
         return 2 if args.action and not getattr(args, "by_itself", False) else 0
+    if args.action == "allow" and args.coordinate is not None:
+        from harness_core import live_route
+
+        return live_route.run(config, root, targets=_targets, commission=True, confirm=args.coordinate, as_json=args.json)
     if args.action == "allow":
         try:
             live_setup.allow(config, root)
@@ -193,6 +214,13 @@ def run(argv: Sequence[str]) -> int:
         return 0
     if args.action in ("prepare", "promote"):
         parser.error("this action requires staging settings")
+    if args.action == "go" and not args.lands and live.coordinated(root):
+        from harness_core import live_route
+
+        if args.unseen:
+            parser.error("a coordinated release requires all checks")
+        if not args.ahead:
+            return live_route.run(config, root, targets=_targets, commission=False, as_json=args.json, scheduled=args.by_itself)
     if args.action == "go":
         return _go(
             config,
@@ -204,6 +232,15 @@ def run(argv: Sequence[str]) -> int:
             as_json=args.json,
         )
     if args.action in ("yes", "no"):
+        if args.action == "yes" and live.coordinated(root):
+            from harness_core import live_route, own_changes
+
+            try:
+                holder = live_route.Project(config, own_changes.identity(root), root).authority()
+                if how.yes != live.LEAD or desk.me() != holder.lead:
+                    parser.error("only the current project lead may give lead approval here")
+            except HarnessError:
+                parser.error("use the verified lead's desk or the requested person approval")
         who = _me()
         one = live.answer(config, root, args.id, who, " ".join(getattr(args, "why", ())))
         if args.action == "yes":

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from collections import Counter
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -47,7 +48,7 @@ from harness_core.run_service import Stop
 from harness_core.threads import Address
 
 if TYPE_CHECKING:
-    from harness_core import landing
+    from harness_core import landing, live_route
 
 type Row = dict[str, Any]
 
@@ -113,6 +114,13 @@ class Plan(NamedTuple):
     repositories: tuple[str, ...] = ()
     promotion: str = "manual"
     via: str = ""
+
+    @property
+    def packaged(self) -> bool:
+        return self.put == _RELEASE_PUT
+
+    def available(self, root: Path) -> bool:
+        return all(_there(command, root) for command in (self.put, self.seen, self.check, self.back, self.look) if command)
 
 
 class Unseen(HarnessError):
@@ -191,6 +199,8 @@ def read(table: Mapping[str, Any]) -> Plan:
         "via",
     )
     for key, value in table.items():
+        if key == "coordination" and value == "required":
+            continue
         if key in ("aside", "repositories"):
             if not isinstance(value, list) or not all(isinstance(x, str) and x for x in cast(list[object], value)):
                 raise _wrong(key, "expected_a_list_of_paths")
@@ -219,7 +229,115 @@ def read(table: Mapping[str, Any]) -> Plan:
         raise _wrong("yes", "automatic_promotion_requires_nobody")
     if how.via and (how.staging or how.put or how.seen or not how.line):
         raise _wrong("via", "expected_only_a_line_and_no_deployment")
+    if "coordination" in table and (how.staging or how.via or not all((how.put, how.seen, how.line))):
+        raise _wrong("coordination", "requires_single_repository_line_put_seen")
     return how
+
+
+def committed_guard(root: Path, revision: str) -> bool:
+    if not calm_git.look(root, "ls-tree", "--name-only", revision, "--", ".harness.toml"):
+        return False
+    document = calm_git.look(root, "show", f"{revision}:.harness.toml")
+    try:
+        return tomllib.loads(document.decode()).get(SECTION, {}).get("coordination") == "required"
+    except ValueError, AttributeError:
+        raise _wrong("coordination", "cannot_confirm_committed_policy") from None
+
+
+def unguarded_parent(root: Path, tip: str) -> str:
+    old = _commit(root, tip + "^1")
+    if old and calm_git.look(root, "ls-tree", "--name-only", old, "--", ".harness.toml"):
+        before = tomllib.loads(calm_git.look(root, "show", f"{old}:.harness.toml").decode()).get(SECTION, {})
+        if before.get("put") and "coordination" not in before:
+            return old
+    return ""
+
+
+def guard_change(root: Path, old: str, new: str) -> Row:
+    policy = ".harness.toml"
+    error = Unseen("live_guard", "Only a reviewed addition of the coordination requirement can go first.")
+    if len(calm_git.look(root, "rev-list", "--max-count=3", f"{old}..{new}").splitlines()) > 2:
+        raise error
+    changes = between(root, old, new)
+    if new not in changes or changes[new].parents[:1] != [old] or len(changes) > 2:
+        raise error
+    reviewed = changes[new].parents[-1] if len(changes[new].parents) == 2 else new
+    if reviewed not in changes or changes[reviewed].parents != [old] or set(changes) != {reviewed, new}:
+        raise error
+    if (
+        calm_git.look(root, "diff", "--summary", old, new, "--")
+        or calm_git.look(root, "diff", "--no-renames", "--numstat", old, new, "--").strip() != b"1\t0\t.harness.toml"
+    ):
+        raise error
+    trees = calm_git.look(root, "rev-parse", *(f"{x}^{{tree}}" for x in (old, new, reviewed))).decode().split()
+    if len(trees) != 3 or trees[1] != trees[2]:
+        raise error
+    prior, current = (calm_git.look(root, "show", f"{x}:{policy}") for x in (old, new))
+    before, after = (tomllib.loads(x.decode()) for x in (prior, current))
+    if "coordination" in before.get(SECTION, {}) or after.get(SECTION, {}).pop("coordination", None) != "required" or before != after:
+        raise error
+    return dict(old=old, new=new, reviewed=reviewed, trees=trees[:2], policies=[hashlib.sha256(x).hexdigest() for x in (prior, current)])
+
+
+def previous_publishers(root: Path, tip: str, published: str) -> tuple[list[str], bool, int]:
+    if calm_git.look(root, "rev-parse", "--is-shallow-repository").strip() != b"false":
+        raise Unseen("live_history", "The complete release history is required.")
+    history = calm_git.look(
+        root,
+        "--no-replace-objects",
+        "log",
+        "--full-history",
+        "-m",
+        "--no-renames",
+        "--format=",
+        "--raw",
+        "--no-abbrev",
+        *sorted({tip, published} - {""}),
+        "--",
+        ".harness.toml",
+    )
+    blobs = sorted({line.split()[3] for line in history.splitlines() if line.startswith(b":")} - {b"0" * 40})
+    if not blobs:
+        raise Unseen("live_history", "No committed project policy was found.")
+    raw = calm_git.look(root, "cat-file", "--batch", data=b"\n".join(blobs) + b"\n")
+    names = set[str]()
+    offset = 0
+    for blob in blobs:
+        end = raw.index(b"\n", offset)
+        identity, kind, size = raw[offset:end].split()
+        if identity != blob or kind != b"blob":
+            raise Unseen("live_history", "An earlier project policy is unreadable.")
+        offset = end + 1 + int(size)
+        table = tomllib.loads(raw[end + 1 : offset].decode()).get(SECTION, {})
+        if table.get("put") and (table.get("on") or table.get("coordination") != "required"):
+            names.add(table.get("on", ""))
+        offset += 1
+    return sorted(names - {""}), "" in names, len(blobs)
+
+
+def coordinated(root: Path, *, repo: str = "") -> bool:
+    if workspace_policy.load_section(root, SECTION).get("coordination") == "required":
+        return True
+    config = paths.resolve()
+    repo = repo or own_changes.identity(root)
+    private = config.config / "live"
+    history = config.state / "live" / repo[:16]
+    evidence = [private / f"{repo}.{ext}" for ext in ("json", "first", "spent")]
+    evidence.extend(history / name for name in ("coordinated", "participation.json", "decision.json", "publishing.json", "result.json"))
+    for file in evidence:
+        try:
+            file.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        return True
+    return committed_guard(root, "HEAD")
+
+
+def changing_guard(folder: Path) -> bool:
+    part = cast(Row, files.read_state(folder / "participation.json"))
+    return bool(part.get("guard") and not part.get("active"))
 
 
 def plan(root: Path) -> Plan:
@@ -244,11 +362,11 @@ def call(
     stop: Stop | None = None,
     starting: AbstractContextManager[None] | None = None,
 ) -> Said:
-    env = os.environ | {"PATH": f"{Path.home() / '.local/bin'}:{os.environ.get('PATH', '')}", **more}
     began = time.monotonic()
     with log.open("ab") as out:
         start = out.tell()
         with starting or nullcontext():
+            env = os.environ | {"PATH": f"{Path.home() / '.local/bin'}:{os.environ.get('PATH', '')}", **more}
             its = subprocess.Popen(
                 ["/bin/sh", "-c", command], cwd=at, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
             )
@@ -496,7 +614,18 @@ def _mended(bad: Run, since: Mapping[str, _Commit], all_: Collection[str]) -> bo
     return any(bad.key in _MENDS.findall(one.text) for one in since.values()) or any(one.startswith(back) for one in all_)
 
 
-def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: float, by_hand: bool = False, tip: str = "") -> Ready:
+def ready(
+    config: paths.HarnessPaths,
+    root: Path,
+    how: Plan,
+    old: str,
+    now: float,
+    by_hand: bool = False,
+    tip: str = "",
+    *,
+    facts: landing.Said | None = None,
+    guard: str = "",
+) -> Ready:
     tip = tip or _line(root, how)
     if not old or not tip or old == tip:
         return Ready()
@@ -505,7 +634,9 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
     if not _in(root, old, tip):
         return Ready(waits=(f"What is live, {old[:9]}, isn't on the main line, so a new version would take something back.",))
     since = between(root, old, tip)
-    said, missing = _said(config, root, old, since, now, tip, how)
+    said, missing = _said(config, root, old, since, now, tip, how, facts)
+    if guard and (by_hand or guard not in said or said[guard].state != who_read.YES or not said[guard].words):
+        raise Unseen("live_guard", "The exact guard change needs a positive independent reading.")
     taken = by_hand or how.read == LANDED
     waits, good = dict[str, None](), set[str]()
     for id_, one in since.items():
@@ -532,18 +663,18 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
         what = "is worse and still live" if last.new == old else "went back, and it is in what comes next"
         waits = {f"{last.new[:9]} {what}. That goes on with a commit that says `Mends: {last.key}` or takes it back, or by hand.": None} | waits
         commit = ""
-    if commit == tip and all(_aside(how, file) for x in _under(commit, since) for file in since[x].files):
+    if not guard and commit == tip and all(_aside(how, file) for x in _under(commit, since) for file in since[x].files):
         waits["Nobody would notice anything of it, so it goes along with the next version."] = None
         commit = ""
     return Ready(commit, len(since), tuple(waits), tuple(since))
 
 
 def _said(
-    config: paths.HarnessPaths, root: Path, old: str, since: Mapping[str, _Commit], now: float, tip: str, how: Plan
+    config: paths.HarnessPaths, root: Path, old: str, since: Mapping[str, _Commit], now: float, tip: str, how: Plan, facts: landing.Said | None = None
 ) -> tuple[dict[str, who_read.Answer], list[str]]:
     from harness_core import landing
 
-    its = landing.said(config.state, now, since)
+    its = facts or landing.said(config.state, now, since)
     direct = set(calm_git.look(root, "rev-list", "--first-parent", f"{old}..{tip}", how.line, "--").decode().split()) if how.line else set[str]()
     words = its.verdicts(direct) if how.line else its.words
     answers = who_read.answers(config.state, root, [*since], [old], words, now, lets_in=True, answered=its.reads.answered())
@@ -1012,6 +1143,7 @@ class Go:
         self.returning: tuple[Run, str, Look] | None = None
         self.stop = Stop()
         self.started = False
+        self.job: live_route.Job | None = None
 
     def all(self) -> list[Run]:
         from harness_core import live_setup
@@ -1021,9 +1153,19 @@ class Go:
             raise Unseen("live_staging", "Use the complete release at its staging repository.")
         if not live_setup.permitted(self.config, self.root, self.how):
             raise Unseen("live_setup", live_setup.WAIT)
+        if self.job or coordinated(self.root):
+            if not self.job or self.by_hand or self.unseen:
+                raise Unseen("live_route", "A verified project release request is required.")
+            prior = next((x for x in reversed(runs(self.config, self.root)) if x.state == ASKS), None)
+            if prior and not prior.yes and prior.new == self.job.project.tip:
+                _hears(self.config, self.root, desk.world(self.config.state, threads.machine()), prior)
+            self.started = True
+            return [one] if (one := self.one()) else []
         done = list[Run]()
         try:
             with files.exclusive_lock(self.folder / "one.lock", timeout_s=0):
+                if coordinated(self.root):
+                    raise Unseen("live_route", "A project release was prepared while this command was starting.")
                 self.started = True
                 self._broken_off()
                 while one := self.one():
@@ -1039,6 +1181,21 @@ class Go:
             if exc.code != "state_lock_busy":
                 raise
         return done
+
+    def follow(self, receipt: Row) -> Run:
+        current = _current(runs(self.config, self.root))
+        if not self.job or not current or (current.id, current.old, current.new) != (receipt["id"], receipt["old"], receipt["new"]):
+            raise Unseen("live_wait", "The recorded executor must confirm the earlier release before following up.")
+        now = self._now_live(current)
+        if not now or current.new not in now.places.values():
+            raise Unseen("live_wait", "Cannot confirm the running release for follow-up.")
+        self.job.allow(current.old, current.id, "start")
+        _observe(self.config, self.root, self.how, current, now, locked=True)
+        if not self._later(time.time()):
+            self._come_back(now)
+            if self.returning:
+                self._catch_up(*self.returning)
+        return next(one for one in reversed(runs(self.config, self.root)) if one.id == current.id)
 
     def _broken_off(self) -> None:
         for one in runs(self.config, self.root):
@@ -1086,6 +1243,8 @@ class Go:
         self.started = False
         try:
             with files.exclusive_lock(self.folder / _NEXT_LOCK, timeout_s=0):
+                if changing_guard(self.folder):
+                    return None
                 self.started = True
                 if not (one := coming(self.config, self.root, self.how, time.time())):
                     return None
@@ -1165,11 +1324,12 @@ class Go:
             and not self.by_hand
             and not asked
             and not any(x.state in NEXT for x in all_)
+            and not (self.job and self.job.project.guard)
             and _line(self.root, self.how) == current.new
         ):
             return None
         follows = self._follows(old.commit)
-        found = ready(self.config, self.root, self.how, old.commit, now, self.by_hand)
+        found = self.job.check(old) if self.job else ready(self.config, self.root, self.how, old.commit, now, self.by_hand)
         if asked and not self.by_hand and self._still(asked, found):
             found = found._replace(commit=asked.new)
         its = {found.commit} if self.by_hand or not found.commit else {*between(self.root, old.commit, found.commit)}
@@ -1180,6 +1340,8 @@ class Go:
             (self.folder / _LOOKED).unlink(missing_ok=True)
         if not found.commit:
             return None
+        if self.job and found.commit != self.job.project.tip:
+            raise Unseen("live_candidate", "The prepared candidate changed.")
         if current and found.commit == current.new and (current.new in old.places.values() or self.how.put == _RELEASE_PUT):
             return None
         if asked and asked.new != found.commit:
@@ -1377,7 +1539,14 @@ class Go:
         def late() -> None:
             self._says(one, f"It has been going out for {LATE_S // 60} minutes and doesn't run yet. {self._last(one)}")
 
-        said = call(self.how.put, self.root, env, self.how.limit_s, self._log(one), late, leaves=True)
+        starting = self.job.start(one, env) if self.job else None
+        try:
+            said = call(self.how.put, self.root, env, self.how.limit_s, self._log(one), late, leaves=True, starting=starting)
+        except Unseen as exc:
+            self._stays(one, [exc.said])
+            return
+        if self.job:
+            self.job.code = said.code
         if one.batch and said.code == 0:
             _record_delivery(self.config, self.root, one)
         wait = max(30.0, min(LATE_S, LATE_S - (self.clock() - began))) if said.code == 0 else 0
@@ -1725,9 +1894,10 @@ def look(state: Path, world: desk.World, now: float) -> None:
             if (how := _goes_live(root)) and live_setup.permitted(config, root, how, world):
                 since = live_pair.since(root, how, ids, world, now) if how.staging is True or how.via else now
                 landing.begins(config, root, since)
-                if mine(config, how):
-                    if how.put:
-                        due(config, root, how, world, now)
+                ours = mine(config, how)
+                if how.put and (world.now((desk.PART, ids[root]))[0] == world.here if coordinated(root, repo=ids[root]) else ours):
+                    due(config, root, how, world, now)
+                if ours:
                     landing.due(config, root, now)
 
 

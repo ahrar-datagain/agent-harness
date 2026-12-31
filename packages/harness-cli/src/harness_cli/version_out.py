@@ -24,6 +24,7 @@ from harness_core import (
     calm_git,
     files,
     leak,
+    live_route,
     machines,
     neighbours,
     paths,
@@ -84,6 +85,26 @@ def everywhere(config: paths.HarnessPaths) -> list[Place]:
             found.setdefault(f"{row['ssh']} {there.shell}", Place(name, there.reach, there.shell, there.python))
     names: dict[str, int] = {}
     return [one._replace(name=f"{one.name}-{at}") if names.setdefault(one.name, at) < at else one for at, one in enumerate(found.values())]
+
+
+def destinations(config: paths.HarnessPaths, places: list[Place] | None = None) -> dict[str, str]:
+    chosen = everywhere(config) if places is None else places
+    here = neighbours.name_here(config.state)
+    known = machines.load(config) | machines.load(config, "helpers")
+    for place in chosen:
+        if not place.reach:
+            valid = place.name == here
+        elif place.name not in known:
+            valid = False
+        else:
+            remote = machines.reach(known[place.name])
+            valid = (remote.reach, remote.shell, remote.python) == (place.reach, place.shell, place.python)
+        if not valid:
+            raise releases.Unseen("live_target", "A release destination has changed.")
+    result = {place.name: _target(place) for place in chosen}
+    if not here or len(result) != len(chosen) or len(chosen) != len(known) + 1:
+        raise releases.Unseen("live_target", "Release destinations are ambiguous.")
+    return result
 
 
 def _transfer(
@@ -161,8 +182,10 @@ def _last(said: bytes) -> str:
     return threads.one_line(lines[-1], 200) if lines else ""
 
 
-def all_(config: paths.HarnessPaths, words: Sequence[str], limit_s: float, package: bytes = b"", only: str = "") -> dict[str, Said]:
-    those = [one for one in everywhere(config) if only in ("", one.name)]
+def all_(
+    config: paths.HarnessPaths, words: Sequence[str], limit_s: float, package: bytes = b"", only: str = "", *, verified: list[Place] | None = None
+) -> dict[str, Said]:
+    those = [one for one in (everywhere(config) if verified is None else verified) if only in ("", one.name)]
     if not those:
         raise Stopped(f"No machine is called {only}.")
 
@@ -401,13 +424,32 @@ def _started(last: Path, place: str) -> Row:
 
 
 def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *, sends: bool = True, if_still: str | None = None, after: str = "") -> int:
+    if not sends or (if_still is None and os.environ.get("HARNESS_LIVE_JOB")):
+        return _put(config, root, commit, place, sends, if_still, after)
+    folder = releases.store(config, root).parent
+    pending = folder / "direct.json"
+    with files.exclusive_lock(folder / "decision.lock"):
+        if releases.changing_guard(folder) or (if_still is None and releases.coordinated(root)) or pending.exists():
+            print("A project release is required or another publication is unresolved.")
+            return 1
+        files.atomic_write(pending, json.dumps({"commit": commit}).encode(), replace=False)
+    try:
+        return _put(config, root, commit, place, sends, if_still, after)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def _put(config: paths.HarnessPaths, root: Path, commit: str, place: str, sends: bool, if_still: str | None, after: str) -> int:
     stays.load("harness_core", "harness_cli")
     store = _store(config)
     at = files.ensure_private_dir(store / commit[:12], base=config.state)
     last, kept = store / "last.json", at / _PACKAGE
     pull = pulls_ask.VersionPull(at / f"{commit}.pr", f"{BRANCHES}{commit[:12]}")
     accept = _kept(store / "accepted.json").get(commit, "")
+    routed = sends and if_still is None and (bool(os.environ.get("HARNESS_LIVE_JOB")) or releases.coordinated(root))
     try:
+        if routed and (place or not os.environ.get("HARNESS_LIVE_JOB")):
+            raise Stopped("Use the coordinated project release.")
         live = _commit(root, "refs/remotes/origin/main")
         if after and not if_still:
             raise Stopped("The expected installation is missing.")
@@ -420,6 +462,17 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
             raise Stopped(f"{place} alone gets only what is live already, and its package is here no more.")
         if not kept.is_file():
             files.atomic_write(kept, _checked(root, commit, live if live != commit else _commit(root, f"{commit}^"), at, accept))
+        if routed:
+            base = os.environ.get("LIVE", "")
+            if not base or live not in (base, commit):
+                raise Stopped("The published base changed.")
+            _released(root, commit, base, _kept(store / "accepted.json").get(commit, ""))
+            if live != commit:
+                view = ["gh", "repo", "view", "--json", "nameWithOwner,viewerPermission", "--jq", "[.nameWithOwner,.viewerPermission]|@tsv"]
+                name, _, access = _does(view, root, _calm(), ASK_S).strip().partition("\t")
+                if access not in ("ADMIN", "MAINTAIN", "WRITE") or not pulls_ask.VersionPull(pull.attempt, pull.branch, name.lower()).same_origin(root):
+                    raise Stopped("Publication access is unconfirmed.")
+            live_route.publishing(root, commit, "publish", destinations(config))
         if sends and live != commit and not place:
             _published(root, live, commit, pull)
     except (Stopped, Nobody, HarnessError, subprocess.TimeoutExpired) as exc:
@@ -448,8 +501,18 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *,
             return 1
         action = ["take-if", if_still]
     batch = os.environ.get("HARNESS_LIVE_BATCH", "") if not place else ""
+    verified = None
+    if routed:
+        try:
+            if _commit(root, "refs/remotes/origin/main") != commit:
+                raise Stopped("The published revision changed.")
+            verified = everywhere(config)
+            live_route.publishing(root, commit, "distribute", destinations(config, verified))
+        except HarnessError, Stopped:
+            print("Release authority or destinations changed. Distribution stopped.")
+            return 1
     prior = _kept(last) if batch else _started(last, place)
-    said = all_(config, [*action, commit, "", *there], TAKE_S, package, only=place)
+    said = all_(config, [*action, commit, "", *there], TAKE_S, package, only=place, verified=verified)
     now = {k: v._asdict() for k, v in said.items()}
     before = _kept(last)
     if if_still is not None and (before.get("commit"), before.get("was")) != (commit, if_still):
