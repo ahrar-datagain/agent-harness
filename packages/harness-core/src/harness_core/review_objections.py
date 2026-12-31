@@ -1,12 +1,16 @@
 import json
+import os
 import re
+import sqlite3
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from secrets import token_hex
-from typing import Final
+from typing import Final, NamedTuple, cast
 
 from harness_core import (
+    actor,
     desk,
     handed,
     kept_messages,
@@ -19,9 +23,11 @@ from harness_core import (
     review_pending,
     review_repairs,
     review_successor,
+    t3_runs,
     threads,
     who_hears,
 )
+from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import digest, join
 from harness_core.places_files import Stays
@@ -260,6 +266,336 @@ def answer(state: Path, request: Row) -> Row:
     return {**reply, "delivery": request["stamp"]}
 
 
+_P: Final = "orchestration_v2_projection_"
+_RUNS: Final = _P + "runs"
+_ACTORS: Final = _P + "provider_threads"
+_ITEMS: Final = _P + "turn_items"
+_ATTEMPTS: Final = _P + "run_attempts"
+_NODES: Final = _P + "nodes"
+_SCOPES: Final = _P + "checkpoint_scopes"
+_EFFECTS: Final = {
+    _ITEMS: ("run_id", "node_id"),
+    _P + "messages": ("run_id", "node_id"),
+    _P + "provider_turns": ("run_attempt_id", "node_id"),
+    _P + "checkpoints": ("run_id", "node_id"),
+    _P + "context_handoffs": ("target_run_id",),
+    _P + "context_transfers": ("target_run_id",),
+    _NODES: ("parent_node_id",),
+    _SCOPES: ("parent_scope_id",),
+}
+_EVIDENCE: Final = {
+    _ACTORS: "thread_id provider_thread_id provider_instance_id driver owner_node_id status updated_at payload_json",
+    _RUNS: "thread_id run_id ordinal provider provider_instance_id provider_thread_id status requested_at completed_at payload_json",
+    _ITEMS: "thread_id run_id node_id provider_thread_id provider_turn_id parent_item_id turn_item_id ordinal type status updated_at payload_json",
+    _ATTEMPTS: "thread_id run_id attempt_id attempt_ordinal root_node_id provider provider_instance_id provider_thread_id provider_turn_id status payload_json",
+    _NODES: "thread_id run_id node_id root_node_id parent_node_id kind provider_thread_id provider_turn_id runtime_request_id checkpoint_scope_id status started_at completed_at payload_json",
+    _SCOPES: "thread_id run_id node_id scope_id parent_scope_id provider_thread_id kind ordinal_within_parent advances_app_run_count created_at payload_json",
+    _P + "runtime_requests": "thread_id node_id",
+    _P + "subagents": "thread_id run_id parent_node_id",
+    _P + "plans": "thread_id run_id node_id",
+}
+_COLUMNS: Final = {
+    **{table: dict.fromkeys(fields, "TEXT") for table, fields in _EFFECTS.items()},
+    **{
+        table: {
+            key: "INTEGER" if key in ("ordinal", "attempt_ordinal", "ordinal_within_parent", "advances_app_run_count") else "TEXT" for key in fields.split()
+        }
+        for table, fields in _EVIDENCE.items()
+    },
+}
+_INDEXES: Final = {
+    _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
+    _ITEMS + "_thread_type_idx": ("thread_id", "type", "status"),
+    _ATTEMPTS + "_run_ordinal_idx": ("run_id", "attempt_ordinal"),
+    _NODES + "_thread_run_idx": ("thread_id", "run_id"),
+    _SCOPES + "_thread_idx": ("thread_id",),
+    _P + "plans_thread_idx": ("thread_id",),
+}
+_NATIVE: Final = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId') END"
+
+
+def _unique(pairs: list[tuple[str, object]]) -> Row:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def _payload(row: sqlite3.Row) -> Row:
+    data: object = json.loads(row["payload_json"], object_pairs_hook=_unique)
+    if not isinstance(data, dict):
+        raise ValueError
+    return cast(Row, data)
+
+
+def _when(stamp: str) -> datetime:
+    when = datetime.fromisoformat(stamp)
+    if when.utcoffset() is None:
+        raise ValueError
+    return when
+
+
+_RUN_IDS: Final = ("id", "threadId", "providerInstanceId", "providerThreadId", "activeAttemptId", "rootNodeId", "userMessageId")
+_RUN_FIELDS: Final = {
+    *_RUN_IDS,
+    "ordinal",
+    "status",
+    "modelSelection",
+    "queuePosition",
+    "requestedAt",
+    "startedAt",
+    "completedAt",
+    "checkpointId",
+    "contextHandoffId",
+}
+
+
+def _selection(model: Row, instance: str) -> bool:
+    if model.keys() - {"instanceId", "model", "options"} or model["instanceId"] != instance or not isinstance(model["model"], str) or not model["model"]:
+        return False
+    options: list[Row] = model.get("options", [])
+    return (
+        type(options) is list
+        and all(
+            type(o) is dict and o.keys() == {"id", "value"} and isinstance(o["id"], str) and o["id"] and type(o["value"]) in (bool, str, int) for o in options
+        )
+        and len({o["id"] for o in options}) == len(options)
+    )
+
+
+def _run(row: sqlite3.Row) -> Row:
+    data = _payload(row)
+    if not all(isinstance(data[k], str) and data[k].strip() for k in _RUN_IDS):
+        raise ValueError
+    if (
+        type(data["ordinal"]) is not int
+        or data["ordinal"] < 1
+        or type(data["modelSelection"]) is not dict
+        or not _selection(cast(Row, data["modelSelection"]), data["providerInstanceId"])
+    ):
+        raise ValueError
+    expected = dict(
+        id=row["run_id"],
+        threadId=row["thread_id"],
+        ordinal=row["ordinal"],
+        status=row["status"],
+        providerInstanceId=row["provider_instance_id"],
+        providerThreadId=row["provider_thread_id"],
+        requestedAt=row["requested_at"],
+        completedAt=row["completed_at"],
+    )
+    if not expected.items() <= data.items() or row["provider"] != data["providerInstanceId"]:
+        raise ValueError
+    return data
+
+
+def _unstarted(row: sqlite3.Row, attempt: sqlite3.Row, node: sqlite3.Row, scope: sqlite3.Row) -> bool:
+    run = _run(row)
+    if run.keys() != _RUN_FIELDS or run["status"] != "cancelled" or any(run[key] is not None for key in ("checkpointId", "startedAt", "contextHandoffId")):
+        return False
+    queue = run["queuePosition"]
+    if queue is not None and (type(queue) is not int or queue < 0):
+        return False
+    end = run["completedAt"]
+    if _when(run["requestedAt"]) > _when(end):
+        return False
+    root, provider = run["rootNodeId"], run["providerThreadId"]
+    for part in (attempt, scope):
+        if (part["run_id"], part["thread_id"], part["provider_thread_id"]) != (run["id"], run["threadId"], provider):
+            return False
+    common = dict(runId=run["id"], providerThreadId=provider)
+    stopped = dict(**common, rootNodeId=root, status="cancelled", providerTurnId=None, startedAt=None, completedAt=end)
+    a, n, s = _payload(attempt), _payload(node), _payload(scope)
+    return (
+        attempt["attempt_id"] == run["activeAttemptId"]
+        and attempt["root_node_id"] == root
+        and attempt["attempt_ordinal"] == 1
+        and attempt["provider"] == attempt["provider_instance_id"] == run["providerInstanceId"]
+        and attempt["provider_turn_id"] is None
+        and attempt["status"] == "cancelled"
+        and type(a["attemptOrdinal"]) is int
+        and a == dict(**stopped, id=run["activeAttemptId"], attemptOrdinal=1, reason="initial", providerInstanceId=run["providerInstanceId"])
+        and node["run_id"] == run["id"]
+        and node["thread_id"] == run["threadId"]
+        and node["provider_thread_id"] in (None, provider)
+        and node["node_id"] == node["root_node_id"] == scope["node_id"] == root
+        and node["status"] == "cancelled"
+        and node["kind"] == "root_turn"
+        and node["completed_at"] == end
+        and node["checkpoint_scope_id"] in (None, scope["scope_id"])
+        and all(node[k] is None for k in ("parent_node_id", "provider_turn_id", "runtime_request_id", "started_at"))
+        and n["countsForRun"] is True
+        and n
+        == dict(
+            **stopped,
+            id=root,
+            threadId=run["threadId"],
+            parentNodeId=None,
+            kind="root_turn",
+            countsForRun=True,
+            nativeItemRef=None,
+            runtimeRequestId=None,
+            checkpointScopeId=scope["scope_id"],
+        )
+        and bool(scope["scope_id"])
+        and scope["parent_scope_id"] is None
+        and scope["kind"] == "root_run"
+        and scope["ordinal_within_parent"] == 0
+        and scope["advances_app_run_count"] == 1
+        and _when(run["requestedAt"]) <= _when(scope["created_at"]) <= _when(end)
+        and type(s["ordinalWithinParent"]) is int
+        and s["advancesAppRunCount"] is True
+        and isinstance(s["cwd"], str)
+        and bool(s["cwd"])
+        and s
+        == dict(
+            **common,
+            id=scope["scope_id"],
+            threadId=run["threadId"],
+            nodeId=root,
+            parentScopeId=None,
+            kind="root_run",
+            ordinalWithinParent=0,
+            advancesAppRunCount=True,
+            cwd=s["cwd"],
+            createdAt=scope["created_at"],
+        )
+    )
+
+
+def _rows(db: sqlite3.Connection, table: str, where: str, *values: object) -> list[sqlite3.Row]:
+    return db.execute(f"SELECT {', '.join(_COLUMNS[table])} FROM {table} WHERE {where}", values).fetchall()
+
+
+def _unused(db: sqlite3.Connection, thread: str, later: list[sqlite3.Row]) -> list[sqlite3.Row]:
+    ids = json.dumps([r["run_id"] for r in later])
+    selected = "run_id IN (SELECT value FROM json_each(?))"
+    attempts = _rows(db, _ATTEMPTS, selected, ids)
+    nodes = _rows(db, _NODES, "thread_id=? AND " + selected, thread, ids)
+    roots = json.dumps([n["node_id"] for n in nodes])
+    scopes = _rows(db, _SCOPES, "thread_id=? AND (" + selected + " OR node_id IN (SELECT value FROM json_each(?)))", thread, ids, roots)
+    if len(later) != len(attempts) or len(later) != len(nodes) or len(later) != len(scopes):
+        raise ValueError
+    by_attempt = {r["run_id"]: r for r in attempts}
+    by_node = {r["run_id"]: r for r in nodes}
+    by_scope = {r["run_id"]: r for r in scopes}
+    evidence: list[sqlite3.Row] = []
+    for run in later:
+        key = run["run_id"]
+        parts = by_attempt[key], by_node[key], by_scope[key]
+        if not _unstarted(run, *parts):
+            raise ValueError
+        evidence.extend(parts)
+    probes = {"run_id": 1, "target_run_id": 1, "run_attempt_id": 2, "node_id": 3, "parent_node_id": 3, "parent_scope_id": 4}
+    linked = [
+        f"SELECT 1 FROM {table} WHERE {field} IN (SELECT value FROM json_each(?{probes[field]}))" for table, fields in _EFFECTS.items() for field in fields
+    ]
+    linked.extend(
+        (
+            f"SELECT 1 FROM {_P}plans WHERE thread_id=?5 AND (run_id IN (SELECT value FROM json_each(?1)) OR node_id IN (SELECT value FROM json_each(?3)))",
+            f"SELECT 1 FROM {_P}runtime_requests WHERE thread_id=?5 AND node_id IN (SELECT value FROM json_each(?3))",
+            f"SELECT 1 FROM {_P}subagents WHERE thread_id=?5 AND (run_id IN (SELECT value FROM json_each(?1)) OR parent_node_id IN (SELECT value FROM json_each(?3)))",
+        )
+    )
+    args = (
+        ids,
+        json.dumps([a["attempt_id"] for a in attempts]),
+        roots,
+        json.dumps([s["scope_id"] for s in scopes]),
+        thread,
+    )
+    if db.execute(" UNION ALL ".join(linked) + " LIMIT 1", args).fetchone():
+        raise ValueError
+    return evidence
+
+
+_PROVIDER_FIELDS: Final = frozenset(
+    (
+        "id driver providerInstanceId providerSessionId appThreadId ownerNodeId nativeThreadRef nativeConversationHeadRef status "
+        "firstRunOrdinal lastRunOrdinal handoffIds forkedFrom pendingBackgroundTasks rollbackKeptBackgroundWork contextUsage nativeMetadata goal createdAt updatedAt"
+    ).split()
+)
+_SHELL_FIELDS: Final = frozenset(
+    (
+        "id threadId runId nodeId providerThreadId providerTurnId nativeItemRef parentItemId ordinal status title startedAt completedAt updatedAt "
+        "toolSurface toolIcon toolSource type input savedOutputPath description output outputOmitted outputIndicatesFailure monitor completionWake"
+    ).split()
+)
+
+
+def _paired(provider: sqlite3.Row, native: str, run: Row) -> bool:
+    who = _payload(provider)
+    return (
+        who.keys() <= _PROVIDER_FIELDS
+        and who["appThreadId"] == provider["thread_id"] == run["threadId"]
+        and who["ownerNodeId"] is provider["owner_node_id"] is None
+        and who["id"] == provider["provider_thread_id"] == run["providerThreadId"]
+        and who["providerInstanceId"] == provider["provider_instance_id"] == run["providerInstanceId"]
+        and who["driver"] == "codex"
+        and who["nativeThreadRef"] == dict(driver="codex", nativeId=native, strength="strong")
+        and who["status"] == provider["status"]
+        and who["status"] in ("idle", "active")
+    )
+
+
+def _live(shell: sqlite3.Row, run: Row) -> bool:
+    item = _payload(shell)
+    return (
+        _RUN_FIELDS <= run.keys() <= _RUN_FIELDS | {"workStartedAt"}
+        and run["status"] == "running"
+        and run["queuePosition"] is None
+        and run["completedAt"] is None
+        and _when(run["requestedAt"]) <= _when(run["startedAt"])
+        and ("workStartedAt" not in run or _when(run["requestedAt"]) <= _when(run["workStartedAt"]))
+        and item.keys() <= _SHELL_FIELDS
+        and item["status"] == shell["status"] == "running"
+        and item["completedAt"] is None
+        and item["threadId"] == run["threadId"]
+        and item["runId"] == shell["run_id"] == run["id"]
+        and item["providerThreadId"] == shell["provider_thread_id"] == run["providerThreadId"]
+        and item["providerTurnId"] == shell["provider_turn_id"]
+        and item["parentItemId"] == shell["parent_item_id"]
+        and item["nodeId"] == shell["node_id"]
+        and item["type"] == shell["type"]
+        and item["id"] == shell["turn_item_id"]
+        and isinstance(item["id"], str)
+        and bool(item["id"].strip())
+        and isinstance(item["input"], str)
+        and review_successor.command_words(item["input"]) == ["harness", *sys.argv[1:]]
+        and sys.argv[1:3] == ["desk", _ACTION]
+    )
+
+
+class _Proof(NamedTuple):
+    command: str
+    records: tuple[sqlite3.Row, ...]
+
+
+def _origin(mine: Address) -> _Proof | None:
+    native = os.getenv("CODEX_THREAD_ID")
+    if not native or not native.strip() or actor.is_native_child() or mine != desk.me():
+        return None
+    thread = mine[1]
+    try:
+        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_valid", "json_extract")) as db:
+            db.row_factory = sqlite3.Row
+            (provider,) = _rows(db, _ACTORS, f"driver='codex' AND {_NATIVE} IS NOT NULL AND {_NATIVE}=? LIMIT 2", native)
+            (active,) = _rows(db, _RUNS, "thread_id=? AND status NOT IN ('completed','failed','cancelled','interrupted','rolled_back') LIMIT 2", thread)
+            (shell,) = _rows(
+                db, _ITEMS, "thread_id=? AND type='command_execution' AND status NOT IN ('completed','failed','cancelled','interrupted') LIMIT 2", thread
+            )
+            run = _run(active)
+            if not _paired(provider, native, run) or not _live(shell, run):
+                return None
+            head, *later = _rows(db, _RUNS, "thread_id=? AND ordinal>=? ORDER BY ordinal", thread, active["ordinal"])
+            if head != active or any(r["ordinal"] != active["ordinal"] + i for i, r in enumerate(later, 1)):
+                return None
+            parts = _unused(db, thread, later) if later else []
+            return _Proof(shell["turn_item_id"], (provider, active, shell, *later, *parts))
+    except HarnessError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, OverflowError, RecursionError:
+        return None
+
+
 def decide(state: Path, mine: Address, origin: str, writer: str, tip: str, order: str, ids: list[str], issue: str, allow: str) -> Row:
     from harness_core import fresh_readers
 
@@ -293,26 +629,26 @@ def decide(state: Path, mine: Address, origin: str, writer: str, tip: str, order
     if not issue and not allow:
         return scope
     action = _ISSUE if issue else _ALLOW
-    command = review_successor.command_origin(mine, _ACTION)
-    if not command or ["harness", *sys.argv[1:]] != _args(scope, action) or (issue or allow) != digest(scope):
+    proof = _origin(mine)
+    if not proof or ["harness", *sys.argv[1:]] != _args(scope, action) or (issue or allow) != digest(scope):
         raise denied
     if issue:
         if mine != captain or not _ask(state, lead[0], "authority", scope=scope).get("authority") or not _ready(state, scope):
             raise denied
         checked = fresh_readers.reserved_review(state, tip)
-        if not checked or review_successor.command_origin(mine, _ACTION) != command:
+        if not checked or _origin(mine) != proof:
             raise denied
         go, hand = checked
         if KEY in hand.next or _current(go.its, hand) != scope:
             raise denied
-        record = {"scope": scope, "command": command}
+        record = {"scope": scope, "command": proof.command}
         if not go.save_place(hand, {**hand.next, KEY: record}, WAIT, go.now):
             raise denied
     else:
         authority = _authority(state, scope)
-        if mine != lead or not authority or review_successor.command_origin(mine, _ACTION) != command:
+        if mine != lead or not authority or _origin(mine) != proof:
             raise denied
-        record = {"authority": authority, "command": command}
+        record = {"authority": authority, "command": proof.command}
         with readings.writing(state) as db:
             if not db.execute("INSERT OR IGNORE INTO kept(name,at,said) VALUES(?,?,?)", (_PREFIX + digest(scope), time.time(), json.dumps(record))).rowcount:
                 raise denied
