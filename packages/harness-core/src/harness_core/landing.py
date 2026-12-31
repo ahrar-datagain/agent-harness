@@ -239,7 +239,7 @@ def _returns(
                         or not order.at <= order.began <= past.completed
                         or old.ended >= order.handed
                         or reads.stopped(world.now(old.lead), old.unit)
-                        or not 0 < len(points) < len(numbers)
+                        or not points
                         or len(set(numbers)) != len(numbers)
                         or any(source != old.id or weight not in readings.ALL_WEIGHTS or weight == "LOW" for source, weight in points)
                     ):
@@ -294,13 +294,22 @@ def _linked(state: Path, reads: readings.Known, words: Sequence[who_read.Word], 
 
         returns = _returns(reads, words, current, required, {(r.writer[0], r.id) for _, r in pending})
         marked = {(m, row["id"]): row["mends"] for m, (_, data) in world.readings.items() for row in data.get("returns", ()) if row["mends"]}
-        mixed = {key: marked[key] for key in returns.keys() & marked.keys() if any(source == "unlinked" for _, source, _ in marked[key])}
-        independent = set[tuple[str, str]]()
-        if mixed:
+        across_units = {
+            key: marked[key]
+            for _, order in pending
+            if (key := (order.writer[0], order.id)) in returns and key in marked
+            if (first := by_id.get(order.reader[1].removeprefix(readings.OURS))) and first.unit != order.unit
+        }
+        independent: set[tuple[str, str]] | None = None
+        if across_units:
             from harness_core import review_repairs
 
-            with suppress(*readings.broken()):
-                independent = review_repairs.separate(state, reads)
+            with suppress(*readings.broken(), AttributeError):
+                owner, part = next(iter(older.parts(state, world).items()), ("", dict[str, Any]()))
+                board = part.get("board", {})
+                current_board = owner not in missing and (owner == world.here or 0 <= world.at - world.listed.get(owner, 0) < neighbours.SILENT_S)
+                if current_board and board.get("list") and board.get("turn", 0) > 0 and not part.get("trouble"):
+                    independent = review_repairs.separate(state, reads)
         found = dict[_Approval, _Marks]()
         for x, r in pending:
             machine, thread = r.reader
@@ -315,9 +324,10 @@ def _linked(state: Path, reads: readings.Known, words: Sequence[who_read.Word], 
             if r.round != len(before) + 1 or not confirmed(r):
                 continue
             marks, verified = returns.get((writer, r.id), ((), frozenset[str]()))
-            if links := mixed.get((writer, r.id)):
+            if links := across_units.get((writer, r.id)):
                 if (
-                    x.ticket != r.ticket
+                    independent is None
+                    or x.ticket != r.ticket
                     or x.said != r.handed
                     or world.newest.get((x.sender, x.unit)) != x
                     or world.dealt(x)
