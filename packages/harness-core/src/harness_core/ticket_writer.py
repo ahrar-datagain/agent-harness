@@ -4,6 +4,7 @@ import re
 import sys
 import time
 import uuid
+from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from difflib import SequenceMatcher
@@ -271,6 +272,9 @@ class Run:
         who = self.working(facts)
         who |= {key: its for key, its in self.starts.who().items() if key not in who}
         self.back(who)
+        self.starts.refresh_notices(
+            {key: repos for key, its in facts.items() if not its.unseen and not its.unconfirmed_writer and (repos := ticket_facts.places(self.world, its))}
+        )
         self.place["repos_of"] = ticket_starts.leaves(self.kept)
         self.starts.goes(facts, pauses.keys())
         if not only:
@@ -349,19 +353,27 @@ class Run:
                 late.setdefault(key.rpartition("-")[0] or key, []).append(key)
         local: dict[str, list[str]] = self.place.setdefault("told", {})
         questions: dict[str, desk.Question] = {}
+        corrections: dict[str, set[str]] = {}
+        fallback = _fallbacks(self.world) if local and late else {}
+        if late:
+            self.starts.refresh_notices()
         for group in late.values():
             group.sort()
         for project in {*late, *local}:
             keys = late.get(project, [])
-            if keys == local.get(project, []):
+            same = keys == local.get(project, [])
+            if same and project not in fallback:
                 continue
-            why = (
-                f"For more than an hour what happens hasn't reached {', '.join(keys[:5])}{f' and {len(keys) - 5} more' * (len(keys) > 5)}: {kept[keys[0]].get('why', '')}"
-                if keys
-                else ""
-            )
             repos = {repo for key in keys for repo in self.kept.get(key, {}).get("repos") or kept[key].get("repos", ())}
-            lead = who_hears.belongs(self.world, repos or (self.starts.notice_repos(project) if keys else ()))
+            if keys and not repos:
+                repos.update(self.starts.notice_repos(project))
+            lead = who_hears.belongs(self.world, repos)
+            prefix = f"For more than an hour what happens hasn't reached {', '.join(keys[:5])}{f' and {len(keys) - 5} more' * (len(keys) > 5)}: "
+            if same:
+                if lead != desk.HARNESS and fallback[project].text.startswith(prefix):
+                    corrections[project] = repos
+                continue
+            why = f"{prefix}{kept[keys[0]].get('why', '')}" if keys else ""
             questions[f"{PART}:{project}"] = desk.Question(lead, f"TICKETS {project}", desk.STUCK, why[: desk.LETTERS])
         here = bool(self.world.here) and self.world.here == threads.machine()
         changed = bool(questions) and here
@@ -371,9 +383,38 @@ class Run:
         receipt = neighbours_list.digest(local)
         if changed or self.place.get("shared", neighbours_list.digest({})) != receipt:
             self.place["shared"] = ""
-        self.save(_PLACE)
+        if here and corrections:
+            self._save_alerts(fallback, corrections)
+        else:
+            self.save(_PLACE)
         if self.place.get("shared") == "" and here and desk.request_share(self.state, self.now):
             self.place["shared"] = receipt
+            self.save(_PLACE)
+
+    def _save_alerts(self, before: Mapping[str, desk.Ask], projects: Mapping[str, set[str]]) -> None:
+        with desk.writing(self.state) as db:
+            current = desk.world(self.state, self.world.here)
+            worlds = self.world, current
+            open_ = _fallbacks(current)
+            rows: list[tuple[str, str]] = []
+            for project, repos in projects.items():
+                one = before[project]
+                if open_.get(project) != one or current.now(one.lead) != self.world.now(one.lead):
+                    continue
+                lead = who_hears.belongs(self.world, repos)
+                if len({world.now((desk.PART, repo)) for world in worlds for repo in repos}) != 1:
+                    continue
+                target = one._replace(lead=lead)
+                owner = self.world.now(lead)
+                if all((hears := world.hears(target)).whom == owner and hears.how != who_hears.UNKNOWN for world in worlds):
+                    rows.append((one.id, neighbours_list.join(lead)))
+            if rows:
+                db.execute(
+                    """UPDATE desk_asks SET lead = change.value ->> 1 FROM json_each(?) AS change
+                       WHERE desk_asks.id = change.value ->> 0 AND over = 0 AND lead = ?""",
+                    (json.dumps(rows), neighbours_list.join(desk.HARNESS)),
+                )
+                self.place["shared"] = ""
             self.save(_PLACE)
 
     def clean(self, mine: Row, text: str) -> str:
@@ -817,6 +858,30 @@ class Run:
         self.sends(key, mine, {"moves": step["to"]}, ["issue", "move", key, step["name"], *said, "--json"], there)
         mine.pop("sending", None)
         self.save(key)
+
+
+def _fallbacks(world: desk.World) -> dict[str, desk.Ask]:
+    if world.trouble or world.lost or world.unread:
+        return {}
+    found: defaultdict[str, list[desk.Ask]] = defaultdict(list)
+    for one in world.asks:
+        if not one.over and one.sender[1].startswith(f"{PART}:"):
+            found[one.sender[1].partition(":")[2]].append(one)
+    return {
+        project: one
+        for project, items in found.items()
+        if len(items) == 1
+        and (one := items[0]).sender[0] == world.here
+        and one.unit == f"TICKETS {project}"
+        and one.kind == desk.STUCK
+        and one.lead == desk.HARNESS
+        and not one.route
+        and not one.original
+        and world.open(one)
+        and world.mark(one.id).seen < one.at
+        and world.hears(one).how != who_hears.UNKNOWN
+        and not world.read(one)
+    }
 
 
 class There:
