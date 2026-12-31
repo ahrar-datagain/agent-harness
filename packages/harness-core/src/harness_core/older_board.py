@@ -2,12 +2,14 @@ import json
 import re
 import time
 import uuid
+from bisect import bisect_left, insort
 from collections import Counter, defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
-from itertools import batched, chain, count, islice, zip_longest
+from heapq import heappop, heappush, merge
+from itertools import batched, count, groupby, islice, zip_longest
 from typing import Any, Final
 
 from harness_core import (
@@ -92,6 +94,158 @@ class Ticket:
         return [one for one in self.now.values() if not one.done]
 
 
+type _Position = tuple[int, int, str, str]
+type _Location = tuple[str, str, str, str, int]
+
+
+def _location(project: str, one: Fault) -> _Location:
+    return project, one.repo, one.path, one.place, 0 if one.place else one.line // (older.NEAR_LINES + 1)
+
+
+class _Descriptions:
+    def __init__(self) -> None:
+        self.exact = defaultdict[tuple[str, ...], list[_Position]](list)
+        self.terms = defaultdict[int, dict[str, list[_Position]]](dict)
+
+    def update(self, position: _Position, text: str, *, remove: bool = False) -> None:
+        lists = [self.exact[older.spelling(text)]]
+        words = pieces.words(text)
+        if older.required_words(len(words)):
+            by_word = self.terms[len(words)]
+            lists.extend(by_word.setdefault(word, []) for word in words)
+        for rows in lists:
+            if remove:
+                rows.pop(bisect_left(rows, position))
+            else:
+                insort(rows, position)
+
+    def candidates(self, text: str) -> Iterable[_Position]:
+        lists = [self.exact.get(older.spelling(text), [])]
+        words = pieces.words(text)
+        if older.required_words(len(words)):
+            for size, by_word in self.terms.items():
+                needed = older.required_words(min(size, len(words)))
+                may_differ = len(words) - needed
+                rarest = sorted((by_word.get(word, []) for word in words), key=len)
+                lists.extend(rarest[: may_differ + 1])
+        return (position for position, _ in groupby(merge(*lists)))
+
+
+class _Destinations:
+    def __init__(self, tickets: dict[str, Ticket]) -> None:
+        self.tickets = tickets
+        self.order: dict[str, int] = {}
+        self.positions: dict[tuple[str, str], _Position] = {}
+        self.item_order = count()
+        self.copies = defaultdict[str, set[str]](set)
+        self.at = defaultdict[_Location, dict[_Position, str]](dict)
+        self.descriptions: dict[_Location, _Descriptions] = {}
+        self.matches: dict[tuple[_Location, int, str], tuple[Ticket, str]] = {}
+        self.near = defaultdict[_Location, list[tuple[bool, str, _Position]]](list)
+        self.rooms = defaultdict[str, list[str]](list)
+        self.sizes = Counter[str]()
+        self.loose = Counter[str]()
+        self.unsorted: set[str] = set()
+        self.names: dict[tuple[str, str], str] = {}
+        self.refs: dict[tuple[str, str], str] = {}
+        self.used: set[str] = set()
+        for ticket in tickets.values():
+            self.add(ticket)
+
+    def add(self, ticket: Ticket) -> None:
+        key, project, row = ticket.key, ticket.project, ticket.row
+        self.order[key] = len(self.order)
+        ref, name = row.get("ref"), row.get("summary") or ""
+        if ref:
+            self.used.add(ref)
+        if row.get("group") and _REST.match(name):
+            self.unsorted.add(key)
+            self.loose[project] += 1
+        if ticket.shut:
+            return
+        self.names.setdefault((project, name.casefold()), key)
+        if ref:
+            self.refs.setdefault((project, ref), key)
+        for one in ticket.now.values():
+            self.include(ticket, one)
+        if key in self.unsorted and self.sizes[key] < MOST:
+            heappush(self.rooms[project], key)
+
+    def include(self, ticket: Ticket, one: Fault) -> None:
+        key = ticket.key
+        position = self.positions.setdefault((key, one.id), (self.order[key], next(self.item_order), key, one.id))
+        self.copies[one.id].add(key)
+        if one.done:
+            return
+        self.matches.clear()
+        self.sizes[key] += 1
+        location = _location(ticket.project, one)
+        self.at[location][position] = one.what
+        if location in self.descriptions:
+            self.descriptions[location].update(position, one.what)
+        if one.place and ticket.row.get("group"):
+            heappush(self.near[location], (key in self.unsorted, key, position))
+
+    def remove(self, ticket: Ticket, one: Fault, *, moved: bool) -> None:
+        key = ticket.key
+        position = self.positions[key, one.id]
+        if moved:
+            del self.positions[key, one.id]
+            self.copies[one.id].remove(key)
+        if not one.done:
+            self.matches.clear()
+            location = _location(ticket.project, one)
+            del self.at[location][position]
+            if location in self.descriptions:
+                self.descriptions[location].update(position, one.what, remove=True)
+            self.sizes[key] -= 1
+            if key in self.unsorted and self.sizes[key] == MOST - 1:
+                heappush(self.rooms[ticket.project], key)
+
+    def candidates(self, location: _Location, text: str) -> Iterable[_Position]:
+        rows = self.at.get(location)
+        if not rows or len(rows) == 1:
+            return rows or ()
+        if location not in self.descriptions:
+            index = self.descriptions[location] = _Descriptions()
+            for position, what in rows.items():
+                index.update(position, what)
+        return self.descriptions[location].candidates(text)
+
+    def same(self, project: str, one: Fault) -> tuple[Ticket, Fault] | None:
+        if not one.path:
+            return None
+        location = _location(project, one)
+        query = location, 0 if one.place else one.line, one.what
+        if match := self.matches.get(query):
+            ticket, id_ = match
+            return ticket, ticket.now[id_]
+        bucket = location[-1]
+        buckets = (bucket,) if one.place else range(bucket - 1, bucket + 2)
+        groups = (self.candidates((*location[:4], n), one.what) for n in buckets)
+        for _, _, key, id_ in merge(*groups):
+            ticket = self.tickets[key]
+            if older.same(old := ticket.now[id_], one):
+                self.matches[query] = ticket, id_
+                return ticket, old
+        return None
+
+    def like(self, project: str, one: Fault) -> Ticket | None:
+        location = _location(project, one)
+        near = self.near.get(location)
+        while near:
+            _, key, position = near[0]
+            if position in self.at[location]:
+                return self.tickets[key]
+            heappop(near)
+        room = self.rooms.get(project)
+        while room:
+            if self.sizes[room[0]] < MOST:
+                return self.tickets[room[0]]
+            heappop(room)
+        return None
+
+
 def bring(run: ticket_writer.Run, who: Mapping[str, Sequence[Address]]) -> None:
     _Board(run, who).all()
 
@@ -105,6 +259,7 @@ class _Board:
         self.parts = older.parts(run.state, run.world)
         self.projects: list[str] = run.place.get("projects", [])
         self.there: dict[str, Ticket] = {}
+        self._destinations: _Destinations | None = None
         self.on: dict[str, tuple[Ticket, str]] = {}
         self.new: dict[str, Fault] = {}
         self.created: dict[str, str] = {}
@@ -235,7 +390,14 @@ class _Board:
         if ids:
             self.row["off"][key] = sorted({*self.row["off"].get(key, ()), *ids})
 
+    @property
+    def destinations(self) -> _Destinations:
+        if self._destinations is None:
+            self._destinations = _Destinations(self.there)
+        return self._destinations
+
     def begins(self) -> None:
+        self._destinations = None
         self.there = {key: Ticket.of(key, row, self.lines(key).get("items", ()), self.row["open"]) for key, row in self.row["tickets"].items()}
         names: dict[str, list[str]] = self.row["names"]
         used = {old.repo for one in self.there.values() for old in one.now.values()}
@@ -255,6 +417,7 @@ class _Board:
         had: dict[str, float] = self.row["had"]
         self.new.clear()
         took = {key: self.takes(key, word) for key, word in words if key not in had}
+        self._destinations = None
         later: set[str] = set()
         self.mends()
         bad: set[str] = set()
@@ -402,16 +565,20 @@ class _Board:
         if ticket.shut or old.done:
             return set()
         if word.kind == NO:
+            if self._destinations:
+                self._destinations.remove(ticket, old, moved=False)
             ticket.now[id_] = old._replace(done=True, how=NONE, of=self.fault(word).what)
             return {ticket.key}
         to = self.group(ticket.project, word.group, word.cause) if word.group else self.there.get(word.ticket)
         if not to or to.shut:
             return set()
-        if all(one.id != id_ for one in to.open()):
+        places = self.destinations
+        if id_ not in to.now or to.now[id_].done:
             to.now[id_] = old._replace(item="")
-        its = [one for one in self.there.values() if id_ in one.now and one is not to and not one.shut]
+            places.include(to, to.now[id_])
+        its = [self.there[key] for key in places.copies[id_] if key != to.key]
         for one in its:
-            del one.now[id_]
+            places.remove(one, one.now.pop(id_), moved=True)
             one.after.add(to.key)
         self.on |= dict.fromkeys(old.numbers, (to, id_))
         return {to.key, *(one.key for one in its)}
@@ -436,13 +603,13 @@ class _Board:
                     return None if word.base else set()
             if old.how == NONE or one.base in ("", old.base):
                 return set()
-        for ticket in self.there.values():
-            if ticket.project == project and not ticket.shut and (old := next((old for old in ticket.open() if older.same(old, one)), None)):
-                return self.again(ticket, old, one, key if not word.told else "")
+        if same := self.destinations.same(project, one):
+            return self.again(*same, one, key if not word.told else "")
         ticket = self.there.get(word.ticket) or self.there.get(one.piece)
         if not ticket or ticket.shut:
             ticket = self.group(project, word.group, word.cause) if word.group else self.like(project, one)
         ticket.now[one.id] = one
+        self.destinations.include(ticket, one)
         self.on[one.id] = ticket, one.id
         if not word.told:
             self.new[key] = one
@@ -460,24 +627,24 @@ class _Board:
         return {ticket.key}
 
     def like(self, project: str, one: Fault) -> Ticket:
-        mine = [ticket for ticket in self.there.values() if ticket.row["group"] and ticket.project == project]
-        rest = {ticket.key for ticket in mine if _REST.match(ticket.row["summary"])}
-        its = sorted((ticket for ticket in mine if not ticket.shut), key=lambda ticket: (ticket.key in rest, ticket.key))
-        at = one.repo, one.path, one.place
-        near = (ticket for ticket in its if one.place and any((old.repo, old.path, old.place) == at for old in ticket.open()))
-        room = (ticket for ticket in its if ticket.key in rest and len(ticket.open()) < MOST)
-        return next(chain(near, room), None) or self.group(project, f"{REST}, part {len(rest) + 1}" if rest else REST, "")
+        if ticket := self.destinations.like(project, one):
+            return ticket
+        rest = self.destinations.loose[project]
+        return self.group(project, f"{REST}, part {rest + 1}" if rest else REST, "")
 
     def group(self, project: str, name: str, cause: str) -> Ticket:
+        places = self.destinations
         name = older.cut(name, 200)
+        folded = name.casefold()
         for n in count():
-            ref = older.line_id(f"{project}\n{name.casefold()}", n)
-            its = (one for one in self.there.values() if one.project == project and not one.shut)
-            if found := next((one for one in its if one.row["ref"] == ref or one.row["summary"].casefold() == name.casefold()), None):
-                return found
-            if all(one.row["ref"] != ref for one in self.there.values()):
+            ref = older.line_id(f"{project}\n{folded}", n)
+            keys = places.names.get((project, folded)), places.refs.get((project, ref))
+            if match := min((key for key in keys if key), key=places.order.__getitem__, default=None):
+                return self.there[match]
+            if ref not in places.used:
                 row = {"new": True, "project": project, "summary": name, "cause": cause, "ref": ref, "group": True, "category": "todo"}
                 self.there[ref] = Ticket(ref, row, {}, {}, {})
+                places.add(self.there[ref])
                 return self.there[ref]
         raise AssertionError
 
