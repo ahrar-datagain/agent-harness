@@ -697,12 +697,16 @@ def _starts(
             _RUNS: _COLUMNS[_RUNS],
             _ITEMS: _COLUMNS[_ITEMS],
         }
-        with t3_runs.table_reader(columns, {_RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal")}, functions=("json_extract",)) as db:
+        with t3_runs.table_reader(
+            columns, {_RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal")}, functions=("json_extract", "json_valid", "coalesce")
+        ) as db:
             db.row_factory = sqlite3.Row
             people = (who, writer) if writer else (who,)
             available = db.execute(
-                f"""SELECT thread_id,created_at,title FROM {table} WHERE thread_id IN (SELECT value FROM json_each(?))
-                AND archived_at IS NULL AND deleted_at IS NULL AND json_extract(payload_json,'$.handoff.state') IS NULL""",
+                f"""SELECT t.thread_id,t.created_at,t.title FROM {table} t WHERE t.thread_id IN (SELECT value FROM json_each(?))
+                AND t.archived_at IS NULL AND t.deleted_at IS NULL AND json_valid(t.payload_json)
+                AND {threads.OPEN_THREAD} AND json_extract(t.payload_json,'$.settledAt') IS NULL
+                AND json_extract(t.payload_json,'$.handoff') IS NULL""",
                 (json.dumps([p[1] for p in people]),),
             )
             born = {
