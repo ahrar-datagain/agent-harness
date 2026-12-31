@@ -781,6 +781,13 @@ def plain(name: str, said: Row) -> Row:
                 "read": _those(said.get("read", []), _pair),
             }
         if name == THREADS:
+            unread = _list(said["unread"], _texts(120))
+            whose = _whose(said.get("whose", []))
+            warning = "could not read which tickets the threads work on"
+            tickets = _tickets(said.get("tickets", {}), unread=warning in unread)
+            if tickets.get("unavailable") and warning not in unread:
+                unread.insert(0, warning)
+                whose.insert(0, "tickets")
             return {
                 "threads": _table(said["threads"], _id, _thread),
                 "moved": _table(said["moved"], _id, _addresses),
@@ -791,10 +798,10 @@ def plain(name: str, said: Row) -> Row:
                 "still": _table(said.get("still", {}), _id, _still),
                 "told": _table(said.get("told", {}), _addresses, _time),
                 "lines": _table(said["lines"], _id, _ids),
-                "unread": _list(said["unread"], _texts(120)),
+                "unread": unread,
                 "trouble": _texts(120)(said["trouble"]),
                 "since": _table(said.get("since", {}), _id, _time),
-                "whose": _whose(said.get("whose", [])),
+                "whose": whose,
                 "offer": _offer(said.get("offer", {})),
                 "pulls": _pulls(said.get("pulls", {})),
                 "linked": _linked(said.get("linked", {})),
@@ -808,7 +815,7 @@ def plain(name: str, said: Row) -> Row:
                 "board": _board(said.get("board", {})),
                 "called": _table(said.get("called", {}), _texts(40), _time),
                 "versions": which_versions(said.get("versions", {})),
-                "tickets": _tickets(said.get("tickets", {})),
+                "tickets": tickets,
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
@@ -822,12 +829,21 @@ def given_to(said: Any) -> list[Any]:
     return [_id(machine), _id(thread), _texts(60)(called), _time(at), _time(began)]
 
 
-def _tickets(said: Any) -> Row:
+def _tickets(said: Any, *, unread: bool = False) -> Row:
     from harness_core import ticket_of
 
+    unavailable = {"unavailable": True}
+    if not isinstance(said, dict) or said == unavailable:
+        return unavailable
+    data = cast(Row, said)
     with suppress(*ODD):
-        return ticket_of.plain(said, _texts, _id, _time) if said else {}
-    return {}
+        tickets = ticket_of.plain(data, _texts, _id, _time) if data else {}
+        if unread or data.get("unavailable", False) is not False or not isinstance(data.get("history", {}), dict):
+            tickets.pop("threads", None)
+            tickets.pop("history", None)
+            tickets.update(unavailable)
+        return tickets
+    return unavailable
 
 
 def _older(said: Row) -> Row:
