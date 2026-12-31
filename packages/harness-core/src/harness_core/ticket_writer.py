@@ -15,6 +15,7 @@ from harness_core import (
     colophon_tickets,
     desk,
     files,
+    kept_messages,
     leak,
     migration_view,
     neighbours_list,
@@ -244,19 +245,19 @@ class Run:
         self, keys: Collection[str], facts: Mapping[str, Facts], working: Mapping[str, list[Address]], started: Mapping[str, list[Address]]
     ) -> dict[str, list[Address]]:
         recipients: dict[str, list[Address]] = {}
-        current = desk.world(self.state, self.world.here) if any(key in working for key in keys) else self.world
         for key in keys:
             known = facts.get(key)
             if key not in started and key not in working and not (known and (known.unseen or known.unconfirmed_writer)):
                 continue
             recipients[key] = []
             for who in dict.fromkeys(working.get(key, ())):
-                since = self.starts.assigned_at(self.world, key, who)
-                if not since or current.trouble or since != self.starts.assigned_at(current, key, who):
+                if not self.starts.assigned_at(self.world, key, who):
                     continue
-                if key in started and current.states.get(who) in threads.RESTS and who != threads.follow(current.moves, started[key][0]):
+                if key in started and self.world.states.get(who) in threads.RESTS and who != threads.follow(self.world.moves, started[key][0]):
                     continue
                 recipients[key].append(who)
+            if len(recipients[key]) > 1:
+                recipients[key] = [who for who in recipients[key] if self.world.states.get(who) != "completed"]
         return recipients
 
     def _appointment(self, key: str, target: str) -> list[float] | None:
@@ -298,7 +299,9 @@ class Run:
                 if key not in appointments:
                     appointments[key] = self._appointment(key, plan["target"]) if "target" in plan else None
                 one["appointed"] = appointments[key]
-            if plan or recipients.get(key) == []:
+            elif len(group := recipients.get(key, ())) > 1:
+                one["audience"] = self._audience(key, group)
+            if plan or key in recipients:
                 pending[name] = words.pop(name)
                 changed = True
         if changed or reading:
@@ -317,16 +320,80 @@ class Run:
                 words.pop(name, None)
                 pending.pop(name, None)
             self.save(_WORDS, _PENDING)
-        for name, one in list(pending.items()):
+        self._deliver(pending, words, recipients)
+
+    def _audience(self, key: str, group: Sequence[Address]) -> Row:
+        return {
+            "start": self.starts.notice_start(key),
+            "writers": {neighbours_list.join(who): self.starts.assigned_at(self.world, key, who) for who in group[-3:]},
+        }
+
+    def _receipts(self, pending: Row, words: Row) -> bool:
+        attempts = {name: one["sending"] for name, one in pending.items() if "sending" in one}
+        if not attempts:
+            return False
+        ways = ticket_back._how(self.state, [id_ for _, ids in attempts.values() for id_ in ids])  # pyright: ignore[reportPrivateUsage]
+        changed = False
+        for name, (at, ids) in attempts.items():
+            one = pending[name]
+            known = {id_: ways[id_][0] for id_ in ids if id_ in ways}
+            if not known and 0 <= self.now - at < kept_messages.KEPT_S and "sent" not in one:
+                del one["sending"]
+            elif arrived := [id_ for id_, how in known.items() if how in (kept_messages.GIVEN, kept_messages.ARRIVED)]:
+                one.update(came=self.now, over=True, arrived=arrived, sent=[])
+            elif len(known) == len(ids) and all(how in (kept_messages.BACK, kept_messages.CANNOT) for how in known.values()):
+                one["sent"] = ids
+            elif known and "sent" not in one:
+                one["sent"] = ids
+                changed = True
+                continue
+            else:
+                continue
+            if "sent" in one:
+                del one["sending"]
+                words[name] = pending.pop(name)
+            changed = True
+        return changed
+
+    def _deliver(self, pending: Row, words: Row, recipients: dict[str, list[Address]]) -> None:
+        changed = self._receipts(pending, words)
+        places = {key: self.starts.notice_repos(key) for key in {one["key"] for one in words.values() if not one.get("lead")}}
+        if ticket_back.goes(self.state, self.world, words, recipients, places, self.now) or changed:
+            self.save(_WORDS, _PENDING)
+
+        ready: Row = {}
+        for name, one in pending.items():
             key = one["key"]
-            if "for_plan" in one or len(recipients.get(key, ())) != 1:
+            group = recipients.get(key, [])
+            if "for_plan" in one or "sending" in one or not group:
                 continue
             start = self.starts.rows.get(key, {})
-            if start.get("stage") != ticket_starts.STOPPED and not self.kept.get(key, {}).get("gone"):
-                words[name] = pending.pop(name)
-        places = {key: self.starts.notice_repos(key) for key in {one["key"] for one in words.values() if not one.get("lead")}}
-        if ticket_back.goes(self.state, self.world, words, recipients, places, self.now):
-            self.save(_WORDS, _PENDING)
+            if start.get("stage") == ticket_starts.STOPPED or self.kept.get(key, {}).get("gone"):
+                continue
+            if "audience" in one:
+                if one["audience"] != self._audience(key, group):
+                    continue
+            elif len(group) != 1:
+                continue
+            what = f"{ticket_back.part(one)} {one['text']}"
+            one["sending"] = [self.now, [ticket_back.instruction_ids(what, who)[0] for who in group[-3:]]]
+            ready[name] = one
+        if not ready:
+            return
+        self.save(_PENDING)
+
+        current = desk.world(self.state, self.world.here)
+        keys = self.starts.still_assigned(current, {one["key"] for one in ready.values()}, recipients)
+        active = {key for key in keys if all(current.states.get(who) != "completed" for who in recipients[key])}
+        for name, one in list(ready.items()):
+            if one["key"] not in active:
+                del one["sending"], ready[name]
+        if ready:
+            ticket_back.goes(self.state, current, ready, recipients, {}, self.now)
+            for one in ready.values():
+                one["sending"][1] = one["sent"]
+            self._receipts(pending, words)
+        self.save(_WORDS, _PENDING)
 
     def wanted(self, facts: Mapping[str, Facts], projects: Collection[str]) -> dict[str, Want]:
         found: dict[str, Want] = {}

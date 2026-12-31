@@ -645,19 +645,28 @@ class Starts:
             return None
         return self.notice_start(key) or {"expired": True}
 
+    def still_assigned(self, current: desk.World, keys: set[str], recipients: Mapping[str, list[Address]]) -> set[str]:
+        if current.trouble:
+            return set()
+        confirmed = {
+            key: set(recipients[key])
+            for key in keys
+            if all((since := self.assigned_at(current, key, who)) and since == self.assigned_at(self.world, key, who) for who in recipients[key])
+        }
+        for machine, (_, tickets) in current.tickets.items():
+            for thread, item in tickets.get("threads", {}).items():
+                key = item.get("ticket")
+                who = machine, thread
+                if key in confirmed and not item.get("helps") and who not in confirmed[key] and current.states.get(who) in desk.WORKS:
+                    del confirmed[key]
+        return set(confirmed)
+
     def _confirmed_replies(self, words: Mapping[str, Row], recipients: Mapping[str, list[Address]], of: Row) -> set[str]:
         keys = {one["key"] for one in words.values() if one.get("appointed") and len(recipients.get(one["key"], ())) == 1}
         if not keys:
             return set()
         current = desk.world(self.state, self.world.here)
-        if current.trouble:
-            return set()
-        for machine, (_, tickets) in current.tickets.items():
-            for thread, item in tickets.get("threads", {}).items():
-                key = item.get("ticket")
-                who = machine, thread
-                if key in keys and not item.get("helps") and who not in recipients[key] and current.states.get(who) in desk.WORKS:
-                    keys.discard(key)
+        keys = self.still_assigned(current, keys, recipients)
         for question in current.asks:
             if (
                 question.unit in keys
@@ -680,7 +689,6 @@ class Starts:
             offset = history.get("shift", 0)
             if (
                 since
-                and since == self.assigned_at(self.world, key, target)
                 and since + shift <= row["since"]
                 and (not order or neighbours_list.digest([order]) == row.get("order"))
                 and turns
