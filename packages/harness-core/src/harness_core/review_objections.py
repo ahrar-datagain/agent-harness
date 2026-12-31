@@ -651,7 +651,7 @@ def _start_at(db: sqlite3.Connection, world: desk.World, who: Address, interval:
                 raise ValueError
             continue
         start = _when(run["startedAt"]).timestamp()
-        if not 0 < requested <= start <= world.at or not newer and (start != latest or row["status"] in threads.BY_HAND):
+        if not 0 < requested <= start <= world.at or not newer and start != latest:
             raise ValueError
         if row["status"] == "running":
             if end is not None or newer:
@@ -662,6 +662,8 @@ def _start_at(db: sqlite3.Connection, world: desk.World, who: Address, interval:
             raise ValueError
         if writer_start:
             return writer_start
+        if row["status"] in threads.BY_HAND:
+            raise ValueError
         if interval is None:
             return start
         if start > interval.ended:
