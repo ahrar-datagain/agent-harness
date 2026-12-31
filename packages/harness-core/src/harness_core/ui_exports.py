@@ -34,6 +34,9 @@ def _parse(path: str, text: str) -> SgNode | None:
     return root
 
 
+parse_script = _parse
+
+
 def _simple_return(function: SgNode) -> bool:
     params = function.field("parameters")
     body = function.field("body")

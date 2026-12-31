@@ -17,6 +17,7 @@ from harness_core import (
     receipts,
     start_provider,
     threads,
+    ui_config_inputs,
     ui_proof,
     verify,
     work,
@@ -628,14 +629,16 @@ def build_consult_packet(
     review_ctx = gather_review_context(ws, targets, ruleset=ruleset)
     expected_repo_trees: set[tuple[str, str]] = set()
     fp_now: receipts.TreeFingerprint | None = None
+    inputs = ui_config_inputs.inspect(ws) if include_visual else None
     fp_targets_vis = list(targets)
     if include_visual or targets:
         if not fp_targets_vis and (force_visual or visual_receipt_id.strip()):
+            contributors = inputs.dirty_inputs() if inputs else set[str]()
             for r in radar.discover_repos(ws):
                 st_r = radar.git_repo_status(r, r)
                 prefix = "" if r == ws else r.relative_to(ws).as_posix() + "/"
                 for d in st_r.dirty:
-                    if d.path.endswith(
+                    if f"{prefix}{d.path}" in contributors or d.path.endswith(
                         (
                             ".tsx",
                             ".jsx",
@@ -817,10 +820,10 @@ def build_consult_packet(
         "artifact_errors": [],
     }
     v_rec: dict[str, Any] | None = None
-    if include_visual:
+    if inputs:
         ui_impact: dict[str, Any] = (
-            ui_proof.analyze_ui_impact(ws, targets)
-            if targets
+            ui_proof.analyze_ui_impact(ws, fp_targets_vis, config_inputs=inputs)
+            if fp_targets_vis
             else {
                 "affected_routes": [],
                 "default_capture_routes": [],
@@ -832,6 +835,10 @@ def build_consult_packet(
         traps = cast(list[dict[str, Any]], ui_impact.get("default_view_traps", []))
         visual_ctx["affected_routes"] = aff_routes
         visual_ctx["default_view_traps"] = traps
+        config_repos = {receipts.canonical_repo_key(repo, ws) for repo in inputs.affected(fp_targets_vis)}
+        if config_repos and fp_now:
+            trees = inputs.consumers(fp_targets_vis, fp_now.repo_trees)
+            expected_repo_trees = {(repo, trees[repo]) for repo in config_repos if trees[repo]}
         historical_receipt_mismatch = ""
         if visual_receipt_id.strip():
             cand_rec = receipts.latest_visual_receipt(config, ws, visual_id=visual_receipt_id.strip())
@@ -851,6 +858,11 @@ def build_consult_packet(
                     )
                 else:
                     v_rec = cand_rec
+        elif config_repos:
+            for name, tree in sorted(expected_repo_trees):
+                v_rec = receipts.latest_visual_receipt(config, ws, repo=name, tree_sha=tree)
+                if v_rec:
+                    break
         elif targets or def_routes or force_visual:
             if fp_now is not None:
                 v_rec = receipts.latest_visual_receipt(config, ws, repo=fp_now.repo, tree_sha=fp_now.tree_sha)
@@ -868,6 +880,9 @@ def build_consult_packet(
                         if v_rec is not None:
                             break
 
+        if v_rec and not ui_proof.current_visual_inputs(config, ws, v_rec, inputs, aff_routes):
+            historical_receipt_mismatch = "Configuration inputs or required captures could not be verified. Capture this app again."
+            v_rec = None
         shot_entries: list[dict[str, str]] = []
         seen_shots: set[str] = set()
         artifact_errors: list[str] = []

@@ -2197,10 +2197,12 @@ def land_check(
 
     visual_gate: dict[str, Any] | None = None
     if targets:
+        from harness_core import ui_config_inputs
         from harness_core import ui_proof as ui_proof_mod
 
         fp_vis = receipts_mod.compute_tree_fingerprint(ws, targets)
-        repo_entries: list[tuple[str, str]] = sorted(fp_vis.repo_trees.items()) if fp_vis.repo_trees else [(fp_vis.repo, fp_vis.tree_sha)]
+        config_inputs = ui_config_inputs.inspect(ws)
+        repo_entries = sorted(config_inputs.consumers(targets, fp_vis.repo_trees or {fp_vis.repo: fp_vis.tree_sha}).items())
         per_repo_gates: list[dict[str, Any]] = []
         for r_k, r_t in repo_entries:
             per_repo_gates.append(
@@ -2210,6 +2212,7 @@ def land_check(
                     repo_key=r_k,
                     tree_sha=r_t,
                     changed_files=targets,
+                    config_inputs=config_inputs,
                     require_visual=require_visual,
                     now=now,
                 )
