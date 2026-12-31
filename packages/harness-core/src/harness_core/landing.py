@@ -633,10 +633,12 @@ class Lands:
         for one in some:
             if all(x.key in picked for x in one.lines):
                 continue
-            new, read = live.between(self.root, line, one.tip), its.reads.of(one.tip)
-            state = read.state if read else readings.VOID
             plans = [its.reads.plan(its.world.now(x.lead), x.unit) for x in one.lines]
-            nobody = all(x and not x.target and not x.joined for x in plans)
+            waived = all(x and not x.target and not x.joined for x in plans)
+            nobody = waived and not self.how.packaged
+            changes = readings.review_changes if waived and self.how.packaged else live.between
+            new, read = changes(self.root, line, one.tip), its.reads.of(one.tip)
+            state = read.state if read else readings.VOID
             if one.prior and one.tip != one.prior.tip and self._git("merge-base", one.tip, one.prior.tip) != one.prior.tip:
                 one = one._replace(prior=None)
             if not one.prior and state in (readings.OPEN, readings.FIX):
