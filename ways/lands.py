@@ -221,6 +221,7 @@ case "$2" in east|west|counter|visitor) ;; *) exit 255;; esac
 test ! -f "$(dirname "$0")/$2/offline" || exit 255
 case "$3" in *" live --project-request;"*) ;; *) exit 255;; esac
 export HOME="$(dirname "$0")/$2"
+export PATH="$SHOP_PATH"
 cd "$HOME" || exit 1
 if test -f lose-reply; then
     reply=$("$HOME/.local/bin/harness" live --project-request) || exit 1
@@ -234,7 +235,8 @@ route.chmod(0o755)
 
 
 def shop_env(name: str) -> dict[str, str]:
-    return ENV | {"HOME": str(shops / name), "PATH": f"{shops}:{ENV['PATH']}", "T3CODE_THREAD_ID": "mcp:lead", "GIT_ALLOW_PROTOCOL": "file"}
+    tools = f"{shops}:{ENV['PATH']}"
+    return ENV | {"HOME": str(shops / name), "PATH": tools, "SHOP_PATH": tools, "T3CODE_THREAD_ID": "mcp:lead", "GIT_ALLOW_PROTOCOL": "file"}
 
 
 def shop_root(name: str) -> Path:
@@ -411,6 +413,9 @@ with ThreadPoolExecutor(3) as callers:
         raise RuntimeError(preview.stdout + preview.stderr)
     plan = json.loads(preview.stdout)
     digest = plan["proposal"]
+    capable = {key for key, member in plan["inventory"]["members"].items() if member["available"]}
+    if capable != {west}:
+        raise RuntimeError(f"Only west has shop-put. The preview named {capable}.")
     note(
         "7-prices",
         f"Clean preview includes the verified installations and a caller-only visitor: {bool(preview.returncode) and set(plan['inventory']['members']) == {east, west, counter, visitor} and visitor not in plan['inventory']['publishers']}.",
