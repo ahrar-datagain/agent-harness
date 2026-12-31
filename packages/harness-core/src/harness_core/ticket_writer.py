@@ -271,10 +271,11 @@ class Run:
             self.save(ticket_facts.PAUSES)
         who = self.working(facts)
         who |= {key: its for key, its in self.starts.who().items() if key not in who}
-        self.back(who)
         self.starts.refresh_notices(
-            {key: repos for key, its in facts.items() if not its.unseen and not its.unconfirmed_writer and (repos := ticket_facts.places(self.world, its))}
+            self._failed(),
+            {key: repos for key, its in facts.items() if not its.unseen and not its.unconfirmed_writer and (repos := ticket_facts.places(self.world, its))},
         )
+        self.back(who)
         self.place["repos_of"] = ticket_starts.leaves(self.kept)
         self.starts.goes(facts, pauses.keys())
         if not only:
@@ -340,23 +341,26 @@ class Run:
             mine["next"] = min(mine["next"], since + LONGEST_S)
         mine["why"] = why
 
-    def tells(self) -> None:
-        late: dict[str, list[str]] = {}
+    def _failed(self) -> dict[str, Row]:
         kept = {
             key: mine
             for key, mine in self.kept.items()
-            if ticket_of.KEY.fullmatch(key) and not mine.get("gone") and not mine.get("why", "").startswith("No issue ")
+            if "failed" in mine and ticket_of.KEY.fullmatch(key) and not mine.get("gone") and not mine.get("why", "").startswith("No issue ")
         }
         kept |= {key: mine for key, mine in self.kept.get(FAULTS, {}).get("bad", {}).items() if "failed" in mine}
+        return kept
+
+    def tells(self) -> None:
+        late: dict[str, list[str]] = {}
+        kept = self._failed()
+        self.starts.refresh_notices(kept)
         for key, mine in kept.items():
-            if mine.get("failed", self.now) <= self.now - LONGEST_S:
+            if mine["failed"] <= self.now - LONGEST_S:
                 late.setdefault(key.rpartition("-")[0] or key, []).append(key)
         local: dict[str, list[str]] = self.place.setdefault("told", {})
         questions: dict[str, desk.Question] = {}
         corrections: dict[str, set[str]] = {}
         fallback = _fallbacks(self.world) if local and late else {}
-        if late:
-            self.starts.refresh_notices()
         for group in late.values():
             group.sort()
         for project in {*late, *local}:
@@ -402,10 +406,10 @@ class Run:
                 if open_.get(project) != one or current.now(one.lead) != self.world.now(one.lead):
                     continue
                 lead = who_hears.belongs(self.world, repos)
-                if len({world.now((desk.PART, repo)) for world in worlds for repo in repos}) != 1:
+                owner = self.world.now(lead)
+                if any(ticket_starts.notice_owners(world, repos) != {owner} or world.now(lead) != owner for world in worlds):
                     continue
                 target = one._replace(lead=lead)
-                owner = self.world.now(lead)
                 if all((hears := world.hears(target)).whom == owner and hears.how != who_hears.UNKNOWN for world in worlds):
                     rows.append((one.id, neighbours_list.join(lead)))
             if rows:
