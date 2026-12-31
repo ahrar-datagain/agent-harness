@@ -1,5 +1,6 @@
 import json
 import re
+import sqlite3
 import time
 import uuid
 from bisect import bisect_left, insort
@@ -10,14 +11,17 @@ from dataclasses import dataclass, field
 from functools import partial
 from heapq import heappop, heappush, merge
 from itertools import batched, count, groupby, islice, zip_longest
+from pathlib import Path
 from typing import Any, Final, NamedTuple
 
 from harness_core import (
     colophon_tickets,
     desk,
+    kept_messages,
     older,
     older_told,
     pieces,
+    threads,
     ticket_back,
     ticket_marks,
     ticket_of,
@@ -348,6 +352,143 @@ def bring(run: ticket_writer.Run, who: Mapping[str, Sequence[Address]]) -> None:
     _Board(run, who).all()
 
 
+_OUTBOX: Final = "older:outbox"
+
+
+def _marker(state: Path, now: float) -> str:
+    with kept_messages._writing(state) as db:  # pyright: ignore[reportPrivateUsage]
+        db.execute("INSERT OR IGNORE INTO kept(name, at, said) VALUES (?, ?, ?)", (_OUTBOX, now, json.dumps(uuid.uuid4().hex)))
+        marker = json.loads(db.execute("SELECT said FROM kept WHERE name = ?", (_OUTBOX,)).fetchone()[0])
+        if not isinstance(marker, str) or not re.fullmatch("[a-f0-9]{32}", marker):
+            raise HarnessError("older_outbox")
+        return marker
+
+
+def _batch(row: Row, batch: str, proof: Sequence[Any]) -> str:
+    return digest([batch, proof, [[key, row["pending"][key]] for key in row["sending"][batch]]])
+
+
+def _receipts(state: Path, world: desk.World, row: Row, now: float) -> None:
+    batches = row.get("sending")
+    if not batches:
+        return
+    attempts = row.get("attempts", {})
+    try:
+        with kept_messages._reading(state) as db:  # pyright: ignore[reportPrivateUsage]
+            if not db:
+                return
+            found = db.execute(
+                """SELECT b.key, m.said, q.id, q.thread, q.how, old.id, q.machine, q.dest, q.digest, q.wrote FROM json_each(?) b
+                   LEFT JOIN kept m ON m.name = ?
+                   LEFT JOIN kept_out q ON q.id = b.key
+                   LEFT JOIN kept_out old ON old.id = b.value ->> 2""",
+                (json.dumps(attempts or dict.fromkeys(batches)), _OUTBOX),
+            ).fetchall()
+    except (*BROKEN, OSError, sqlite3.Error):
+        return
+    for batch, saved, id_, thread, how, legacy, machine, dest, content, wrote in found:
+        try:
+            keys = batches[batch]
+            if not keys or len(set(keys)) != len(keys) or any(key not in row["had"] or key not in row["pending"] for key in keys):
+                continue
+            if attempts:
+                marker, at, _, address, body, seal = attempts[batch]
+                if (
+                    not re.fullmatch("[a-f0-9]{32}", marker)
+                    or saved != json.dumps(marker)
+                    or not 0 < at <= now
+                    or seal != _batch(row, batch, attempts[batch][:-1])
+                    or (id_ and (content != body or wrote != at or (machine, dest) not in (tuple(address), threads.follow(world.moves, tuple(address)))))
+                ):
+                    continue
+                if not id_ and not legacy and now - at < kept_messages.KEPT_S:
+                    for key in keys:
+                        row["permits"][key] = digest([key, row["pending"][key]])
+                    del attempts[batch], batches[batch]
+                    continue
+            elif id_:
+                if any(key in row.get("permits", {}) for key in keys):
+                    continue
+                tickets = {row["pending"][key][2] for key in keys}
+                if len(tickets) != 1 or ticket_back.instruction_ids(f"older {tickets.pop()} {digest(sorted(keys))}", (machine, dest))[0] != batch:
+                    continue
+        except BROKEN:
+            continue
+        if id_ and thread == "" and how in (kept_messages.OPEN, kept_messages.GIVEN, kept_messages.ARRIVED, kept_messages.BACK, kept_messages.CANNOT):
+            for key in keys:
+                row["sent"][key] = row["pending"].pop(key)[0]
+                row.get("permits", {}).pop(key, None)
+            attempts.pop(batch, None)
+            del batches[batch]
+
+
+def _current(world: desk.World, machine: str) -> bool:
+    return machine not in world.unread and 0 <= world.at - world.listed.get(machine, float("-inf")) < older.STOPS_S
+
+
+def _notice(board: Row, key: str) -> Notice:
+    notice = Notice(*board["pending"][key])
+    if target := board.get("targets", {}).get(key):
+        complete = notice._replace(ticket=target[0])
+        if not notice.ticket and target[1] == digest([key, complete]):
+            return complete
+        return notice._replace(ticket="")
+    return notice
+
+
+def _grant(key: str, notice: Sequence[Any], source: str, target: str, request: str, term: str) -> str:
+    return digest([key, *notice[:6], float(notice[6]), *notice[7:], source, target, request, term])
+
+
+def _clear_waits(state: Path, row: Row, earlier: Row) -> None:
+    saved = row.get("waiting", {})
+    pending = row.get("pending", {})
+    clear = set(row.pop("clearing", ()))
+    clear.update(one[3] for key, one in earlier.items() if key not in pending and row["sent"].get(key) == one[0])
+    if not clear:
+        return
+    clear.intersection_update(saved)
+    clear.difference_update(one[3] for one in pending.values())
+    for repo in sorted(clear):
+        try:
+            if who_hears.matter(state, f"faults:waiting:{repo}", "FAULTS", "", to=(desk.PART, repo) if repo else None, quiet=True):
+                del saved[repo]
+                continue
+        except (*BROKEN, OSError, sqlite3.Error):
+            pass
+        row.setdefault("clearing", []).append(repo)
+
+
+def handoff(state: Path, world: desk.World, row: Row, target: str, now: float) -> bool:
+    if not row.get("pending") and not row.get("clearing"):
+        return False
+    before = digest(row)
+    earlier = dict(row["pending"]) if row.get("waiting") else {}
+    _receipts(state, world, row, now)
+    board = world.older.get(target, {}).get("board", {})
+    if target and _current(world, target) and board.get("turn", 0) > 0 and board.get("term"):
+        transfer = row.setdefault("transfer", {})
+        for key, notice in list(row["pending"].items()):
+            if board.get("sent", {}).get(key) == notice[0]:
+                row["sent"][key] = row["pending"].pop(key)[0]
+                transfer.pop(key, None)
+                row.get("permits", {}).pop(key, None)
+                continue
+            asking, request, previous = board.get("transfer", {}).get(key, ("", "", ""))
+            if asking != world.here or key not in board.get("had", {}) or key not in board.get("pending", {}) or list(_notice(board, key)) != notice:
+                continue
+            owner, claimed, grant = transfer.get(key, ("", "", ""))
+            if owner:
+                if owner != target or request != claimed or not (grant or previous == _grant(key, notice, target, world.here, request, row.get("term", ""))):
+                    continue
+            elif row.get("permits", {}).get(key) != digest([key, notice]):
+                continue
+            transfer[key] = [target, request, _grant(key, notice, world.here, target, request, board["term"])]
+            row.setdefault("permits", {})[key] = ""
+    _clear_waits(state, row, earlier)
+    return before != digest(row)
+
+
 class _Update(NamedTuple):
     ticket: str
     original: str
@@ -378,22 +519,57 @@ class _Board:
 
     def receipts(self) -> None:
         had = self.row["had"]
+        world = self.run.world
+        _receipts(self.state, world, self.row, self.now)
         self.pending = {key: Notice(*row) for key, row in self.row.get("pending", {}).items()}
         self.sent: dict[str, str] = self.row.setdefault("sent", {})
+        self.transfer: dict[str, list[str]] = self.row.setdefault("transfer", {})
+        self.permits: dict[str, str] = self.row.setdefault("permits", {})
+        request = ""
         for machine, part in self.parts.items():
             board = part.get("board", {})
-            if machine == self.run.world.here or not board.get("list"):
+            if machine == world.here or not board.get("list"):
                 continue
-            self.sent.update(board.get("sent", {}))
-            for key, row in board.get("pending", {}).items():
-                if key in board.get("had", {}):
-                    notice = Notice(*row)
-                    local = self.pending.setdefault(key, notice)
-                    if notice.order and not local.order and notice._replace(order="") == local:
-                        self.pending[key] = notice
-                    had.setdefault(key, board["had"][key])
+            for key, number in board.get("sent", {}).items():
+                if key not in self.pending or self.pending[key].number == number:
+                    self.sent[key] = number
+            for key in board.get("pending", {}):
+                if key not in board.get("had", {}) or key in self.sent:
+                    continue
+                notice = _notice(board, key)
+                local = self.pending.get(key)
+                if not local or (
+                    not local.ticket
+                    and notice.ticket
+                    and key in board.get("targets", {})
+                    and (not local.order or local.order == notice.order)
+                    and notice._replace(ticket="", order=local.order) == local
+                ):
+                    request = request or uuid.uuid4().hex
+                    self.pending[key] = notice
+                    self.transfer[key] = [machine, request, ""]
+                    self.permits[key] = ""
+                    if not self.row.get("term"):
+                        self.row["term"] = uuid.uuid4().hex
+                elif notice.order and not local.order and notice._replace(order="") == local and key in self.transfer:
+                    self.pending[key] = notice
+                had.setdefault(key, board["had"][key])
+                owner, claim, _ = self.transfer.get(key, ("", "", ""))
+                if (
+                    owner == machine
+                    and notice.ticket
+                    and self.pending[key] == notice
+                    and board.get("turn") == 0
+                    and _current(world, machine)
+                    and self.row.get("term")
+                    and board.get("transfer", {}).get(key) == [world.here, claim, _grant(key, notice, machine, world.here, claim, self.row["term"])]
+                ):
+                    del self.transfer[key]
+                    self.permits[key] = digest([key, notice])
         for key in self.sent:
             self.pending.pop(key, None)
+            self.transfer.pop(key, None)
+            self.permits.pop(key, None)
         self.updating = {key: _Update(*row) for key, row in self.row.get("updating", {}).items() if key not in had and key not in self.sent}
         self.row["pending"] = self.pending
         self.retry = set(self.pending)
@@ -695,6 +871,7 @@ class _Board:
                         one.weight,
                         digest(older_told.corroboration(one)),
                     )
+                    self.permits[key] = digest([key, self.pending[key]])
         for (name, proof), confirmed in recovered.items():
             if (mine := self.row["bad"].get(name)) and proof == digest([mine, confirmed]):
                 del self.row["bad"][name]
@@ -1123,7 +1300,15 @@ class _Board:
     def tells(self) -> None:
         if not self.pending and not self.row.get("waiting"):
             return
-        recipients = older_told.writers(self.state, self.run.world, self.pending, self.who) if self.pending else {}
+        blocked = set(self.transfer)
+        blocked.update(key for key, notice in self.pending.items() if not notice.ticket or (key in self.permits and self.permits[key] != digest([key, notice])))
+        available = {key: notice for key, notice in self.pending.items() if key not in blocked}
+        recipients = older_told.writers(self.state, self.run.world, available, self.who) if available else {}
+        for key, notice in available.items():
+            if notice != self.pending[key]:
+                if self.permits.get(key) == digest([key, self.pending[key]]):
+                    self.permits[key] = digest([key, notice])
+                self.pending[key] = notice
         self.queued(recipients)
         self.saves()
         by = defaultdict[tuple[str, Address], dict[str, Fault]](dict)
@@ -1136,11 +1321,12 @@ class _Board:
         notes: dict[tuple[str, str], dict[str, str]] = {}
         for key, notice in list(self.pending.items()):
             identity = notice.filed.rpartition("-")[0], notice.number, notice.item
-            if key not in self.row["had"] or identity not in confirmed:
+            if key in blocked or key not in self.row["had"] or identity not in confirmed:
                 continue
             name = confirmed[identity]
             if name is None:
                 del self.pending[key]
+                self.permits.pop(key, None)
                 continue
             ticket, item = self.there[name].active or self.there[name], notice.item
             one = ticket.now.get(item)
@@ -1164,26 +1350,44 @@ class _Board:
                     continue
                 one = Fault(notice.number, notice.weight, note, piece=notice.ticket)
             by[ticket.key, writer][key] = one
-        batches = [(ticket, writer, group, f"{ticket} {digest(sorted(group))}") for (ticket, writer), group in by.items()]
-        if batches:
-            self.row["sending"] = {ticket_back.instruction_ids(f"older {what}", writer)[0]: list(group) for _, writer, group, what in batches}
+        batches: dict[str, tuple[Address, dict[str, Fault], str, str]] = {}
+        if by:
+            try:
+                marker = _marker(self.state, self.now)
+            except (*BROKEN, OSError, sqlite3.Error):
+                self.waiting()
+                return
+            for (ticket_key, writer), group in by.items():
+                what = f"{ticket_key} {digest(sorted(group))}"
+                its = list(group.values())
+                text = older_told.given(ticket_key, its, any(one.piece for one in its))
+                batch, short = ticket_back.instruction_ids(f"older {what}", writer)
+                batches[batch] = writer, group, what, text
+                self.row.setdefault("sending", {})[batch] = list(group)
+                proof = [marker, self.now, short, writer, kept_messages._digest(text)]  # pyright: ignore[reportPrivateUsage]
+                self.row.setdefault("attempts", {})[batch] = [*proof, _batch(self.row, batch, proof)]
+                for key in group:
+                    self.permits[key] = ""
             self.saves()
-        for ticket_key, writer, group, what in batches:
-            its = list(group.values())
-            text = older_told.given(ticket_key, its, any(one.piece for one in its))
+        for batch, (writer, group, what, text) in batches.items():
             if older_told.sends(self.state, self.run.world, writer, what, text, self.now):
+                del self.row["attempts"][batch], self.row["sending"][batch]
                 for key in group:
                     self.sent[key] = self.pending.pop(key).number
+                    self.permits.pop(key, None)
         if not self.pending:
             self.row.pop("sending", None)
+            self.row.pop("attempts", None)
         self.saves()
         self.waiting()
 
     def queued(self, recipients: dict[str, Address]) -> None:
+        if "attempts" in self.row or any(key not in self.transfer and not permit for key, permit in self.permits.items()):
+            return
         batches: dict[str, list[str]] = self.row.get("sending", {})
         if not batches:
             earlier = defaultdict[tuple[str, Address], list[str]](list)
-            for key in self.retry & recipients.keys():
+            for key in self.retry & recipients.keys() - self.permits.keys():
                 earlier[self.pending[key].filed, recipients[key]].append(key)
             for (filed, writer), keys in earlier.items():
                 batches[ticket_back.instruction_ids(f"older {filed} {digest(sorted(keys))}", writer)[0]] = keys

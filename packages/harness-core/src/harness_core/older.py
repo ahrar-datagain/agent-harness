@@ -323,6 +323,18 @@ def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[
             raise ValueError("invalid finding number")
         return value
 
+    def transfer(row: Any) -> list[str]:
+        owner, request, grant = row
+        if not re.fullmatch("[a-f0-9]{32}", request) or (grant != "" and not re.fullmatch("[a-f0-9]{16}", grant)):
+            raise ValueError("invalid finding handoff")
+        return [id_(owner), request, grant]
+
+    def target(row: Any) -> list[str]:
+        ticket, proof = row
+        if not threads.TICKET.fullmatch(ticket) or not re.fullmatch("[a-f0-9]{16}", proof):
+            raise ValueError("invalid finding target")
+        return [ticket, proof]
+
     def notice(row: Any) -> list[Any]:
         alias, item, filed, repo, ticket, observed, at, weight, evidence, order = row
         if not (
@@ -345,6 +357,9 @@ def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[
             **({"turn": int(time_(board["turn"]))} if "turn" in board else {}),
             **({"had": each("had", time_, board)} if "had" in board else {}),
             "pending": each("pending", notice, board) if isinstance(board.get("pending"), dict) else {},
+            "targets": each("targets", target, board) if isinstance(board.get("targets"), dict) else {},
+            "transfer": each("transfer", transfer, board) if isinstance(board.get("transfer"), dict) else {},
+            "term": term if isinstance(term := board.get("term"), str) and re.fullmatch("[a-f0-9]{32}", term) else "",
             "sent": each("sent", number, board) if isinstance(board.get("sent"), dict) else {},
             "open": each("open", open__, board),
             "separate": each("separate", texts(64), board),
@@ -378,11 +393,15 @@ def everywhere(state: Path) -> Row:
     trouble: list[str] = []
     if has_list():
         noted = writes(state)
+        pending: Row = noted.get("pending", {})
         trouble = [f"The known faults don't reach their tickets: {why}"] if (why := noted.get("trouble")) else []
         board = {
             "list": True,
             "turn": int(noted.get("turn") or 0),
-            **{name: noted.get(name, {}) for name in ("had", "open", "who", "past", "separate", "pending", "sent")},
+            **{name: noted.get(name, {}) for name in ("had", "open", "who", "past", "separate", "transfer", "sent")},
+            "term": noted.get("term", ""),
+            "pending": {key: [*row[:4], "", *row[5:]] for key, row in pending.items()},
+            "targets": {key: [row[4], digest([key, row])] for key, row in pending.items() if row[4]},
         }
     return {"out": own["out"], "live": own["live"].get("of", {}), "board": board, "trouble": trouble}
 
