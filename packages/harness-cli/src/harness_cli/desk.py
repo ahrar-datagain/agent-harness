@@ -9,6 +9,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import chdir, suppress
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -813,7 +814,10 @@ def _summary(state: Path, world: desk.World, mine: Address, repos: set[str], ask
         reads = core.known(state, world, now, {x.tip for x in world.newest.values() if x.ready and x.tip})
     except core.broken():
         reads, partial = core.Known(world), True
-    team = _Reporting(world, repos, reads)
+    desk_view = world
+    if mine[0] == world.here and world.states.get(mine) == threads.RUNNING and mine in world.queue_held:
+        desk_view = replace(world, queue_held=world.queue_held - {mine})
+    team = _Reporting(desk_view, repos, reads)
     if team.lead != mine:
         return []
     people = {who for who, places in team.places.items() if places and places <= repos}
