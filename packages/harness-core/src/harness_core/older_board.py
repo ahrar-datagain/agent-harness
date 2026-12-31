@@ -502,7 +502,7 @@ class _Board:
                     self.run.fails(self.row["bad"].setdefault(name, {}), why)
                     continue
                 failures[name] = why
-                if isinstance(exc, TicketCallError) and not away:
+                if isinstance(exc, TicketCallError):
                     conflicts.add(name)
         changed = self.moved(conflicts)
         again |= bool(changed)
