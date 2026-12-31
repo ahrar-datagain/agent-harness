@@ -71,6 +71,8 @@ class Said(NamedTuple):
     stamp: str = ""
     unsent: bool = False
     target: str = ""
+    site: str = ""
+    operation: str = ""
 
 
 def _target(place: Place) -> str:
@@ -87,24 +89,51 @@ def everywhere(config: paths.HarnessPaths) -> list[Place]:
     return [one._replace(name=f"{one.name}-{at}") if names.setdefault(one.name, at) < at else one for at, one in enumerate(found.values())]
 
 
-def destinations(config: paths.HarnessPaths, places: list[Place] | None = None) -> dict[str, str]:
+def destinations(config: paths.HarnessPaths, places: list[Place] | None = None) -> live_route.Delivery:
     chosen = everywhere(config) if places is None else places
     here = neighbours.name_here(config.state)
     known = machines.load(config) | machines.load(config, "helpers")
-    for place in chosen:
-        if not place.reach:
-            valid = place.name == here
-        elif place.name not in known:
-            valid = False
-        else:
-            remote = machines.reach(known[place.name])
-            valid = (remote.reach, remote.shell, remote.python) == (place.reach, place.shell, place.python)
-        if not valid:
+    by_route = {(p.reach, p.shell, p.python): p.name for p in chosen if p.reach}
+    labels: dict[str, str] = {}
+    for name, row in known.items():
+        route = machines.reach(row)
+        canonical = by_route.get((route.reach, route.shell, route.python))
+        if not canonical or name == here:
             raise releases.Unseen("live_target", "A release destination has changed.")
+        labels[name] = canonical
     result = {place.name: _target(place) for place in chosen}
-    if not here or len(result) != len(chosen) or len(chosen) != len(known) + 1:
+    if (
+        not here
+        or len(result) != len(chosen)
+        or len(by_route) + 1 != len(chosen)
+        or [p.name for p in chosen if not p.reach] != [here]
+        or set(labels.values()) != result.keys() - {here}
+        or any(labels[k] != k for k in result.keys() - {here})
+    ):
         raise releases.Unseen("live_target", "Release destinations are ambiguous.")
-    return result
+
+    def observe() -> dict[str, live_route.Receipt]:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            seen = dict(zip(result, pool.map(_receipt, chosen), strict=True))
+        if len({r.stamp for r in seen.values()}) != len(result) or len({r.site for r in seen.values()}) != len(result):
+            raise releases.Unseen("live_target", "Two destinations returned the same installation or stamp.")
+        return seen
+
+    return live_route.Delivery(result, labels, observe)
+
+
+def _receipt(place: Place) -> live_route.Receipt:
+    challenge = os.urandom(16).hex()
+    answer = ask(place, ["receipt", challenge], ASK_S)
+    if (
+        answer.word != "receipt " + challenge
+        or answer.bad
+        or not re.fullmatch("[0-9a-f]{40}", answer.has)
+        or not re.fullmatch("[0-9a-f]{32}", answer.stamp)
+        or not re.fullmatch("[0-9a-f]{64}", answer.site)
+    ):
+        raise releases.Unseen("live_target", f"Cannot confirm the installation at {place.name}.")
+    return live_route.Receipt(answer.has, answer.stamp, answer.site, answer.operation)
 
 
 def _transfer(
@@ -171,7 +200,15 @@ def ask(place: Place, words: Sequence[str], limit_s: float, package: bytes = b""
     for line in reversed(done.stdout.decode(errors="replace").splitlines()):
         with suppress(ValueError, KeyError, TypeError):
             its = json.loads(line)
-            return Said(its["word"], its["has"], tuple(its["bad"]), tuple(its["steps"]), its.get("stamp", "") if done.returncode == 0 else "")
+            return Said(
+                its["word"],
+                its["has"],
+                tuple(its["bad"]),
+                tuple(its["steps"]),
+                its.get("stamp", "") if done.returncode == 0 else "",
+                site=its.get("site", ""),
+                operation=its.get("operation", ""),
+            )
         if words[0] == "has" and re.fullmatch(r"[0-9a-f]{40}|", line.strip()):
             return Said("has", line.strip())
     return Said("late", bad=(_last(done.stderr) or f"it ended with {done.returncode}",))
@@ -411,6 +448,77 @@ def _returning(config: paths.HarnessPaths, root: Path, commit: str, place: str, 
     return 0 if answer.has == commit else 1
 
 
+def _deliver(
+    config: paths.HarnessPaths,
+    root: Path,
+    places: list[Place],
+    before: dict[str, live_route.Receipt],
+    members: set[str],
+    batch: str,
+    commit: str,
+    package: bytes,
+    checkouts: list[str],
+    prior: Row,
+    last: Path,
+) -> dict[str, Said]:
+    digest = hashlib.sha256(package).hexdigest()
+    expected = destinations(config, places)
+    previous_stamps = {r.stamp for r in before.values()}
+
+    def transfer(place: Place) -> Said:
+        was = before[place.name]
+        token = hashlib.sha256(was.stamp.encode()).hexdigest()
+        operation = hashlib.sha256(json.dumps([os.environ["HARNESS_LIVE_JOB"], batch, commit, digest, _target(place), was]).encode()).hexdigest()
+        words = ["receive", was.commit, token, was.site, operation, str(len(package)), digest, commit]
+        if place.name in members:
+            words.extend(checkouts)
+
+        def confirm(prepared: bool) -> bool:
+            current = destinations(config)
+            if current[:2] != expected[:2] or _kept(last) != prior or _commit(root, "refs/remotes/origin/main") != commit:
+                return False
+            if prepared:
+                live_route.publishing(root, commit, "switch", current)
+            return True
+
+        reply: Said | None = None
+        try:
+            reply = ask(place, words, TAKE_S, package, confirm=confirm)
+        except Stopped, HarnessError:
+            return Said("unconfirmed", bad=("Switch authorization changed.",), target=_target(place))
+        except OSError, subprocess.SubprocessError:
+            pass
+        with suppress(HarnessError, OSError, subprocess.SubprocessError):
+            proof = _receipt(place)
+            if (
+                proof.operation == operation
+                and proof.site == was.site
+                and proof.commit == commit
+                and proof.stamp not in previous_stamps
+                and (
+                    not reply
+                    or reply.word in ("away", "late")
+                    and not reply.has
+                    and not reply.stamp
+                    or reply.word == "took it"
+                    and not reply.bad
+                    and (reply.has, reply.stamp, reply.site, reply.operation) == (commit, proof.stamp, was.site, operation)
+                )
+            ):
+                return Said("took it", commit, stamp=proof.stamp, target=_target(place), site=was.site, operation=operation)
+        return Said("unconfirmed", bad=("No matching installation acknowledgement.",), target=_target(place))
+
+    remote = [p for p in places if p.reach]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = {p.name: result for p, result in zip(remote, pool.map(transfer, remote), strict=True)}
+    if any(r.bad for r in results.values()):
+        raise Stopped("A delivery remains unconfirmed.")
+    for place in places:
+        if not place.reach:
+            results[place.name] = transfer(place)
+    return results
+
+
 def _started(last: Path, place: str) -> Row:
     with files.exclusive_lock(last.with_suffix(".lock")):
         current = _kept(last)
@@ -447,8 +555,9 @@ def _put(config: paths.HarnessPaths, root: Path, commit: str, place: str, sends:
     pull = pulls_ask.VersionPull(at / f"{commit}.pr", f"{BRANCHES}{commit[:12]}")
     accept = _kept(store / "accepted.json").get(commit, "")
     routed = sends and if_still is None and (bool(os.environ.get("HARNESS_LIVE_JOB")) or releases.coordinated(root))
+    batch = os.environ.get("HARNESS_LIVE_BATCH", "") if not place else ""
     try:
-        if routed and (place or not os.environ.get("HARNESS_LIVE_JOB")):
+        if routed and (place or not os.environ.get("HARNESS_LIVE_JOB") or not re.fullmatch("[a-f0-9]{32}", batch)):
             raise Stopped("Use the coordinated project release.")
         live = _commit(root, "refs/remotes/origin/main")
         if after and not if_still:
@@ -500,20 +609,22 @@ def _put(config: paths.HarnessPaths, root: Path, commit: str, place: str, sends:
             print("The release or the permission to retry it has changed.")
             return 1
         action = ["take-if", if_still]
-    batch = os.environ.get("HARNESS_LIVE_BATCH", "") if not place else ""
-    verified = None
+    prior = _kept(last) if batch else _started(last, place)
     if routed:
         try:
             if _commit(root, "refs/remotes/origin/main") != commit:
                 raise Stopped("The published revision changed.")
             verified = everywhere(config)
-            live_route.publishing(root, commit, "distribute", destinations(config, verified))
+            before_switch, members = live_route.publishing(root, commit, "distribute", destinations(config, verified))
+            said = _deliver(config, root, verified, before_switch, members, batch, commit, package, there, prior, last)
+            if len({r.stamp for r in said.values() if r.stamp}) != len(verified):
+                raise Stopped("No complete acknowledgement.")
         except HarnessError, Stopped:
             print("Release authority or destinations changed. Distribution stopped.")
             return 1
-    prior = _kept(last) if batch else _started(last, place)
-    said = all_(config, [*action, commit, "", *there], TAKE_S, package, only=place, verified=verified)
-    now = {k: v._asdict() for k, v in said.items()}
+    else:
+        said = all_(config, [*action, commit, "", *there], TAKE_S, package, only=place)
+    now = {k: {key: value for key, value in v._asdict().items() if routed or key not in ("site", "operation")} for k, v in said.items()}
     before = _kept(last)
     if if_still is not None and (before.get("commit"), before.get("was")) != (commit, if_still):
         print("Another release has replaced this one.")
@@ -533,6 +644,9 @@ def _put(config: paths.HarnessPaths, root: Path, commit: str, place: str, sends:
                 trouble = ""
     with files.exclusive_lock(last.with_suffix(".lock")):
         current = _kept(last)
+        if routed and current != prior:
+            print("The previous release receipt changed.")
+            return 1
         if place and same:
             if current != before:
                 print("Another release has replaced this one.")

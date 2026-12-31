@@ -134,11 +134,12 @@ def endpoint(config: HarnessPaths, repo: str, *, root: Path | None = None) -> En
     return local
 
 
-def routes(config: HarnessPaths, local: Endpoint) -> dict[str, Route]:
+def routes(config: HarnessPaths, local: Endpoint, *, native: dict[str, str] | None = None) -> dict[str, Route]:
     with neighbours.opened(config.state) as db:
         if not db:
             return {}
         view = neighbours_list.placement(db)
+        aliases: dict[str, Row] = neighbours_identity.kept(db, "connected").get("connected", {}) if native is not None else {}
         direct = {key: name for key, name in db.execute("SELECT id, name FROM lines WHERE problem = '' GROUP BY id HAVING count(*) = 1")}
     peers = places_linked.routes(config, view, direct)
     links = linked_places.current(routes=any(auto for _, auto, _ in view.routes.values()))
@@ -170,6 +171,29 @@ def routes(config: HarnessPaths, local: Endpoint) -> dict[str, Route]:
         found[key] = Route(
             name, machines.reach(peer), matches[0]["id"], host["id"], _stamp([key, name, peer, matches[0]["id"], host["id"]]), bool(peer.get("limited"))
         )
+    for alias, saved in aliases.items():
+        offer = saved.get("offer", {})
+        guest = offer.get("native")
+        if not guest:
+            continue
+        projects = [p for p in offer.get("projects", ()) if local.repo in p["repos"]]
+        if not projects:
+            continue
+        primary = found.get(guest)
+        if primary is None:
+            raise live.Unseen("live_route", "The native alias has no current project endpoint.")
+        _require(
+            len(projects) == 1
+            and tuple(sorted(projects[0]["repos"])) == local.repos
+            and view.offers.get(alias, {}).get("native") == guest
+            and primary.host == offer["host"]["id"]
+            and primary.name == saved["name"]
+            and direct.get(alias) == primary.name
+            and alias not in found,
+            "The native alias disagrees with the project endpoint.",
+        )
+        if native is not None:
+            native["native:" + alias] = _stamp([guest, primary.stamp, saved["route"], projects[0]["id"]])
     return found
 
 
@@ -241,7 +265,24 @@ def _exchange(route: Route | None, request: Row, limit: float) -> Row:
         processes.finish_group(process)
 
 
-type Targets = Callable[[HarnessPaths], dict[str, str]]
+class Receipt(NamedTuple):
+    commit: str
+    stamp: str
+    site: str
+    operation: str
+
+    @property
+    def delivery(self) -> str:
+        return _stamp([self.commit, self.stamp])
+
+
+class Delivery(NamedTuple):
+    routes: dict[str, str]
+    labels: dict[str, str]
+    observe: Callable[[], dict[str, Receipt]]
+
+
+type Targets = Callable[[HarnessPaths], Delivery]
 
 
 class Project:
@@ -259,8 +300,10 @@ class Project:
         self.preparing = preparing
         self.targets = targets
         self.config = config
-        self.local, self.root = _local(config, repo)
-        _require(root is None or root.resolve() == self.root, _UNREAD)
+        if root is None:
+            self.local, self.root = _local(config, repo)
+        else:
+            self.local, self.root = endpoint(config, repo, root=root), root.resolve()
         self.folder = live.store(config, self.root).parent
         self.file = self.folder / "decision.json"
         self.lock = self.folder / "decision.lock"
@@ -359,22 +402,28 @@ class Project:
         )
         return runs
 
-    def destinations(self) -> tuple[dict[str, str], dict[str, list[str]]]:
+    def destinations(self) -> tuple[Delivery, dict[str, list[str]]]:
         _require(self.targets and self.how.packaged, _UNREAD)
         assert self.targets
-        fingerprints = self.targets(self.config)
+        delivery = self.targets(self.config)
         here = neighbours.name_here(self.config.state)
+        fingerprints = delivery.routes
         _require(here and here in fingerprints, _UNREAD)
-        peers = routes(self.config, self.local)
+        native: dict[str, str] = {}
+        peers = routes(self.config, self.local, native=native)
+        delivery = delivery._replace(labels=delivery.labels | native)
         by_name = {one.name: (key, one) for key, one in peers.items()}
         sites = {here: [self.local.environment, self.local.host]}
+        helpers = machines.load(self.config, "helpers")
         for name in fingerprints.keys() - {here}:
-            _require(name in by_name, f"Cannot prove release destination {name}.")
+            if name not in by_name:
+                _require(name in helpers, f"Cannot prove release destination {name}.")
+                sites[name] = ["", ""]
+                continue
             key, route = by_name[name]
             _permitted(self.config, self.root, route)
             sites[name] = [key, route.host]
-        _require(len({x[0] for x in sites.values()}) == len(sites), "Duplicate delivery destination.")
-        return fingerprints, sites
+        return delivery, sites
 
     def owner(self, lead: threads.Address, agreement: str = "") -> Row:
         return dict(repo=self.local.repo, line=self.how.line, lead=list(lead), epoch=token_hex(16), agreement=agreement or self.part["agreement"])
@@ -634,11 +683,12 @@ class Project:
         return str(self.part["publication"])
 
     def same_destinations(self) -> bool:
-        fingerprints, sites = self.destinations()
+        delivery, sites = self.destinations()
         return (
-            fingerprints == self.part["routes"]
+            delivery.routes == self.part["routes"]
+            and delivery.labels == self.part["labels"]
             and {name: v[0] for name, v in sites.items()} == self.part["targets"]
-            and self.publication() == _stamp([self.part["origin"], self.part["targets"], self.part["installations"]])
+            and self.publication() == _stamp([self.part["origin"], self.part["targets"], self.part["installations"], self.part["receivers"]])
         )
 
     def can_execute(self) -> bool:
@@ -695,6 +745,9 @@ class Project:
                 job.update(capability=capability, authority=_stamp([self.local, self.resources]))
                 if follow:
                     job.update(follow=follow)
+                elif self.how.packaged and last:
+                    _require(last["state"] == live.LIVE and last.get("delivery"), "The last delivery is unresolved.")
+                    job["previous"] = last["delivery"]
                 record.update(pid=os.getpid(), job=job, origin=origin._asdict(), proof=proof, phase="reserved")
                 _save(self.file, record)
         if running:
@@ -772,7 +825,8 @@ class Project:
             self.check(old, job)
         if self.guard:
             _require(list(self.lead()) == self.part["lead"] and job["executor"] == self.guard["publisher"] and old == self.guard["old"], _NO_LEAD)
-            Transition(self).verify(step, run=run)
+            if step != "switch":
+                Transition(self).verify(step, run=run)
             self.check(old, job)
         with files.exclusive_lock(self.lock):
             _require(_read(self.file) == record and record["lead"] == list(self.lead()), _NO_LEAD)
@@ -780,7 +834,10 @@ class Project:
                 _require(record["phase"] == "reserved", "That release has already started.")
                 record.update(old=old, run=run)
             else:
-                _require((record["old"], record["run"]) == (old, run) and record["phase"] == {"publish": "start", "distribute": "publish"}[step], _UNKNOWN)
+                expected = {"publish": "start", "distribute": "publish", "switch": "distribute"}
+                _require((record["old"], record["run"]) == (old, run) and record["phase"] == expected[step], _UNKNOWN)
+                if step == "switch":
+                    return {"permitted": step}
             record["phase"] = step
             _save(self.file, record)
         return {"permitted": step}
@@ -843,6 +900,13 @@ class Project:
             result["due"] = min(filter(None, (later, retry)), default=0)
         if not prior and one.state == live.LIVE and job.code != 0:
             result["state"] = live.NOT_OUT
+        if result["state"] == live.LIVE and self.how.packaged:
+            _require(one.installations.keys() == self.part["targets"].keys() and all(r[0] == one.new for r in one.installations.values()), _UNKNOWN)
+            batch = _read(self.config.state / "releases" / "last.json")
+            _require(batch["batch"] == one.batch and batch["commit"] == one.new and not batch.get("trouble"), _UNKNOWN)
+            result["delivery"] = _stamp(
+                {k: Receipt(r[0], r[2], self.part["receivers"][k], batch["said"][k]["operation"]) for k, r in one.installations.items()}
+            )
         _save(self.folder / "result.json", result)
         return result
 
@@ -985,7 +1049,24 @@ class Transition:
                     result == request["result"] and one.id == result["id"] and one.new == p.tip and one.old == self.guard["old"] and completed(p, one), _UNKNOWN
                 )
                 if p.how.packaged:
-                    proof.update(receipts={k: _stamp([r[0], r[2]]) for k, r in one.installations.items()})
+                    delivery, _ = p.destinations()
+                    seen = delivery.observe()
+                    sent = _read(p.config.state / "releases" / "last.json")["said"]
+                    _require(
+                        set(seen) == set(one.installations)
+                        and _stamp(seen) == result["delivery"]
+                        and all(
+                            r.commit == p.tip
+                            and r.site == part["receivers"][name]
+                            and r.stamp == one.installations[name][2]
+                            and r.delivery != part["observed"][name]
+                            and r.operation
+                            and r.operation == sent[name]["operation"]
+                            for name, r in seen.items()
+                        ),
+                        "The receiver has not confirmed the approved operation.",
+                    )
+                    proof.update(receipts={k: r.delivery for k, r in seen.items()})
             else:
                 _require(
                     runs and runs[-1].id == request["run"] and runs[-1].new == p.tip and runs[-1].old == self.guard["old"] and runs[-1].state == live.GOES,
@@ -1027,13 +1108,16 @@ class Transition:
         with ThreadPoolExecutor(max_workers=4) as pool:
             rows = dict(zip(keys, pool.map(one, keys), strict=True))
         _require(all(r["installation"] == facts["members"][key]["installation"] for key, r in rows.items()), _UNREAD)
+        if p.how.packaged and stage not in ("ack", "adopt"):
+            _require(all(r.get("delivery") == facts["members"][k].get("delivery") for k, r in rows.items() if facts["members"][k].get("observer")), _UNREAD)
         if stage == "adopt":
             _require(_read(p.file).get("last") == result and self.p.lead() == who, _NO_LEAD)
             one(self.here)
         if stage == "ack" and p.how.packaged:
             receipts = rows[self.guard["publisher"]]["receipts"]
             _require(
-                receipts == {name: rows[target[0]]["delivery"] for name, target in facts["targets"].items()},
+                receipts.keys() == facts["targets"].keys()
+                and all(rows[target[0]]["delivery"] == receipts[name] for name, target in facts["targets"].items() if target[0]),
                 "Every installation must acknowledge the published policy.",
             )
 
@@ -1094,8 +1178,6 @@ class Commission:
             and not any(
                 os.path.lexists(path)
                 for path in (
-                    p.private.with_suffix(".first"),
-                    p.private.with_suffix(".spent"),
                     p.folder / "publishing.json",
                     p.folder / "result.json",
                 )
@@ -1107,6 +1189,7 @@ class Commission:
         _require(name, "This installation's identity is unknown.")
         required = {who[0] for _, key, who in world.heirs if key == part}
         required |= {old[0] for old, new in world.moves.items() if list(new) == lead and desk.is_thread(old)}
+        authorities = set(required)
         with neighbours.opened(config.state) as db:
             _require(db, _UNREAD)
             view = neighbours_list.placement(db, connected=False)
@@ -1130,6 +1213,7 @@ class Commission:
         for pin in pins:
             _require(pin == name or pin in named, f"Unknown historical release machine {pin}.")
             required.add(here if pin == name else named[pin])
+            authorities.add(here if pin == name else named[pin])
         permitted = not limited and (not p.how.on or p.how.on == name) and (not p.limits or p.limits.get("execute") is True)
         row: Row = dict(
             name=name,
@@ -1142,6 +1226,7 @@ class Commission:
             setup=p.setup,
             routes=_stamp({key: route.stamp for key, route in peers.items()}),
             required=sorted(required),
+            authorities=sorted(authorities),
             policies=policies,
             pins=pins,
             unpinned=unpinned,
@@ -1178,7 +1263,8 @@ class Commission:
                 _require(remote.reserve(root), "Cannot identify the approved publication origin.")
                 origin = remote.repo
             _require(origin and published and (not p.limits or p.limits.get("origin", origin) == origin), "Unconfirmed publisher origin.")
-            fingerprints, sites = p.destinations()
+            delivery, sites = p.destinations()
+            fingerprints = delivery.routes
             _require((not p.limits or p.limits.get("targets", sorted(sites)) == sorted(sites)), "The local destination approval differs.")
             _require(all(fingerprints.get(k) == v[1] for k, v in previous.items()), "Earlier installation routes are unresolved.")
             row["prior"] = {name: _stamp([record[0], record[2]]) for name, record in previous.items()}
@@ -1193,7 +1279,16 @@ class Commission:
                     "The previous delivery destinations are unresolved.",
                 )
                 row.update(receipt=_stamp(last), delivered={k: _stamp([v["has"], v.get("stamp")]) for k, v in last["said"].items()})
-            row.update(origin=origin, targets=sites, fingerprints=fingerprints)
+            observed = delivery.observe()
+            _require(all(r.commit == published for r in observed.values()), "A destination has a different published version.")
+            row.update(
+                origin=origin,
+                targets=sites,
+                fingerprints=fingerprints,
+                labels=delivery.labels,
+                receivers={k: r.site for k, r in observed.items()},
+                observed={k: r.delivery for k, r in observed.items()},
+            )
 
     def respond(self, action: str, source: Endpoint, data: Row) -> Row:
         p = self.p
@@ -1225,8 +1320,16 @@ class Commission:
             fact.update(publication=data["publication"])
             if info.get("targets"):
                 targets = {name: target[0] for name, target in info["targets"].items()}
-                _require(data["publication"] == _stamp([info["origin"], targets, data["installations"]]), _UNREAD)
-                fact.update(origin=info["origin"], targets=targets, installations=data["installations"], routes=info["fingerprints"])
+                _require(data["publication"] == _stamp([info["origin"], targets, data["installations"], info["receivers"]]), _UNREAD)
+                fact.update(
+                    origin=info["origin"],
+                    targets=targets,
+                    installations=data["installations"],
+                    routes=info["fingerprints"],
+                    labels=info["labels"],
+                    receivers=info["receivers"],
+                    observed=info["observed"],
+                )
         with files.exclusive_lock(p.lock):
             old = _read(p.joined)
             p.idle()
@@ -1268,8 +1371,10 @@ class Commission:
                 _require((route.name, route.host, route.limited) == (row["name"], row["host"], row["limited"]), _UNREAD)
             missing = set(row["required"]) - rows.keys()
             _require(not missing, "A known earlier publisher or handover is missing from the verified project.")
-            if not row["limited"] or row["runs"] or row.get("receipt"):
+            if not row.get("observer") and (not row["limited"] or row["runs"] or row.get("receipt")):
                 publishers.add(key)
+        inactive = {k for k, r in rows.items() if r.get("observer")}
+        _require(not any(set(row.get("authorities", [])) & inactive for row in rows.values()), "An earlier publisher is no longer participating.")
         _require(any(r["available"] for r in rows.values()), "No capable authorized publisher is confirmed.")
         result: Row = dict(
             lead=list(lead),
@@ -1292,22 +1397,32 @@ class Commission:
         copies = [r for r in rows.values() if r.get("targets")]
         if p.how.packaged:
             _require(
-                copies and len({_stamp([r["origin"], r["targets"], r["published"]]) for r in copies}) == 1,
+                copies and len({_stamp([r["origin"], r["targets"], r["published"], r["receivers"], r["observed"]]) for r in copies}) == 1,
                 "The publishers disagree on destination identities or published origin.",
             )
             source = copies[0]
             targets = source["targets"]
             _require(
-                all(names.get(k) == v[0] and rows[v[0]]["host"] == v[1] for k, v in targets.items()), "An intended installation could not confirm its identity."
+                all(
+                    (not v[0] and k not in names)
+                    or (names.get(k) == v[0] and rows[v[0]]["host"] == v[1] and rows[v[0]].get("delivery") == source["observed"][k])
+                    for k, v in targets.items()
+                ),
+                "An intended installation could not confirm its identity.",
             )
-            known = {k: rows[v[0]]["delivery"] for k, v in targets.items()}
+            known = source["observed"]
             for copy in copies:
                 records = copy["prior"] | copy.get("delivered", {})
                 _require(all(known.get(k) == receipt for k, receipt in records.items()), "A recorded installation differs from its destination.")
-            if any(r["unpinned"] or r["runs"] for r in rows.values()):
+            if any(r["unpinned"] or r["runs"] for r in rows.values()) or any(not v[0] or v[0] in inactive for v in targets.values()):
                 _require(any(r.get("receipt") for r in copies), "There is no verified earlier packaged delivery.")
-            result.update(origin=source["origin"], targets=targets, installations={k: rows[v[0]]["installation"] for k, v in targets.items()})
-        earlier = {r["at"] for r in rows.values()} - {p.tip}
+            result.update(
+                origin=source["origin"],
+                targets=targets,
+                receivers=source["receivers"],
+                installations={k: rows[v[0]]["installation"] for k, v in targets.items() if v[0] and v[0] not in inactive},
+            )
+        earlier = {r["at"] for r in rows.values() if not r.get("observer")} - {p.tip}
         if previous_line := live.unguarded_parent(p.root, p.tip):
             earlier.add(previous_line)
         if p.how.packaged:
@@ -1421,7 +1536,7 @@ class Commission:
         if facts.get("guard"):
             common.update(guard=facts["guard"])
         if p.how.packaged:
-            common["publication"] = _stamp([facts["origin"], {k: v[0] for k, v in facts["targets"].items()}, facts["installations"]])
+            common["publication"] = _stamp([facts["origin"], {k: v[0] for k, v in facts["targets"].items()}, facts["installations"], facts["receivers"]])
         for phase in ("prepare", "activate"):
             record = _read(p.file)
             _require(record.get("forming") == digest and self.current() == lead, _NO_LEAD)
@@ -1449,13 +1564,96 @@ class Commission:
         return 0
 
 
+def _observe(config: HarnessPaths, source: Endpoint, ask: Row) -> Row | None:
+    if source.environment == ask["target"] or ask["action"] not in (*_SETUP, "witness"):
+        return None
+    action, data = ask["action"], ask["data"]
+    local, root = _local(config, source.repo)
+    how = live.plan(root)
+    peer = routes(config, local).get(source.environment)
+    if not peer or how.staging or how.via or how.on or (how.put and not (peer.limited and how.packaged)):
+        return None
+    published = places_trip.resolve_ref(root, "refs/remotes/origin/main")
+    line = places_trip.resolve_ref(root, how.line) if how.line else ""
+    if how.put and (published or line == ask["candidate"] or b"origin" in calm_git.look(root, "remote").splitlines()):
+        return None
+    confirm(config, local, source, peer)
+    proof = dict(nonce=ask["nonce"], digest=_stamp(ask))
+    back = dict(ask, action="prove", target=source.environment, source=local._asdict(), nonce=token_hex(16), data=proof)
+    response = _exchange(peer, back, shared.ANSWER_S)
+    _require(response["result"] == {"valid": True} and _point(response["source"]) == source and response["scope"] == ask["scope"], _UNREAD)
+    confirm(config, local, source, peer)
+    part = (desk.PART, local.repo)
+    world = desk.world(config.state, local.environment)
+    lead = world.now(part)
+    _require(
+        not world.trouble
+        and (
+            (peer.limited and lead == part)
+            or (lead[0] == source.environment and desk.is_thread(lead) and not _held(world, lead) and (action == "witness" or list(lead) == data["lead"]))
+        ),
+        _NO_LEAD,
+    )
+    folder = config.state / "live" / local.repo[:16]
+    _require(
+        not any(
+            os.path.lexists(f)
+            for f in (
+                config.config / "live" / f"{local.repo}.json",
+                config.state / "releases" / "last.json",
+                *(
+                    folder / name
+                    for name in ("runs.json", "coordinated", "decision.json", "participation.json", "publishing.json", "result.json", "direct.json", "allowed")
+                ),
+            )
+        )
+        and not any(live.busy(folder / name) for name in ("one.lock", "next.lock") if (folder / name).exists())
+        and not any(key == part and who[0] == local.environment for _, key, who in world.heirs)
+        and not any(old[0] == local.environment and new == lead for old, new in world.moves.items()),
+        _UNREAD,
+    )
+    policy = calm_git.look(root, "show", f"{local.head}:.harness.toml")
+    _require(policy == files.read_bytes(root / ".harness.toml") and how == live.plan(root), _UNREAD)
+    pins, unpinned, policies = live.previous_publishers(root, local.head, published or "")
+    name = neighbours.name_here(config.state)
+    _require(name and not pins, "An earlier publishing role needs verification.")
+    row = dict(
+        observer=True,
+        name=name,
+        host=local.host,
+        limited=peer.limited,
+        installation=_stamp([local, _stamp(how), peer.stamp, line, published, hashlib.sha256(policy).hexdigest()]),
+        required=[],
+        runs=0,
+        available=False,
+        execute=False,
+        pins=pins,
+        unpinned=unpinned,
+        policies=policies,
+    )
+    if (version_there.data(config.home) / ".came.json").is_file():
+        row["installed"], row["delivery"] = installation_evidence(config)
+    if action == "inventory":
+        result = row
+    elif action == "witness":
+        result = dict(installation=row["installation"], delivery=row.get("delivery"))
+    else:
+        _require(_stamp(row) == data["proof"], _UNREAD)
+        result = dict(agreement=data["agreement"], phase=action)
+    return dict(source=local._asdict(), scope=ask["scope"], result=result)
+
+
 def serve(targets: Targets) -> int:
     try:
         ask = shared.hear(0)
         _require(ask["v"] == _VERSION and ask["target"] == threads.machine(), _UNREAD)
         source = _point(ask["source"])
         preparing = ask["preparing"] is True
-        project = Project(paths.resolve(), source.repo, targets=targets, preparing=preparing, candidate=ask["candidate"], transfer=True)
+        config = paths.resolve()
+        if (preparing or ask["action"] == "witness") and (seen := _observe(config, source, ask)):
+            shared.say(1, dict(v=_VERSION, reply=_stamp(ask), **seen))
+            return 0
+        project = Project(config, source.repo, targets=targets, preparing=preparing, candidate=ask["candidate"], transfer=True)
         _require(ask["scope"] == project.scope and project.tip == ask["candidate"], _UNREAD)
         if source.environment == project.local.environment:
             _require(preparing and ask["action"] == "inventory" and source == project.local, _UNREAD)
@@ -1509,10 +1707,8 @@ class Job:
             yield
 
 
-def publishing(root: Path, commit: str, step: str, targets: dict[str, str]) -> None:
+def publishing(root: Path, commit: str, step: str, targets: Delivery) -> tuple[dict[str, Receipt], set[str]]:
     request = os.environ.get("HARNESS_LIVE_JOB")
-    if not request and not live.coordinated(root):
-        return
     p = Project(paths.resolve(), own_changes.identity(root), root, targets=lambda _: targets, transfer=True)
     record = _read(p.folder / "publishing.json")
     _require(
@@ -1530,11 +1726,41 @@ def publishing(root: Path, commit: str, step: str, targets: dict[str, str]) -> N
         key = p.part["targets"][name]
         _require(p.send(key, "identify", {})["installation"] == p.part["installations"][name], "A delivery installation has changed.")
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(verify, targets))
+    members = set(p.part["installations"])
+    seen: dict[str, Receipt] = {}
+    if step != "switch":
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(verify, members))
+        seen = targets.observe()
+        last = _read(p.config.state / "releases" / "last.json")
+        previous = record["job"].get("previous")
+        expected = previous or _stamp(p.part["observed"])
+        if last:
+            _require(not last.get("trouble"), _UNREAD)
+            if last.get("commit") == record["old"]:
+                recent = {
+                    k: Receipt(r["has"], r["stamp"], r["site"], r["operation"]) if previous else _stamp([r["has"], r["stamp"]])
+                    for k, r in last["said"].items()
+                    if r["target"] == targets.routes[k] and not r["bad"]
+                }
+                _require(_stamp(recent) == expected, _UNREAD)
+            else:
+                _require(
+                    previous
+                    and not p.guard
+                    and places_trip.resolve_ref(root, last["commit"]) == last["commit"]
+                    and calm_git.look(root, "merge-base", last["commit"], record["old"]).decode().strip() == last["commit"],
+                    _UNREAD,
+                )
+        _require(
+            _stamp(seen if previous else {k: v.delivery for k, v in seen.items()}) == expected
+            and all(r.commit == record["old"] and r.site == p.part["receivers"][k] for k, r in seen.items()),
+            "A previous delivery receipt changed.",
+        )
     job = Job(p, record["job"])
     p.check(record["old"], job.data)
     job.allow(record["old"], record["run"], step)
+    return seen, members
 
 
 def run(config: HarnessPaths, root: Path, *, commission: bool, as_json: bool, targets: Targets, scheduled: bool = False, confirm: str = "") -> int:

@@ -322,7 +322,7 @@ def coordinated(root: Path, *, repo: str = "") -> bool:
     repo = repo or own_changes.identity(root)
     private = config.config / "live"
     history = config.state / "live" / repo[:16]
-    evidence = [private / f"{repo}.{ext}" for ext in ("json", "first", "spent")]
+    evidence = [private / f"{repo}.json"]
     evidence.extend(history / name for name in ("coordinated", "participation.json", "decision.json", "publishing.json", "result.json"))
     for file in evidence:
         try:
