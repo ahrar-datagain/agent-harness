@@ -30,6 +30,7 @@ from harness_core import (
     places_linked,
     pulls_ask,
     readings,
+    return_range,
     review_captain,
     rules_source,
     threads,
@@ -643,7 +644,8 @@ class Lands:
 
     def comparison(self, config: paths.HarnessPaths, proof: desk_return.Checked) -> None:
         n = proof.nomination
-        line = n.scope.base
+        line = proof.project.local.head
+        desk_return.require(return_range.on_line(self.root, n.scope.base, line) and return_range.separate(self.root, n.scope, line))
         with files.exclusive_lock(self.folder / _LOCK, timeout_s=0):
             desk_return.require(self.line() == line and self.kept.get("watch") and 0 < self.kept.get("since", 0) <= n.at)
             desk_return.require(files.read_state(self.folder / _KEPT, default={}) == self.kept and n.tip not in self.kept.get("back", {}))
@@ -654,7 +656,7 @@ class Lands:
             found = self.judged(facts, line, candidates)
             desk_return.require(len(found) == 1 and not found[0].why and not found[0].low and not found[0].prior)
             new, picked, clashes = self._joined(line, found)
-            desk_return.require(picked == found and not clashes and self._git("log", "-1", "--format=%T %P", new) == f"{n.scope.tree} {line} {n.tip}")
+            desk_return.require(picked == found and not clashes and return_range.combined(self.root, n.scope, line, new))
             desk_return.require(not any(self._checked(line, new)))
         checked, _ = desk_return.collect(config, n, again=proof)
         with files.exclusive_lock(self.folder / _LOCK, timeout_s=0):
@@ -871,7 +873,7 @@ class Lands:
         tips, state = {x.tip for x in picked}, self.state
         for _ in range(_TRIES):
             who_read.hears(state, now := time.time())
-            its = said(state, now, comparison=comparison)
+            its = said(state, now, comparison=comparison) if comparison else said(state, now)
             if picked[0].kind == "remove" and (prior := picked[0].prior):
                 valid = bool(self.refused(its, line, [prior]))
             else:
@@ -879,14 +881,15 @@ class Lands:
             if not valid:
                 (self.folder / _LOOKED).unlink(missing_ok=True)
                 return True, ""
-            with readings.writing(state), migration_view.writing(state, who_read.store(state)), desk.writing(state), neighbours.writing(state):
+            with readings.writing(state), migration_view.writing(state, who_read.store(state)), desk.writing(state) as local, neighbours.writing(state):
                 if self.line() != line:
                     return True, ""
-                current = said(state, now, comparison=comparison)
+                current = said(state, now, comparison=comparison) if comparison else said(state, now)
                 if current.facts() != its.facts() or any(x.low and not review_captain.still(current.reads, x.lines[0], x.low, self._repo) for x in picked):
                     continue
                 if comparison:
                     comparison.current(paths.resolve())
+                    desk_return.consume(local, comparison.nomination, comparison.evidence["request"])
                 refused = self._forward(line, new)
             text = f"{picked[-1].name} is checked, and the main checkout can't move forward: {refused}"
             who_hears.matter(state, f"landing.{self.folder.name}", "THE MAIN LINE", threads.one_line(text, desk.LETTERS) if refused else "", folder=self.root)

@@ -689,19 +689,52 @@ class Beside:
         self.pool.shutdown()
 
 
-def comparison(config: paths.HarnessPaths, hand: Hand, confirm: Callable[[], None]) -> None:
+def comparison(config: paths.HarnessPaths, hand: Hand, confirm: Callable[[], None], still_current: Callable[[], None]) -> None:
     current = _Go(config, threads.machine(), time.time(), comparison=hand)
     current.names = kept_messages.places(current.state)
     current.marks = review_repairs.requests(current.state, [hand])
     current.reads([hand])
-    if not current.ordinary(hand) or current.held(hand) or not current.still(hand) or current.needs(hand)[0] != FIRST:
+    if not current.ordinary(hand) or current.held(hand) or not current.still(hand):
         return
     if original(config.state, hand.thread, hand.tip) != hand:
         return
+    if pending := hand.next:
+        machine = pending["place"]["machine"]
+        thread = readings.OURS + pending["id"]
+        if (
+            pending["new"]["thread"] != thread
+            or pending["new"]["order"] != thread
+            or pending["new"]["model"] != _model(pending["place"]["target"])
+            or pending["new"]["project"] != pending["place"]["project"]
+            or pending.get("goes_on")
+            or pending.get("successor")
+            or pending.get("old")
+            or pending.get("attempt") != 1
+            or pending.get("round") != 1
+            or pending.get("code") != FIRST
+            or pending.get("also")
+            or pending.get("fresh") != neighbours_list.digest([(current.here, hand.thread), hand.lead, hand.unit, hand.tip, hand.about])
+            or current.needs(hand)[0] != FIRST
+        ):
+            return
+        current.asks_all([hand])
+        stand = current.asked.get((machine, thread), {})
+        if stand.get("began") and stand.get("status") in desk.WORKS | desk.ENDED and not stand.get("stopped"):
+            confirm()
+            still_current()
+            if original(config.state, hand.thread, hand.tip) == hand:
+                current.admits(hand, stand["began"])
+        return
+    if current.needs(hand)[0] != FIRST:
+        return
+    confirm()
+    if original(config.state, hand.thread, hand.tip) != hand:
+        return
+    confirmed = time.monotonic()
     taken = current.takes(hand, FIRST)
     if taken.next and taken.next["attempt"] == taken.next["round"] == 1 and not taken.next["old"]:
-        confirm()
-        if original(config.state, hand.thread, hand.tip) == taken:
+        still_current()
+        if original(config.state, hand.thread, hand.tip) == taken and time.monotonic() - confirmed < LOOK_S:
             current.begins(taken)
 
 
@@ -1449,6 +1482,8 @@ class _Go:
         world = self.its.world
         known = {world.now(one.reader): one.unit for one in sorted(self.its.readings, key=lambda r: r.when)}
         active = {who: title for who, (title, _) in world.titles.items() if world.states.get(who) in desk.WORKS and goes_on.reads(title)}
+        if self.comparison and (pending := self.comparison.next):
+            active.pop((pending["place"]["machine"], readings.OURS + pending["id"]), None)
         titles = [_names(known.get(who, title)) for who, title in active.items()]
         named = {desk.heading(title).casefold() for who, title in active.items() if who not in known}
         return _by_tip(self.state, self.now), titles, named
@@ -1553,7 +1588,7 @@ class _Go:
             and hand is original
             and self.ordinary(hand, place)
         )
-        ordinary = first and (required or replacing)
+        ordinary = first and (required or replacing or self.comparison is not None)
         if replacing and (not ordinary or not place or not place.machine or step.why or place.target != hand.next["place"]["target"]):
             if place and place.reservation:
                 places.release(self.config, place.reservation)

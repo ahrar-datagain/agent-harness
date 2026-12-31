@@ -87,6 +87,7 @@ type Said = tuple[dict[str, Any], list[str]]
 type Does = Callable[[argparse.Namespace, Path, Address, float], Said]
 MORE: tuple[Callable[[Any], Mapping[str, Does]], ...] = (
     readings.add,
+    readings.comparison,
     words.add,
     graph.add,
 )

@@ -80,3 +80,50 @@ def verify(root: Path, scope: Range, raw: bytes) -> None:
         actual = {row.split()[1] for row in index.splitlines()}
         if len(actual) != int.from_bytes(raw[8:12]) or actual != _objects(here, scope):
             raise HarnessError("return_extra_objects")
+
+
+def on_line(root: Path, base: str, head: str) -> bool:
+    if oid(head) == oid(base):
+        return True
+    if git(root, "rev-parse", "--is-shallow-repository", env=content.ENV) != b"false\n":
+        return False
+    distance = int(git(root, "rev-list", "--count", "--first-parent", head, "^" + base, "--", env=content.ENV))
+    prior = git(root, "rev-parse", "--quiet", "--verify", f"{head}~{distance}", missing=True, env=content.ENV)
+    return prior.strip() == base.encode()
+
+
+def separate(root: Path, scope: Range, head: str) -> bool:
+    if head == scope.base:
+        return True
+
+    def touched(tip: str) -> set[bytes]:
+        raw = git(
+            root,
+            "log",
+            "--first-parent",
+            "--diff-merges=first-parent",
+            "--no-renames",
+            "--name-only",
+            "--format=",
+            "-z",
+            tip,
+            "^" + scope.base,
+            "--",
+            env=content.ENV,
+        )
+        return set(raw.split(b"\0")) - {b""}
+
+    return touched(scope.tip).isdisjoint(touched(head))
+
+
+def combined(root: Path, scope: Range, head: str, candidate: str) -> bool:
+    parents = git(root, "log", "-1", "--format=%P", oid(candidate), env=content.ENV).decode().split()
+    if parents != [head, scope.tip]:
+        return False
+
+    def difference(before: str, after: str) -> bytes:
+        return git(
+            root, "diff-tree", "--raw", "-r", "-z", "--no-renames", "--no-abbrev", "--no-ext-diff", "--no-textconv", before, after, "--", env=content.ENV
+        )
+
+    return difference(head, candidate) == difference(scope.base, scope.tip)

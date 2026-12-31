@@ -53,19 +53,6 @@ _DEFAULT: Final = "By default, each new hand-in with a commit gets an available 
 
 
 def add(sub: Any) -> Mapping[str, Any]:
-    recover = sub.add_parser(
-        "return",
-        allow_abbrev=False,
-        help="as project lead, recover one nominated comparison from its original writer",
-        description="Use the original desk key and submission time. Only the current project lead can request a return at the designated checkout.",
-        epilog="The nomination is JSON with repo, key, at, unit, ticket, branch, writer, captain, lead and scope. Each actor is an array of environment and thread IDs. "
-        "Scope contains base, tip, tree and commits, the full commit IDs from the first change through the tip in order. A retry must match all fields.",
-    )
-
-    how = recover.add_mutually_exclusive_group(required=True)
-    how.add_argument("--nomination", type=Path, help="local file naming the original submission, assignment and exact ordered Git range")
-    how.add_argument("--peer", action="store_true", help=argparse.SUPPRESS)
-    recover.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     low = sub.add_parser("check-low", allow_abbrev=False, help="as the subject captain, inspect an exact LOW correction to an independent GO")
     low.add_argument("unit", metavar="UNIT")
     low.add_argument("writer", metavar="WRITER", help="the writer's full thread ID")
@@ -99,25 +86,7 @@ def add(sub: Any) -> Mapping[str, Any]:
     who = sub.add_parser("who-read", allow_abbrev=False, help="which of these commits have a reader's yes. End code 0 if all have one")
     who.add_argument("commits", nargs="*", metavar="COMMIT", help="or a range, BASE..TIP, in the repository where you stand")
     who.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-    return {"return": _comparison, "check-low": _check_low, "plan": _plan, "stop": _stop, "go-on": _go_on, "who-read": _who_read}
-
-
-def _comparison(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
-    import subprocess
-
-    from harness_core import desk_return, shared
-
-    try:
-        if opts.peer:
-            desk_return.serve()
-            raise SystemExit(0)
-        with opts.nomination.open("rb") as file:
-            body = file.read(shared.LARGEST + 1)
-        desk_return.require(len(body) <= shared.LARGEST)
-        result = desk_return.request(paths.resolve(), mine, json.loads(body))
-        return result, [f"{result['key']} at {result['at']} · {result['tip']} · {result['state']}"]
-    except (*readings.broken(), ImportError, AttributeError, subprocess.SubprocessError):
-        raise desk.No("return_wait", desk_return.WAIT) from None
+    return {"check-low": _check_low, "plan": _plan, "stop": _stop, "go-on": _go_on, "who-read": _who_read}
 
 
 def _check_low(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
@@ -137,6 +106,41 @@ def _check_low(opts: argparse.Namespace, state: Path, mine: Address, now: float)
         result["diff"],
         f"Inspection {result['inspection']}. Only if every change fixes these findings, repeat with --only followed by the inspection ID and 1=FINDING 2=FINDING ... for every hunk. Other changes need independent review.",
     ]
+
+
+def comparison(sub: Any) -> Mapping[str, Any]:
+    recover = sub.add_parser(
+        "return",
+        allow_abbrev=False,
+        help="as project lead, recover one nominated comparison from its original writer",
+        description="Use the original desk key and submission time. Only the current project lead can request a return at the designated checkout.",
+        epilog="The nomination is JSON with repo, key, at, unit, ticket, branch, writer, captain, lead and scope. Each actor is an array of environment and thread IDs. "
+        "Scope contains base, tip, tree and commits, the full commit IDs from the first change through the tip in order. A retry must match all fields.",
+    )
+
+    how = recover.add_mutually_exclusive_group(required=True)
+    how.add_argument("--nomination", type=Path, help="local file naming the original submission, assignment and exact ordered Git range")
+    how.add_argument("--peer", action="store_true", help=argparse.SUPPRESS)
+    recover.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    return {"return": _comparison}
+
+
+def _comparison(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    import subprocess
+
+    from harness_core import desk_return, shared
+
+    try:
+        if opts.peer:
+            desk_return.serve()
+            raise SystemExit(0)
+        with opts.nomination.open("rb") as file:
+            body = file.read(shared.LARGEST + 1)
+        desk_return.require(len(body) <= shared.LARGEST)
+        result = desk_return.request(paths.resolve(), mine, json.loads(body))
+        return result, [f"{result['key']} at {result['at']} · {result['tip']} · {result['state']}"]
+    except (*readings.broken(), ImportError, AttributeError, subprocess.SubprocessError):
+        raise desk.No("return_wait", desk_return.WAIT) from None
 
 
 def _who_read(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:

@@ -3,6 +3,7 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -88,7 +89,7 @@ def prepare(side: str) -> dr.Nomination | None:
     g("config", "user.email", "shop@example.test")
     (main / "prices").write_text("1")
     (main / ".harness.toml").write_text(
-        '[live]\nline = "main"\ncoordination = "required"\nput = "true $COMMIT"\nseen = "true"\ncheck = "git grep -q 2 $COMMIT -- prices"\nread = "landed"\nyes = "nobody"\n'
+        '[live]\nline = "main"\ncoordination = "required"\nput = "true $COMMIT"\nseen = "true"\ncheck = "git grep -q 2 $COMMIT -- prices"\nread = "landed"\nyes = "nobody"\n[ways]\nprices = "cat prices > $OUT/prices"\n'
     )
     g("add", "--", "prices", ".harness.toml")
     g("commit", "-qm", "Initial")
@@ -120,7 +121,14 @@ def prepare(side: str) -> dr.Nomination | None:
     if side == "gate":
         landing.Lands(config(), main).keeps(watch=repo, since=when - 20)
     if side == "source":
-        g("switch", "-qc", "price")
+        main = base / side / "price-worktree"
+        g("worktree", "add", "-q", "-b", "price", str(main), "main")
+        with sqlite3.connect(store) as db:
+            db.execute(
+                "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.worktreePath',?) WHERE thread_id=?",
+                (str(main), writer[1]),
+            )
+        invented.SHOP = main
         (main / "prices").write_text("2")
         g("add", "--", "prices")
         g("commit", "-qm", "SHOP-2 Prices", "--", "prices")
@@ -213,14 +221,20 @@ channel = base / "ssh"
 channel.write_text("""#!/bin/sh
 while [ "$1" != -- ] && [ "$#" -gt 0 ]; do shift; done
 case "$2" in source|captain|gate) ;; *) exit 25;; esac
-case "$3" in *" desk return --peer;"*) ;; *) exit 28;; esac
+case "$3" in
+*" desk return --peer;"*) set -- "$1" "$2" desk return --peer;;
+*" live --project-request;"*) set -- "$1" "$2" live --project-request;;
+*) exit 28;;
+esac
 export HOME="$(dirname "$0")/$2"
+export PATH="$SHOP_PATH"
 unset T3CODE_THREAD_ID
 cd "$HOME" || exit 29
-exec "$HOME/.local/bin/harness" desk return --peer 2>>"$(dirname "$0")/errors"
+shift 2
+exec "$HOME/.local/bin/harness" "$@"
 """)
 channel.chmod(0o755)
-os.environ["PATH"] = f"{base}:/usr/bin:/bin"
+os.environ["SHOP_PATH"] = os.environ["PATH"] = f"{base}:/usr/bin:/bin"
 live.begin = lambda *a, **k: None
 neighbours.begin = lambda *a, **k: None
 
@@ -250,11 +264,10 @@ def register(side):
 def join(side, others):
     enter(side)
     c = config()
-    (c.config / "live").mkdir(exist_ok=True, parents=True)
-    (c.config / "live" / f"{repo}.json").write_text(json.dumps(dict(project="p", line="main", execute=side == "gate")))
+    c.config.mkdir(exist_ok=True, parents=True)
     c.host_toml.write_text(
         "".join(
-            f"[{'helpers' if 'source' in (side, other) else 'machines'}.{other}]\nssh='{other}'\nfolder='~/runs'\npython='python3'\nuv='uv'\ncheckouts=['~/Documents/shop']\n"
+            f"[{'helpers' if 'source' in (side, other) else 'machines'}.{other}]\nany=true\nssh='{other}'\nfolder='~/runs'\npython='python3'\nuv='uv'\ncheckouts=['~/Documents/shop']\n"
             for other in others
         )
     )
@@ -281,8 +294,6 @@ def join(side, others):
     with neighbours.writing(state()) as db:
         neighbours_list.keep(db, time.time(), connected=linked, called=side)
     neighbours.alive(state())
-    if side == "gate":
-        (live.store(c, invented.SHOP).parent / "decision.json").write_text(json.dumps(dict(repo=repo, line="main", lead=lead, epoch="1")))
 
 
 n = prepare("source")
@@ -295,6 +306,40 @@ reports = {side: register(side) for side in actors}
 for role in actors:
     join(role, [other for other in actors if other != role])
 enter("gate")
+
+
+def commission(*args):
+    for side in actors:
+        neighbours.alive(base / side / ".local/state/agent-harness")
+    return subprocess.run(
+        [sys.executable, "-m", "harness_cli", "live", "--json", "allow", "--coordinate", *args], cwd=invented.SHOP, text=True, capture_output=True, timeout=90
+    )
+
+
+preview = commission()
+if preview.returncode != 1 or "proposal" not in preview.stdout:
+    raise RuntimeError(preview.stdout + preview.stderr)
+plan = json.loads(preview.stdout)
+inventory = plan["inventory"]
+if (
+    plan["commissioned"] is not False
+    or set(inventory["members"]) != set(actors)
+    or set(inventory["publishers"]) != {"gate", "captain"}
+    or inventory["lead"] != list(lead)
+    or inventory["candidate"] != repo
+):
+    raise RuntimeError("The proposed Shop membership changed.")
+confirmed = commission(plan["proposal"])
+if confirmed.returncode:
+    raise RuntimeError(confirmed.stdout + confirmed.stderr)
+print("Shop confirmed the two original publishers and the limited writer.")
+(invented.SHOP / "stock").write_text("In stock")
+g("add", "--", "stock")
+g("commit", "-qm", "Stock", "--", "stock")
+line = g("rev-parse", "HEAD")
+register("gate")
+for name in actors:
+    neighbours.alive(base / name / ".local/state/agent-harness")
 form = base / "form.json"
 form.write_text(json.dumps(n.fields()))
 
@@ -314,7 +359,7 @@ for side in ("captain", "gate"):
     read = cli()[1]
     matches = [line for line in read["lines"] if line["key"] == n.key and line["at"] == n.at and line["tip"] == n.tip]
     print(side, "has the original comparison", len(matches))
-print("The reviewed prices reached the main line", g("rev-parse", "HEAD^2") == n.tip)
+print("The reviewed prices joined the new stock change", g("log", "-1", "--format=%P") == f"{line} {n.tip}")
 print("A repeat leaves the same join", cli("return", "--nomination", str(form))[0] != 0 and g("rev-parse", "HEAD^2") == n.tip)
 os.chdir(base.parent)
 root.cleanup()

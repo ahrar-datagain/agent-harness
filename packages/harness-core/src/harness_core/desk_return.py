@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import time
 from collections.abc import Iterator
 from importlib import import_module
@@ -187,7 +188,8 @@ def _decisions(state: Path, n: Nomination, its: readings.Known, hand: readings.H
             raise desk.No("return_unknown", WAIT)
         orders = db.execute(sql, (n.writer[1], n.unit, json.dumps(n.scope.commits))).fetchall()
     require(len(decisions) <= 1 and orders == [(r.id, 0, "") for r in decisions])
-    require(not hand.ends and not hand.avoid and not hand.causes and not hand.next)
+    require(not hand.ends and not hand.avoid and not hand.causes)
+    require(not hand.next or not decisions and not hand.began and not hand.over)
     if not decisions:
         require(not hand.over and not hand.began and not hand.about.get("order"))
         return {}
@@ -338,6 +340,7 @@ class Project(Protocol):
     local: _Endpoint
     scope: str
     resources: str
+    part: Row
 
     def peer(self, key: str) -> _Route: ...
 
@@ -347,6 +350,13 @@ class Project(Protocol):
 
 def _project(config: paths.HarnessPaths, repo: str) -> Project:
     return cast(Project, import_module("harness_core.live_route").Project(config, repo))
+
+
+def _policy(project: Project) -> str:
+    from harness_core import workspace_policy
+
+    with workspace_policy.command_scope():
+        return _stamp([project.part["agreement"], *(workspace_policy.load_section(project.root, name) for name in ("live", "ways"))])
 
 
 def _endpoint(project: Project) -> Row:
@@ -370,7 +380,7 @@ def _gate(config: paths.HarnessPaths, project: Project, n: Nomination) -> str:
     how = live.plan(project.root)
     require(how.line and not how.line.startswith(live.REMOTE) and not how.staging and not how.via and live.mine(config, how))
     require(git(project.root, "symbolic-ref", "HEAD", env=content.ENV).decode().strip() == "refs/heads/" + how.line)
-    require(project.local.head == n.scope.base)
+    require(return_range.on_line(project.root, n.scope.base, project.local.head))
     its = _known(config.state, n)
     _active(its.world, n.lead, n.repo)
     require(its.world.now((desk.PART, n.repo)) == n.lead and live_setup.permitted(config, project.root, how, its.world))
@@ -398,7 +408,8 @@ def _call(config: paths.HarnessPaths, project: Project, env: str, request: Row) 
     route = _route(config, project, env)
     require(len(json.dumps(request)) < shared.LARGEST - 1024)
     line = shared.begin(route.machine, "return --peer", of="desk")
-    timer = Timer(shared.ANSWER_S, finish_group, (line,))
+    exchanges = 4 if request.get("action") == "source" else 2 if request.get("dispatch") else 1
+    timer = Timer(exchanges * shared.ANSWER_S, finish_group, (line,))
     timer.start()
     try:
         assert line.stdin and line.stdout
@@ -431,7 +442,16 @@ def _ask(config: paths.HarnessPaths, project: Project, n: Nomination, epoch: str
 
     token = token_hex(32)
     path = _challenge(config.state, token)
-    request = {"v": 1, "policy": project.scope, "token": token, "gate": _endpoint(project), "scope": n.fields(), "action": action, "to": who[0], "args": fields}
+    request = {
+        "v": 1,
+        "policy": _policy(project),
+        "token": token,
+        "gate": _endpoint(project),
+        "scope": n.fields(),
+        "action": action,
+        "to": who[0],
+        "args": fields,
+    }
     files.ensure_private_dir(path.parent, base=config.state)
     proof = [_stamp(request), epoch, time.time(), who[0], project.peer(who[0]).stamp, project.resources, os.getpid()]
     files.atomic_write(path, json.dumps(proof).encode())
@@ -448,25 +468,27 @@ def _confirm(config: paths.HarnessPaths, project: Project, n: Nomination, reques
     digest, epoch, at, peer, stamp, resources, pid = json.loads(path.read_bytes())
     require(peer == request["endpoint"]["environment"] and project.resources == resources and processes.alive(pid))
     require(project.peer(peer).stamp == stamp)
-    require(request["check"] == digest and 0 <= time.time() - at < shared.ANSWER_S)
+    dispatch = request.get("dispatch") is True
+    require(request["check"] == digest and 0 <= time.time() - at < (2 if dispatch else 1) * shared.ANSWER_S)
     require(_gate(config, project, n) == epoch)
     _route(config, project, request["endpoint"]["environment"], request["endpoint"])
-    if request.get("dispatch"):
+    if dispatch:
         require(peer == n.writer[0])
         _ask(config, project, n, epoch, n.captain, "captain")
+        require(_gate(config, project, n) == epoch and project.peer(peer).stamp == stamp)
     require(path.is_file())
     return {"check": digest}
 
 
 def _respond(config: paths.HarnessPaths, project: Project, n: Nomination, request: Row) -> tuple[Row, bytes]:
-    require(request["policy"] == project.scope)
+    require(request["policy"] == _policy(project))
     if "check" in request:
         return _confirm(config, project, n, request), b""
     action, values = request["action"], request["args"]
     here = request["to"]
     require(here == project.local.environment and request["gate"]["environment"] == n.lead[0])
     check = _stamp(request)
-    back = {"v": 1, "policy": project.scope, "scope": n.fields(), "token": request["token"], "check": check, "endpoint": _endpoint(project)}
+    back = {"v": 1, "policy": _policy(project), "scope": n.fields(), "token": request["token"], "check": check, "endpoint": _endpoint(project)}
     confirmed, empty = _call(config, project, n.lead[0], back)
     require(not empty and confirmed["endpoint"] == request["gate"] and confirmed["check"] == check)
     if action == "captain" and here == n.captain[0]:
@@ -477,11 +499,16 @@ def _respond(config: paths.HarnessPaths, project: Project, n: Nomination, reques
     if action == "review":
         return {"result": _review(config.state, project.local.project, n, values["vote"])}, b""
     require(action in ("source", "again") and here == n.writer[0])
+    with migration_view.opened(desk.store(config.state)) as db:
+        sql = "SELECT ready,tip,said FROM desk_lines WHERE thread=? AND unit=?"
+        current = db.execute(sql, (n.writer[1], n.unit)).fetchone() if db else None
+    if current and current[2] >= n.at and current != (1, n.tip, n.at):
+        return {"ended": True}, b""
     root, result, hand = _source(config, project.local.project, n)
     require(content.common(root) == content.common(project.root))
-    vote = result["review"]
-    if vote and _address(vote["reader"])[0] == here:
-        result["proof"] = _review(config.state, project.local.project, n, vote)
+    if values:
+        require(values["source"] == _stamp([_endpoint(project), result["record"], result["shown"]]))
+        require(not values["issued"] or result["review"].get("id") == values["issued"])
     raw = return_range.pack(root, n.scope) if action == "source" else b""
     if not result["review"] and action == "source":
         from harness_core import fresh_readers
@@ -495,8 +522,16 @@ def _respond(config: paths.HarnessPaths, project: Project, n: Nomination, reques
             require(review_repairs.submitted(current, hand) and current.world.newest[n.writer, n.unit].said == n.at)
             require(git(root, "rev-parse", "HEAD", "--abbrev-ref", "HEAD", env=content.ENV).decode().splitlines() == [n.tip, n.branch])
 
-        fresh_readers.comparison(config, hand, confirm)
+        def still_current() -> None:
+            project.fresh()
+            _, current, _ = _source(config, project.local.project, n)
+            require(current == result)
+
+        fresh_readers.comparison(config, hand, confirm, still_current)
         _, result, _ = _source(config, project.local.project, n)
+    vote = result["review"]
+    if vote and _address(vote["reader"])[0] == here:
+        result["proof"] = _review(config.state, project.local.project, n, vote)
     return {"result": result}, raw if result["review"].get("state") == readings.GO else b""
 
 
@@ -614,7 +649,7 @@ class Checked(NamedTuple):
         require(0 <= time.monotonic() - self.before < shared.ANSWER_S)
 
 
-def collect(config: paths.HarnessPaths, n: Nomination, *, again: Checked | None = None) -> tuple[Checked, bytes]:
+def collect(config: paths.HarnessPaths, n: Nomination, *, again: Checked | None = None, resuming: bool = False) -> tuple[Checked, bytes]:
     project = _project(config, n.repo)
     epoch = _gate(config, project, n)
     require(not again or again.nomination == n and epoch == again.epoch)
@@ -623,13 +658,26 @@ def collect(config: paths.HarnessPaths, n: Nomination, *, again: Checked | None 
         old = migration_view.kept(db, n.name).get(n.name) if db else None
         if old:
             require(old["evidence"]["request"] == grant)
+    if not again:
+        require(resuming or project.root == Path.cwd())
+        _reserve(config.state, n, grant, resuming)
     require(_route(config, project, n.writer[0]).limited)
     captain, _ = _ask(config, project, n, epoch, n.captain, "captain")
-    source, data = _ask(config, project, n, epoch, n.writer, "again" if again else "source")
+    prior: Row = {}
+    if old:
+        last = old["evidence"]
+        require(last["identity"] == _stamp([_endpoint(project), epoch, captain["endpoint"], last["source"]]))
+        prior = {"source": last["source"], "issued": last["review"].get("id", "")}
+    source, data = _ask(config, project, n, epoch, n.writer, "again" if again else "source", **prior)
     before = time.monotonic()
+    if source.get("ended") is True and not data:
+        with desk.writing(config.state) as db:
+            consume(db, n, grant)
+        raise desk.No("return_ended", WAIT)
     report = source["result"]
     shown, vote = report["shown"], report["review"]
-    identity = _stamp([_endpoint(project), epoch, captain["endpoint"], source["endpoint"], report["record"], shown])
+    origin = _stamp([source["endpoint"], report["record"], shown])
+    identity = _stamp([_endpoint(project), epoch, captain["endpoint"], origin])
     proof = ""
     if vote:
         reader = _address(vote["reader"])
@@ -640,7 +688,7 @@ def collect(config: paths.HarnessPaths, n: Nomination, *, again: Checked | None 
         else:
             answer, _ = _ask(config, project, n, epoch, reader, "review", vote=vote)
             proof = _stamp([answer["endpoint"], answer["result"]]) if answer["result"] else ""
-    evidence = {"identity": identity, "shown": shown, "review": vote, "proof": proof, "request": grant}
+    evidence = {"source": origin, "identity": identity, "shown": shown, "review": vote, "proof": proof, "request": grant}
     checked = Checked(n, epoch, evidence, project, before)
     if again:
         require(evidence == again.evidence and not data and proof)
@@ -664,25 +712,42 @@ def request(config: paths.HarnessPaths, mine: Address, fields: Row) -> Row:
     return _finish(config, n)
 
 
-def _finish(config: paths.HarnessPaths, n: Nomination) -> Row:
-    from harness_core import landing, live
+def _finish(config: paths.HarnessPaths, n: Nomination, *, resuming: bool = False) -> Row:
+    from harness_core import landing
 
-    checked, data = collect(config, n)
+    checked, data = collect(config, n, resuming=resuming)
     state = checked.evidence["review"].get("state", "waiting")
     if state == readings.GO:
         checked.current(config)
         git(checked.project.root, "index-pack", "--stdin", "--strict", "--threads=1", data=data, env=content.ENV)
         landing.Lands(config, checked.project.root).comparison(config, checked)
-    else:
-        with desk.writing(config.state) as db:
-            prior = migration_view.kept(db, n.name).get(n.name)
-            require(prior and prior["evidence"] == checked.evidence)
-            neighbours_list.keep_all(db, time.time() + live.AWAY_S, {_pending(n.repo) + n.key: prior})
     return {"ok": True, "key": n.key, "at": n.at, "tip": n.tip, "state": state}
 
 
 def _pending(repo: str) -> str:
     return f"awaiting-comparison.{oid(repo)}."
+
+
+def _reserve(state: Path, n: Nomination, grant: str, resuming: bool) -> None:
+    from harness_core import files, live
+
+    files.ensure_private_dir(state / "desk" / "requests", base=state)
+    name = _pending(n.repo) + n.key
+    value = {"scope": n.fields(), "request": grant}
+    with desk.writing(state) as db:
+        existing = migration_view.kept(db, name).get(name)
+        if existing:
+            require(existing["request"] == grant and nominated(existing["scope"]) == n)
+        else:
+            require(not resuming)
+        neighbours_list.keep_all(db, time.time() + live.AWAY_S, {name: value})
+
+
+def consume(db: sqlite3.Connection, n: Nomination, grant: str) -> None:
+    name = _pending(n.repo) + n.key
+    previous = migration_view.kept(db, name).get(name)
+    require(previous and previous["request"] == grant and nominated(previous["scope"]) == n)
+    db.execute("DELETE FROM kept WHERE name=?", (name,))
 
 
 def pending(state: Path, repo: str, now: float) -> str:
@@ -697,14 +762,18 @@ def pending(state: Path, repo: str, now: float) -> str:
 
 
 def follow(config: paths.HarnessPaths, root: Path, name: str) -> None:
+    from harness_core import live
+
+    now = time.time()
     with desk.writing(config.state) as db:
-        job = db.execute("DELETE FROM kept WHERE name=? AND at<=? RETURNING said", (name, time.time())).fetchone()
+        job = db.execute("UPDATE kept SET at=? WHERE name=? AND at<=? RETURNING said", (now + live.AWAY_S, name, now)).fetchone()
         if not job:
             return
         prior = json.loads(job[0])
         n = nominated(prior["scope"])
-        if migration_view.kept(db, n.name).get(n.name) != prior:
+        if n.at <= now - desk.KEPT_S:
+            consume(db, n, prior["request"])
             return
     require(n.lead[0] == threads.machine() and name == _pending(n.repo) + n.key)
-    require(_project(config, n.repo).root == root and time.time() - desk.KEPT_S < n.at <= time.time())
-    _finish(config, n)
+    require(_project(config, n.repo).root == root and n.at <= now)
+    _finish(config, n, resuming=True)

@@ -401,7 +401,7 @@ def returned_prices() -> None:
     env = {"HOME": str(HOME), "OUT": str(HOME), "GIT_ALLOW_PROTOCOL": "file", "PATH": os.environ["PATH"], "HARNESS_COLOPHON_BIN": "/bin/false"}
     if os.environ.get("PYTHONPATH"):
         env["PYTHONPATH"] = os.environ["PYTHONPATH"]
-    result = subprocess.run([sys.executable, Path(__file__).with_name("desk_return.py")], env=env, text=True, capture_output=True, timeout=100, check=True)
+    result = subprocess.run([sys.executable, Path(__file__).with_name("desk_return.py")], env=env, text=True, capture_output=True, timeout=300, check=True)
     note("comparison", result.stdout)
 
 
