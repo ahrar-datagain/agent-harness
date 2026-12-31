@@ -548,6 +548,7 @@ def analyze_ui_impact(
 
         if base and path in rev_graph:
             rev_graph[path].difference_update(ui_exports.independent_pages(repo, base, tree_sha, path, js_sources, page_files, rev_graph, _JS_TS_EXTENSIONS))
+            ui_exports.remove_fixed_calls(repo, base, tree_sha, path, js_sources, page_files, rev_graph, _JS_TS_EXTENSIONS)
 
         if occurrences:
             ui_exports.remove_type_imports(repo, tree_sha, changed, js_sources, page_files, rev_graph, occurrences, _JS_TS_EXTENSIONS)
