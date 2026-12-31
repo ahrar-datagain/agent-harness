@@ -974,7 +974,7 @@ class _Go:
                 titles[one.id] = said
                 if said.state in (GO, FIX):
                     sources.extend(review_repairs.findings(one, self.its.world.projects.get(one.reader, ""), stand["answer"]))
-                    if copies[one.id] == 1 and (report := older_linked.accepted(hand, one, stand, self.its.world)):
+                    if report := older_linked.accepted(hand, one, stand, self.its.world, said.state if copies[one.id] == 1 else ""):
                         reports[one.id] = report
                 if said.state == VOID and said.why in readings.TRANSIENT:
                     failed[one.id] = hand.thread, hand.tip, one.reader[0], one.target["providerInstanceId"]
@@ -1494,9 +1494,8 @@ class _Go:
             replace_closed=bool(history),
         )
         place = step.place
-        ordinary = (
+        first = (
             code == FIRST
-            and (required or replacing)
             and not step.before
             and not step.last
             and not step.drops
@@ -1508,6 +1507,7 @@ class _Go:
             and hand is original
             and self.ordinary(hand, place)
         )
+        ordinary = first and (required or replacing)
         if replacing and (not ordinary or not place or not place.machine or step.why or place.target != hand.next["place"]["target"]):
             if place and place.reservation:
                 places.release(self.config, place.reservation)
@@ -1572,10 +1572,11 @@ class _Go:
             **{"id": id_, "at": self.now, "begun": 0, "code": code, "old": old.id if old else ""},
             **{"round": step.round, "attempt": step.attempt, "place": asdict(place), "new": new._asdict(), "goes_on": bool(step.before)},
         }
-        if limited and form == readings.REPRODUCE_FORM:
+        direct = first and not replacing and bool(called and hand.about.get("project") and place.project)
+        if (limited or direct) and form == readings.REPRODUCE_FORM:
             about["collector"] = older_linked.CollectionOrder(
                 id_, neighbours_list.join(mine), neighbours_list.join((place.machine, number)), place.project, piece.repo, piece.base, hand.tip, form
-            )._asdict()
+            ).fields(text if direct else "")
         if repair.evidence:
             about["evidence"] = repair.evidence
         if checked and not history:

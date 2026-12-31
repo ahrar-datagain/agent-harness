@@ -1,4 +1,5 @@
 import re
+import time
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
@@ -21,6 +22,7 @@ from harness_core import (
     places_trip,
     read_words,
     readings,
+    review_evidence,
     running,
     threads,
     waiting,
@@ -58,7 +60,7 @@ def look(state: Path, world: desk.World, now: float) -> None:
             if now - one.at < older_read.WATCHED_S and _ANSWERS.search(one.text)
         ]
         found, odd = take(state, world, texts, now, automatic=True, pending=read.setdefault("pending_reports", {}))
-        collected, delivered = _collected(state)
+        collected, delivered = _collected(state, world)
         _odd(state, world, read, odd, now)
         live = named(state, world, now)
         tickets: dict[str, str] = {}
@@ -130,22 +132,58 @@ def _word(one: Finding, at: float, seen: str, name: str, who: threads.Address) -
     )
 
 
-def _collected(state: Path) -> tuple[list[Word], set[str]]:
+def _collected(state: Path, world: desk.World) -> tuple[list[Word], set[str]]:
     pending = older_linked.pending(state)
     if not pending:
         return [], set()
     repos = older.repositories(state)
     rows: list[tuple[Word, Finding, list[str]]] = []
-    keys: list[str] = []
+    keys: list[tuple[str, Row]] = []
+    writers = {neighbours.address(o["writer"])[1] for _, _, report in pending if (o := report["collector"]).get("direct")}
+    projects: set[tuple[str, str]] = set()
+    current_writers: set[tuple[str, str]] = set()
+    if writers:
+        with suppress(*readings.broken()):
+            projects = review_evidence.projects_here(state)
+            current_writers = {(name, project) for name, project, _ in review_evidence.writer_projects(writers, time.monotonic() + 1)}
+    reviewed: dict[int, str] = {}
     for key, at, report in pending:
         order = report["collector"]
         if order["repo"] not in repos:
             continue
         one = Finding(*report["fault"])
         word = _word(one, at, order["base"], f"reading {order['id']}", neighbours.address(order["reader"]))
+        if order.get("direct"):
+            writer, reader = neighbours.address(order["writer"]), neighbours.address(order["reader"])
+            if (
+                writer[0] != world.here
+                or world.now(writer) != writer
+                or world.now(reader) != reader
+                or (writer[1], report["project"]) not in current_writers
+                or (report["project"], order["repo"]) not in projects
+                or not repository.OID.fullmatch(order["base"])
+                or not repository.OID.fullmatch(order["tip"])
+                or not order["base"].startswith(one.base)
+            ):
+                continue
+            word = word._replace(base=order["base"])
+            reviewed[len(rows)] = order["tip"]
         rows.append((word._replace(told=True), one, [order["repo"]]))
-        keys.append(key)
-    placed = {key: word for key, word in zip(keys, _placed(rows, repos), strict=True) if word.repo}
+        keys.append((key, report))
+    words_ = _placed(rows, repos, reviewed=reviewed)
+    current = older.repositories(state) if reviewed else {}
+    placed: dict[str, Word] = {}
+    for (key, report), word in zip(keys, words_, strict=True):
+        if report["collector"].get("direct") and (
+            not word.verified
+            or current.get(word.repo) != repos[word.repo]
+            or not word.project
+            or report["ticket"]
+            and word.project != report["ticket"].partition("-")[0]
+        ):
+            continue
+        if word.repo:
+            placed[key] = word
     return list(placed.values()), set(placed)
 
 
@@ -160,6 +198,7 @@ def _pending_reports(
     repos: Mapping[str, Path],
     orders: Mapping[tuple[str, str], readings.Reading],
     copies: Counter[tuple[str, str]],
+    linked: Mapping[str, older_linked.CollectionOrder],
 ) -> list[Word]:
     keys: list[str] = []
     rows: list[tuple[Word, Finding, list[str]]] = []
@@ -180,6 +219,9 @@ def _pending_reports(
             continue
         original = _original(order)
         if report.get("original", original) != original or report.get("repo", order.repo) != order.repo:
+            continue
+        collector = linked.get(order.id)
+        if collector and collector.direct and collector.matches(order) and one.piece is None and who == order.reader and report.get("own"):
             continue
         report.update(original=original, repo=order.repo, matched=True)
         if source := report.get("source"):
@@ -239,7 +281,9 @@ def take(
     copies = Counter((one.id, one.tip) for one in known)
     by_base = Counter((world.now(one.reader), one.base) for one in known)
     orders = {(one.id, one.tip): one for one in known}
-    linked = older_linked.received(state, world.here, {votes[0][0] for votes in votes_by_text if len(votes) == 1}) if automatic else {}
+    ids = {votes[0][0] for votes in votes_by_text if len(votes) == 1}
+    ids.update(report["id"] for report in pending.values() if report.get("own"))
+    linked = older_linked.received(state, world.here, ids) if automatic else {}
     roots: dict[str, dict[str, Path]] = {}
     rows: list[tuple[Word, Finding, list[str]]] = []
     wrong: list[tuple[Said, str]] = []
@@ -319,6 +363,8 @@ def take(
                 }
                 if reference and reference.repo:
                     item.update(repo=reference.repo, original=_original(reference))
+                if own and len(votes) == 1 and one.piece is None:
+                    item["own"] = True
                 if awaiting:
                     item.update(source=digest([said.reader, said.id, said.file, said.at, votes]), short=readings.short_order("", said.text))
                 pending.setdefault(key, item)
@@ -334,10 +380,17 @@ def take(
                 told=any(id_ in asked for id_, _ in votes),
             )
             rows.append((word, one, [work.repo] if work and work.repo in repos else options))
-    return _placed(rows, repos) + _pending_reports(state, pending, world, original, orders, copies), wrong
+    return _placed(rows, repos) + _pending_reports(state, pending, world, original, orders, copies, linked), wrong
 
 
-def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str, Path], *, verified: Mapping[Path, str | None] | None = None) -> list[Word]:
+def _placed(
+    rows: Sequence[tuple[Word, Finding, list[str]]],
+    repos: Mapping[str, Path],
+    *,
+    verified: Mapping[Path, str | None] | None = None,
+    reviewed: Mapping[int, str] | None = None,
+) -> list[Word]:
+    reviewed = reviewed or {}
     by = defaultdict[str, list[int]](list)
     for n, (word, _, options) in enumerate(rows):
         for repo in options if word.path else ():
@@ -346,14 +399,19 @@ def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str,
     for repo, its in by.items():
         with suppress(HarnessError, OSError):
             root = repos[repo]
-            tip = older_git.version(root).tip
-            bases = sorted({rows[n][0].base for n in its} - {""})
+            tip = older_git.version(root).tip if any(n not in reviewed for n in its) else ""
+            bases = sorted({rev for n in its for rev in (rows[n][0].base, reviewed.get(n, "")) if rev})
             full = dict(zip(bases, who_has.commits_of(root, bases), strict=True)) if bases else {}
-            there = {rev: {*older_git.names(root, rev)} for rev in {*full.values(), tip} - {""}}
+            names = {full.get(rows[n][0].base, "") for n in its if n not in reviewed}
+            there = {rev: {*older_git.names(root, rev)} for rev in {*names, tip} - {""}}
             spots: dict[int, older_git.At] = {}
             for n in its:
                 word = rows[n][0]
                 if verified is not None and not full.get(word.base):
+                    continue
+                if n in reviewed:
+                    if full.get(reviewed[n]) == reviewed[n] and full.get(word.base) == word.base:
+                        spots[n] = word.base, word.path
                     continue
                 revs = [rev for rev in dict.fromkeys((full.get(word.base, ""), tip)) if rev]
                 hits = ((rev, older_git.named(word.path, there[rev])) for rev in revs)
@@ -364,6 +422,8 @@ def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str,
                 exact = rev == full.get(rows[n][0].base)
                 if n not in found or (exact and not found[n][0]):
                     file = read.get((rev, path))
+                    if n in reviewed and (not file or not 0 < rows[n][0].line <= len(file.text)):
+                        continue
                     place = file.where(rows[n][0].line) if file else ""
                     found[n] = exact, repo, path, place, full.get(rows[n][0].base) or rows[n][0].base
     words_: list[Word] = []
