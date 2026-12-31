@@ -1569,9 +1569,16 @@ def tell_each(state: Path, world_: World, now: float, by: str, said: Mapping[Add
 
 
 def spread(state: Path, now: float) -> None:
-    with suppress(*neighbours.broken()):
+    request_share(state, now)
+
+
+def request_share(state: Path, now: float) -> bool:
+    try:
         if neighbours.wants(state, str(Path.home()), now):
             neighbours.begin()
+    except neighbours.broken():
+        return False
+    return True
 
 
 def _withdraws(text: str, unit: str, tip: str) -> bool:
@@ -1626,7 +1633,6 @@ def say(
     directed: bool | None = None,
 ) -> list[str]:
     thread, to = mine[1], "\t".join(lead)
-    ids: list[str] = []
     route = "" if directed is None else ONCE if directed else FOLLOW
     report = FOLLOW if naming else route
     place = unit + NOTE * (report == ONCE and not ready)
@@ -1686,34 +1692,90 @@ def say(
                     ticket,
                 ),
             )
-        for kind, (what, meanwhile) in (asks or {}).items():
-            ids.append(id_ := token_hex(3))
-            # harness: allow-loop-io three kinds at most, in one transaction
-            db.execute(
-                "INSERT INTO desk_asks(id, thread, unit, lead, kind, text, meanwhile, at, over) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0)",
-                (id_, thread, unit, to, kind, what, meanwhile, now),
-            )
-        kinds = [(place, report or ("ready" if ready else "report"))] if text else []
-        kinds += [(unit, f"{route}:{id_}") for id_ in ids] if route else [(unit, kind) for kind in asks or {}]
-        db.executemany(
-            "INSERT INTO desk_past(at, thread, unit, lead, kind) VALUES(?, ?, ?, ?, ?)",
-            [(now, thread, about, to, kind) for about, kind in kinds],
-        )
-        db.execute(
-            "DELETE FROM desk_past WHERE at < ? AND (at < ? OR instr(kind, ':') = 0)",
-            (now - 3 * KEPT_S, now - PAST_S),
-        )
-        db.execute(
-            "DELETE FROM desk_lines WHERE at < ? AND (thread NOT GLOB ? OR thread GLOB ?)",
-            (now - KEPT_S, NOTICED + "*", NOTICED + LED + "*"),
-        )
-        db.execute("DELETE FROM desk_asks WHERE at < ?", (now - PAST_S,))
+        rows = [(thread, unit, to, kind, what, meanwhile) for kind, (what, meanwhile) in (asks or {}).items()]
+        past = [(thread, place, to, report or ("ready" if ready else "report"))] if text else []
+        ids = _record(db, now, rows, past, route)
     if first:
         from harness_core import leading
 
         with suppress(*_broken()):
             leading.reported(state, mine, lead, now)
     return ids
+
+
+type _Question = tuple[str, str, str, str, str, str]
+
+
+def _question_ids(db: sqlite3.Connection, many: int) -> list[str]:
+    draw = token_hex(6 * many)
+    candidates = list(dict.fromkeys(draw[i : i + 6] for i in range(0, len(draw), 6)))
+    free = "SELECT value FROM json_each(?) WHERE value NOT IN (SELECT id FROM desk_asks) AND value NOT IN (SELECT what FROM desk_marks) LIMIT ?"
+    ids = [id_ for (id_,) in db.execute(free, (json.dumps(candidates), many))]
+    if len(ids) != many:
+        raise sqlite3.IntegrityError("Not enough distinct question IDs")
+    return ids
+
+
+def _record(db: sqlite3.Connection, now: float, rows: list[_Question], past: list[tuple[str, str, str, str]], route: str = "") -> list[str]:
+    ids = _question_ids(db, len(rows)) if rows else []
+    if rows:
+        for id_, (thread, unit, to, kind, _, _) in zip(ids, rows, strict=True):
+            past.append((thread, unit, to, f"{route}:{id_}" if route else kind))
+        db.execute(
+            """INSERT INTO desk_asks(id, thread, unit, lead, kind, text, meanwhile, at, over)
+               SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4, value ->> 5, value ->> 6, ?, 0 FROM json_each(?)""",
+            (now, json.dumps([(id_, *row) for id_, row in zip(ids, rows, strict=True)])),
+        )
+    if past:
+        db.execute(
+            """INSERT INTO desk_past(at, thread, unit, lead, kind)
+               SELECT ?, value ->> 0, value ->> 1, value ->> 2, value ->> 3 FROM json_each(?)""",
+            (now, json.dumps(past)),
+        )
+    db.execute(
+        "DELETE FROM desk_past WHERE at < ? AND (at < ? OR instr(kind, ':') = 0)",
+        (now - 3 * KEPT_S, now - PAST_S),
+    )
+    db.execute(
+        "DELETE FROM desk_lines WHERE at < ? AND (thread NOT GLOB ? OR thread GLOB ?)",
+        (now - KEPT_S, NOTICED + "*", NOTICED + LED + "*"),
+    )
+    db.execute("DELETE FROM desk_asks WHERE at < ?", (now - PAST_S,))
+    return ids
+
+
+class Question(NamedTuple):
+    lead: Address
+    unit: str
+    kind: str
+    text: str
+
+
+def questions(state: Path, now: float, by_sender: Mapping[str, Question]) -> bool:
+    if not by_sender:
+        return False
+    with writing(state) as db:
+        old: defaultdict[str, list[tuple[str, str, str]]] = defaultdict(list)
+        for sender, id_, lead, text in db.execute(
+            "SELECT thread, id, lead, text FROM desk_asks WHERE over = 0 AND at > ? AND thread IN (SELECT value FROM json_each(?))",
+            (now - PAST_S, json.dumps(list(by_sender))),
+        ):
+            old[sender].append((id_, lead, text))
+        close: list[str] = []
+        rows: list[_Question] = []
+        for sender, one in by_sender.items():
+            to = "\t".join(one.lead)
+            before = old.get(sender, [])
+            if len(before) == 1 and before[0][1:] == (to, one.text):
+                continue
+            close.extend(id_ for id_, _, _ in before)
+            if one.text:
+                rows.append((sender, one.unit, to, one.kind, one.text, ""))
+        if close:
+            db.execute("UPDATE desk_asks SET over = ? WHERE id IN (SELECT value FROM json_each(?))", (now, json.dumps(close)))
+        if rows:
+            _record(db, now, rows, [])
+    return bool(rows or close)
 
 
 def reports(db: sqlite3.Connection, sender: str, lead: Address | None, lines: Mapping[str, tuple[str, float]]) -> None:

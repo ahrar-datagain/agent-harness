@@ -336,11 +336,15 @@ class Starts:
         now: float,
         keep: Callable[[], None],
         clean: Callable[[str, str], str],
+        tickets: Mapping[str, Row] | None = None,
     ) -> None:
         self.config, self.state, self.world, self.now = config, config.state, world, now
         self.place, self.rows, self.keep, self.clean = place, rows, keep, clean
         self._offers: neighbours_list.World | None = None
         self._checked_replies = False
+        self._tickets: Mapping[str, Row] = tickets if tickets is not None else {}
+        self._projects: dict[str, list[str]] | None = None
+        self._questions: dict[str, str] = {}
 
     def rules(self, key: str) -> Rules | None:
         return rules(self.place, key.rpartition("-")[0])
@@ -709,9 +713,31 @@ class Starts:
             up = who_hears.leads(self.world, up)
         return False
 
+    def notice_repos(self, key: str) -> Collection[str]:
+        if exact := self._tickets.get(key, {}).get("repos"):
+            return exact
+        project = key.rpartition("-")[0] or key
+        if known := self.place.get("repos_of", {}).get(project):
+            return known
+        if self._projects is None:
+            folders = older.repositories(self.state)
+            unique = Counter(folders.values())
+            self._projects = {}
+            for repo, folder in folders.items():
+                if unique[folder] == 1 and (name := older.project(folder)):
+                    self._projects.setdefault(name, []).append(repo)
+            self._projects.update(leaves(self._tickets))
+        return self._projects.get(project, ())
+
+    def _ask(self, texts: Mapping[str, str]) -> bool:
+        questions = {
+            _part(key): desk.Question(who_hears.belongs(self.world, self.notice_repos(key) if text else ()), key, desk.WORD, text[: desk.LETTERS])
+            for key, text in texts.items()
+        }
+        return ticket_back.asks(self.state, self.world, questions, self.now)
+
     def asks_lead(self, key: str, text: str) -> bool:
-        folder = self.folder(key.rpartition("-")[0])
-        return who_hears.matter(self.state, _part(key), key, text[: desk.LETTERS], kind=desk.WORD, folder=folder)
+        return self._ask({key: text})
 
     def cannot(self, key: str, why: str, *, marked: bool = False) -> None:
         self.to(key, CANNOT, reason=why)
@@ -720,6 +746,7 @@ class Starts:
         self.keep()
 
     def goes(self, facts: Mapping[str, Facts], paused: Collection[str]) -> None:
+        self._questions.clear()
         if not self._checked_replies:
             self._order_replies({})
         self.catches()
@@ -737,6 +764,12 @@ class Starts:
             except (HarnessError, *neighbours_list.ODD) as exc:
                 self.waits(key, _reason(exc))
                 break
+        if self._questions:
+            told = self._ask(self._questions)
+            if any(self.rows[key].get("told") != told for key in self._questions):
+                for key in self._questions:
+                    self.rows[key]["told"] = told
+                self.keep()
         self._close_replies()
 
     def _one(self, key: str, row: Row, its: Rules | None, facts: Mapping[str, Facts], paused: Collection[str]) -> bool:
@@ -1074,10 +1107,7 @@ class Starts:
             return
         if not asks:
             after = f"Without a word it is built from {clock(until)} on" if until else "Yes, or what has to be different?"
-            told = self.asks_lead(key, f"The order for {key} is written: {row['head'].rstrip('.')}. It stands in {ticket_back.address(key)}. {after}")
-            if told != row.get("told"):
-                row["told"] = told
-                self.keep()
+            self._questions[key] = f"The order for {key} is written: {row['head'].rstrip('.')}. It stands in {ticket_back.address(key)}. {after}"
 
     def catches(self) -> None:
         on: list[str] = sorted(self.place.get("starts", {}))
