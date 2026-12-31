@@ -524,6 +524,10 @@ def analyze_ui_impact(
         known_files = set(js_sources) | set(changed)
         aliases = _load_ts_path_aliases(repo, ref=ref)
         rev_graph: dict[str, set[str]] = {}
+        check_types = (
+            not ref and any(name.endswith((".ts", ".tsx")) for name in changed) and any("import" in text and "type" in text for text in js_sources.values())
+        )
+        occurrences: dict[str, dict[tuple[int, int], str]] = {}
         for rel, text in js_sources.items():
             if "import" not in text and "export" not in text:
                 continue
@@ -539,9 +543,14 @@ def analyze_ui_impact(
                 target = _resolve_js_import(rel, spec, known_files, aliases)
                 if target:
                     rev_graph.setdefault(target, set()).add(rel)
+                    if check_types:
+                        occurrences.setdefault(rel, {})[m.span()] = target
 
         if base and path in rev_graph:
             rev_graph[path].difference_update(ui_exports.independent_pages(repo, base, tree_sha, path, js_sources, page_files, rev_graph, _JS_TS_EXTENSIONS))
+
+        if occurrences:
+            ui_exports.remove_type_imports(repo, tree_sha, changed, js_sources, page_files, rev_graph, occurrences, _JS_TS_EXTENSIONS)
 
         sorted_pages = sorted(page_files.items(), key=lambda kv: ("[" in kv[1], kv[1], kv[0]))
 
