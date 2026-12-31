@@ -644,6 +644,7 @@ def _look(
     told: list[str],
     later: list[Callable[[], str]] | None = None,
     cut: Callable[[str], object] = str,
+    timed_cut: Callable[[str, Row], object] | None = None,
 ) -> str:
     began = time.monotonic()
     before, _ = _looked(state, me)
@@ -699,31 +700,53 @@ def _look(
                 kept["read"] = {k: v for k, v in read.items() if now - v[0] < KEPT_S}
         left = room - sum(len(text) + 2 for text in [*said, *out])
 
-        def notices(kept: Row, ends: float) -> str:
-            missed, ran = [one for one in kept.pop("missed", []) if one in BESIDE], "messages"
+        def notices(kept: Row, start: float, allowance: float) -> str:
+            ends = start + allowance
+            missed, considered = [one for one in kept.pop("missed", []) if one in BESIDE], "messages"
             order = [*missed, *(one for one in BESIDE if one not in missed)]
+            attempted, reason = "", "before"
+            parts: dict[str, float] = {}
             try:
                 while order and time.monotonic() < ends:
-                    ran = order[0]
-                    with unsaid.noted(ran):
+                    considered = order[0]
+                    with unsaid.noted(considered):
                         space = left - sum(len(text) + 2 for text in told)
-                        if space > 0 and (text := BESIDE[ran](state, me, now, first, space)):
-                            told.append(text)
+                        if space > 0:
+                            since = time.monotonic() if timed_cut else 0
+                            attempted, reason = considered, "failed"
+                            try:
+                                text = BESIDE[considered](state, me, now, first, space)
+                            except migration_view.Late:
+                                reason = "interrupted"
+                                raise
+                            finally:
+                                if timed_cut:
+                                    parts[attempted] = (time.monotonic() - since) * 1000
+                            reason = "completed"
+                            if text:
+                                told.append(text)
+                        else:
+                            reason = "skipped"
                     del order[0]
             except migration_view.Late:
+                if reason != "interrupted":
+                    reason = "between"
                 order = [*order[1:], *order[:1]]
             if order:
                 kept["missed"] = order
-                cut(ran)
+                if timed_cut:
+                    timed_cut(considered, {"reason": reason, "last": attempted, "ms": (time.monotonic() - start) * 1000, "parts": parts})
+                else:
+                    cut(considered)
             return "\n\n".join(told)
 
         if later is None:
-            notices(kept, began + migration_view.LIMIT_S / 2)
+            notices(kept, began, migration_view.LIMIT_S / 2)
         else:
 
             def after() -> str:
                 with _kept(state, me) as locked:
-                    return "" if locked is None else notices(locked, time.monotonic() + AFTER_S / 2)
+                    return "" if locked is None else notices(locked, time.monotonic(), AFTER_S / 2)
 
             later.append(lambda: _in_time(after, AFTER_S))
     return "\n\n".join([*said, *out])
@@ -751,6 +774,7 @@ def at_event(
     state: Path,
     later: list[Callable[[], str]] | None = None,
     cut: Callable[[str], object] = str,
+    timed_cut: Callable[[str, Row], object] | None = None,
 ) -> str:
     me = os.environ.get("T3CODE_THREAD_ID", "")
     if not me or _helper(payload) or not neighbours.switched_on():
@@ -761,6 +785,7 @@ def at_event(
 
     def said() -> str:
         mine, told = "", list[str]()
+        began = time.monotonic() if timed_cut else 0
         try:
             with unsaid.noted("messages"):
                 if begins:
@@ -769,10 +794,13 @@ def at_event(
                     with suppress(*goes_on.ODD):
                         if hint := goes_on.first_reply(me):
                             told.append(hint)
-                mine = _look(state, me, room, time.time(), always, begins, told, later, cut)
+                mine = _look(state, me, room, time.time(), always, begins, told, later, cut, timed_cut)
                 _sets(payload, state, me, event)
         except migration_view.Late:
-            cut("messages")
+            if timed_cut:
+                timed_cut("messages", {"reason": "messages", "last": "", "ms": (time.monotonic() - began) * 1000, "parts": {}})
+            else:
+                cut("messages")
             if not mine and not told:
                 raise
         return "\n\n".join(filter(None, [mine, *told]))

@@ -43,7 +43,7 @@ class Ask(NamedTuple):
     skills: skill_advice.Request
     goes_on: bool = False
     ready: Callable[[], None] = lambda: None
-    cut: Callable[[str], object] = str
+    cut: Callable[[str, Row], object] | None = None
     routed: bool = False
     map_if_slow: Callable[[str], None] | None = None
     same_batch: Callable[[str, int], bool] | None = None
@@ -305,7 +305,7 @@ def _waiting(ask: Ask) -> str:
 
     step = ask.provider == "codex" and ask.event == "PostToolUse"
     event = waiting.STEP if step else ask.event
-    return waiting.at_event(event, ask.payload, ask.state, ask.later, ask.cut)
+    return waiting.at_event(event, ask.payload, ask.state, ask.later, timed_cut=ask.cut)
 
 
 def _notices(ask: Ask) -> Row:
@@ -582,11 +582,14 @@ def _dear(ask: Ask) -> str:
 def _cut_off(ask: Ask) -> str:
     from harness_core import listener_cost, neighbours, who_hears
 
-    hours = [listener_cost.looks(row) for row in [*listener_cost.cost(ask.state).values()][-2:-1]]
-    looks, cuts = hours[0] if hours else (0, {})
+    hours = [*listener_cost.cost(ask.state).values()][-2:-1]
+    looks, cuts = listener_cost.looks(hours[0]) if hours else (0, {})
     why, at = "", neighbours.name_here(ask.state) or os.uname().nodename
     if looks >= FEW and sum(cuts.values()) > looks * CUT_SHARE:
-        why = f"On {at} more than a tenth of the looks between two steps run out of time, most of them at `{max(cuts, key=cuts.__getitem__)}`. What has come for a thread there reaches it later. See: harness listener"
+        why = (
+            f"On {at} more than a tenth of the looks between two steps run out of time. "
+            f"{listener_cost.cut_summary(hours[0])}. What has come for a thread there reaches it later. See: harness listener"
+        )
     who_hears.matter(ask.state, "listener-cut", "OUR CHECKS", why)
     return ""
 
@@ -853,8 +856,8 @@ def _dispatch(head: Row, body: bytes, says: Callable[[Row], None], hears: Callab
     if provider == "codex":
         _names(event, payload)
 
-    def cut(at: str) -> None:
-        says({"cut": at})
+    def cut(at: str, timing: Row) -> None:
+        says({"cut": at, "timing": timing})
 
     def map_if_slow(text: str) -> None:
         says({"map_if_slow": text})
