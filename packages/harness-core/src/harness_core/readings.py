@@ -305,7 +305,7 @@ class Known:
         return max(its, key=lambda one: (one.unit != "", one.when), default=None)
 
     @cached_property
-    def _waivers(self) -> dict[tuple[Path, str, str, str], bool]:
+    def _waivers(self) -> dict[tuple[Path, str], dict[tuple[str, str], bool | None]]:
         return {}
 
     @cached_property
@@ -330,22 +330,39 @@ class Known:
             roots = self._checkouts.get(repo)
             if not roots or len(roots) != 1:
                 return None
-            key = next(iter(roots)), repo, base, piece.tip
+            folder = next(iter(roots))
         elif isinstance(piece, Hand):
             data = piece.about["piece"]
             if piece.tip != data["tip"]:
                 raise No("reading_scope", "The hand-in has changed.")
-            key = Path(data["folder"]), data["repo"], data["base"], piece.tip
+            folder, repo, base = Path(data["folder"]), data["repo"], data["base"]
         else:
-            key = piece.folder, piece.repo, piece.base, piece.tip
-        if key not in self._waivers:
-            try:
-                self._waivers[key] = _waivable(*key)
-            except broken():
-                if isinstance(piece, desk.Line):
-                    return None
-                raise
-        return plan if self._waivers[key] else None
+            folder, repo, base = piece.folder, piece.repo, piece.base
+        try:
+            allowed = self._waivable(folder, repo, base, piece.tip)
+        except broken():
+            if isinstance(piece, desk.Line):
+                return None
+            raise
+        return plan if allowed else None
+
+    def _waivable(self, folder: Path, repo: str, base: str, tip: str) -> bool:
+        from harness_core import parity, radar
+
+        root = radar.repo_owner(folder)
+        if not root or not root.is_absolute() or not repo or self._checkouts.get(repo) != {root}:
+            raise No("reading_scope", "Waiting for the owning checkout of this hand-in.")
+        if folder != root:
+            parity.checked_checkout(folder, main=root)
+        decisions = self._waivers.setdefault((root, repo), {})
+        if (base, tip) not in decisions:
+            pairs = {(start, end) for (_, end), (identity, start) in self.bases.items() if identity == repo}
+            pairs.add((base, tip))
+            decisions.update(dict.fromkeys(pairs))
+            decisions.update(_presentations(root, repo, pairs))
+        if (allowed := decisions[base, tip]) is None:
+            raise No("reading_scope", "Waiting for the exact changes of this hand-in.")
+        return allowed
 
     def read_with(self, lead: Address, unit: str, own: Reading | None) -> tuple[str, Reading | None]:
         plan = self.plan(lead, unit)
@@ -810,30 +827,80 @@ def since_when(piece: Piece, step: Step) -> Reading | None:
     return step.last
 
 
-def review_changes(root: Path, base: str, tip: str):
-    from harness_core import live, older_git
+def review_paths(root: Path, start: str, tips: Collection[str]):
+    from harness_core import calm_git
+    from harness_core.live import _Commit  # pyright: ignore[reportPrivateUsage]
 
-    changes = live.between(root, base, tip)
-    paths = older_git.files_of(root, [oid for oid, part in changes.items() if len(part.parents) == 1])
-    return {oid: part._replace(files=paths[oid]) if len(part.parents) == 1 else part for oid, part in changes.items()}
+    changes = dict[str, _Commit]()
+    if not tips:
+        return changes
+    raw = calm_git.look(
+        root,
+        "--no-replace-objects",
+        "log",
+        "--stdin",
+        "--topo-order",
+        "--remerge-diff",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        "--format=%x00%H %P",
+        data=("\n".join([*tips, "^" + start]) + "\n").encode(),
+    )
+    for row in raw[1:-1].split(b"\0\0") if raw else ():
+        header, _, names = row.partition(b"\0")
+        oid, *parents = header.decode("ascii").split()
+        paths = os.fsdecode(names.removeprefix(b"\n")).split("\0") if names else []
+        changes[oid] = _Commit(parents, "", "", paths, 0)
+    return changes
 
 
-def _waivable(root: Path, repo: str, base: str, tip: str) -> bool:
-    from harness_core import calm_git, live, own_changes
+def _presentations(root: Path, repo: str, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], bool]:
+    from harness_core import calm_git, live, own_changes, parity, who_has
 
-    if not root.is_absolute() or not root.is_dir() or not repo or own_changes.identity(root) != repo:
-        raise No("reading_scope", "Waiting for the checkout of this hand-in.")
+    if own_changes.identity(root) != repo:
+        return {}
     how = live.plan(root)
     if not how.packaged:
-        return True
-    if not all(re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", oid) for oid in (base, tip)):
-        raise No("reading_scope", "Waiting for the exact changes of this hand-in.")
-    start = calm_git.look(root, "merge-base", base, how.line, missing=True).decode().strip() if how.line else base
-    changes = review_changes(root, start, tip) if start else {}
-    if tip not in changes or not any(base in change.parents for change in changes.values()):
-        raise No("reading_scope", "Waiting for the exact changes of this hand-in.")
+        return dict.fromkeys(pairs, True)
+    if parity.history_cut(root):
+        return {}
+    wanted = {oid for pair in pairs for oid in pair if re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", oid)}
+    present = set(own_changes.here(root, wanted))
+    valid = sorted((base, tip) for base, tip in pairs if base in present and tip in present and base != tip)
+    line = who_has.commits_of(root, [how.line])[0] if how.line else ""
+    if not valid or how.line and not line:
+        return {}
+    anchors = {base for base, _ in valid}
+    if line:
+        anchors.add(line)
+    floor = (
+        next(iter(anchors))
+        if len(anchors) == 1
+        else calm_git.look(root, "--no-replace-objects", "merge-base", "--octopus", *sorted(anchors), missing=True).decode().strip()
+    )
+    if not floor:
+        return {}
+    tips, bases = defaultdict[str, int](int), defaultdict[str, int](int)
+    for i, (base, tip) in enumerate(valid):
+        tips[tip] |= 1 << i
+        bases[base] |= 1 << i
+    on_line = {line}
+    changed = behavior = 0
     presentation = live.Plan()
-    return any(change.files for change in changes.values()) and all(live.needs_nobody(presentation, change) for change in changes.values())
+    for oid, change in review_paths(root, floor, tips.keys() | anchors).items():
+        in_scope = tips[oid]
+        if not line or oid in on_line:
+            in_scope &= ~bases[oid]
+            on_line.update(change.parents)
+        if change.files:
+            changed |= in_scope
+        if len(change.parents) > 2 or not live.needs_nobody(presentation, change):
+            behavior |= in_scope
+        for parent in change.parents:
+            tips[parent] |= tips[oid]
+            bases[parent] |= bases[oid]
+    return {pair: bool(changed & ~behavior & (1 << i)) for i, pair in enumerate(valid) if tips[pair[0]] & (1 << i)}
 
 
 def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece) -> Step:

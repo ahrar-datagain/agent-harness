@@ -543,7 +543,7 @@ if earlier["state"] != live.LIVE or earlier["new"] != candidate:
     raise RuntimeError("The previous publisher could not prove the price release.")
 
 
-def refresh(name: str) -> None:
+def refresh_local(name: str) -> None:
     code = """import time
 from harness_core import live,paths,neighbours_look,who_read,threads,ticket_stays
 ticket_stays.look=lambda *a,**kw:None
@@ -553,6 +553,10 @@ who_read.look(config.state,threads.machine(),time.time(),at_once=True)
 neighbours_look.look(config,asked=())
 """
     subprocess.run([sys.executable, "-c", code], check=True, cwd=shop_root(name), env=shop_env(name), timeout=15)
+
+
+def refresh(name: str) -> None:
+    refresh_local(name)
     comes(name, state_of(east if name == west else west), report_from(name))
 
 
@@ -650,7 +654,13 @@ git("remote", "set-head", "origin", "main", at=target)
 program = shops / east / ".local/bin/harness"
 program.write_text(f'#!/bin/sh\ntest "$1 $2" = "release put" && echo "$3" > "{stage}"\n')
 program.chmod(0o755)
-stage.write_text(subprocess.check_output(["git", "rev-parse", "main"], cwd=target, env=ENV, text=True).strip())
+
+
+def main_price() -> str:
+    return subprocess.check_output(["git", "rev-parse", "main"], cwd=target, env=ENV, text=True, timeout=10).strip()
+
+
+stage.write_text(main_price())
 command(east, "desk", "plan", "--unit", "STYLE", "--nobody").check_returncode()
 
 
@@ -680,17 +690,29 @@ def update_shop(path: str, text: str) -> tuple[bool, bool]:
         writer="guard",
     )
     said.check_returncode()
+    before = main_price()
     command(east, "live", "go", "--by-itself", "--lands").check_returncode()
-    sent = command(east, "live", "--json", "go", "--by-itself")
-    sent.check_returncode()
-    return bool(json.loads(said.stdout)["reading"].get("reader")), bool(json.loads(sent.stdout))
+    joined = main_price()
+    command(east, "live", "go", "--by-itself").check_returncode()
+    config = paths.resolve(env=shop_env(east))
+
+    def published() -> bool:
+        runs = live.runs(config, target)
+        return bool(runs and runs[-1].state == live.LIVE and runs[-1].new == joined and stage.read_text().strip() == joined)
+
+    if not waits.until(published, 30, pause=0.3):
+        raise RuntimeError("The shop has no completed receipt for the current price.")
+    return bool(json.loads(said.stdout)["reading"].get("reader")), joined != before
 
 
 style = update_shop("shop.css", "a { color: blue; }\n")
 delivered_style = stage.read_text().strip()
 git("update-ref", "refs/remotes/origin/main", "main", at=target)
 price = update_shop("price.py", "def price(n): return 3 * n if n <= 2 else 2 * n\n")
-head = subprocess.check_output(["git", "rev-parse", "main"], cwd=target, env=ENV, text=True).strip()
+refresh_local(east)
+command(east, "live", "go", "--by-itself", "--lands").check_returncode()
+command(east, "live", "go", "--by-itself").check_returncode()
+head = main_price()
 note("11-style", f"The style went live without a reader: {style == (False, True)}.")
 note(
     "11-style",

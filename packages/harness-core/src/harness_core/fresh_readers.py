@@ -948,6 +948,10 @@ class _Go:
                     tips.update(hand.about["piece"]["mends"])
                     tips.update(hand.about["piece"]["older"])
         self.its = readings.known(self.state, world, self.now, tips)
+        for hand in hands:
+            piece = hand.about["piece"]
+            if piece.get("base") and piece.get("repo"):
+                self.its.bases[(self.here, hand.thread), hand.tip] = piece["repo"], piece["base"]
         self.its.issuer_projects = issuer_projects
         with suppress(*readings.broken()):
             links.update(review_archive.recover(self.state, self.its, hands, self.marks, links, self.there))
