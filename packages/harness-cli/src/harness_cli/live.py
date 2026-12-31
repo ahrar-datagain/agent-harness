@@ -5,9 +5,13 @@ import time
 from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from harness_core import calm_git, desk, landing, live, live_setup, paths, stays, workspace_policy
 from harness_core.errors import HarnessError
+
+if TYPE_CHECKING:
+    from harness_core import live_route
 
 _BEGIN = """\
 This project doesn't say how it goes live. Nothing goes out by itself.
@@ -128,7 +132,7 @@ def _me() -> str:
         return "somebody at a shell"
 
 
-def _targets(config: paths.HarnessPaths) -> dict[str, str]:
+def _targets(config: paths.HarnessPaths) -> live_route.Delivery:
     from harness_cli import version_out
 
     return version_out.destinations(config)

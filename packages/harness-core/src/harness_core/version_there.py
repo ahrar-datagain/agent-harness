@@ -863,6 +863,74 @@ def _catch_up(more: list[str], stream: BinaryIO) -> tuple[str, list[str], list[s
         return word, bad, steps
 
 
+def _receipt() -> dict[str, str]:
+    came = note()
+    commit = has(data() / "runtime")
+    stamp = came.get("stamp", "")
+    if (
+        not re.fullmatch("[a-f0-9]{40}", commit)
+        or came.get("commit") != commit
+        or not re.fullmatch("[a-f0-9]{32}", stamp)
+        or came.get("pending")
+        or came.get("identity") != _identity()
+    ):
+        raise ValueError("Installation receipt changed.")
+    parent = data().stat()
+    seed = came.get("seed", stamp)
+    if not re.fullmatch("[a-f0-9]{32}", seed) or ("seed" in came and (seed == stamp or not re.fullmatch("[a-f0-9]{64}", came.get("operation", "")))):
+        raise ValueError("Invalid installation lineage.")
+    site = hashlib.sha256(json.dumps([parent.st_dev, parent.st_ino, seed]).encode()).hexdigest()
+    return dict(has=commit, stamp=stamp, site=site, operation=came.get("operation", ""))
+
+
+def _receive(more: list[str], stream: BinaryIO) -> bool:
+    old, digest, site, operation, size, content_digest, commit, *checkouts = more
+    if not re.fullmatch("[a-f0-9]{64}", operation) or old == commit or not re.fullmatch("[a-f0-9]{40}", commit):
+        return False
+    with (data() / ".taking").open("a") as lock:
+
+        def matches() -> bool:
+            prior = _receipt()
+            return prior["has"] == old and prior["site"] == site and hashlib.sha256(prior["stamp"].encode()).hexdigest() == digest and not held(old, commit)
+
+        def confirm() -> bool:
+            print("HARNESS PREPARED", flush=True)
+            signal.alarm(60)
+            try:
+                if stream.readline(32) != b"switch\n":
+                    return False
+            finally:
+                signal.alarm(0)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return matches()
+
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not matches():
+            return False
+        before = note()
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        print("HARNESS MATCH", flush=True)
+        signal.alarm(120)
+        try:
+            content = stream.read(int(size))
+        finally:
+            signal.alarm(0)
+        if len(content) != int(size) or hashlib.sha256(content).hexdigest() != content_digest:
+            return False
+        with tempfile.TemporaryDirectory(dir=data()) as work:
+            word, bad, _ = take(commit, sys.executable, io.BytesIO(content), prepared=Path(work) / "new", confirm=confirm, still=matches)
+        if word != "took it" or bad or has(data() / "runtime") != commit or (came := note()).get("commit") != commit:
+            return False
+        stamp = os.urandom(16).hex()
+        if stamp in (before["stamp"], before.get("seed")):
+            return False
+        write(came | dict(seed=before.get("seed", before["stamp"]), stamp=stamp, operation=operation, identity=_identity()))
+        fcntl.flock(lock, fcntl.LOCK_UN)
+    for checkout in {HOME / one for one in checkouts}:
+        forward(checkout, commit)
+    return True
+
+
 def main(words: list[str], package: BinaryIO) -> int:
     for one in (signal.SIGHUP, signal.SIGPIPE):
         signal.signal(one, signal.SIG_IGN)
@@ -877,6 +945,20 @@ def main(words: list[str], package: BinaryIO) -> int:
             return os.EX_TEMPFAIL
         os.environ.update(UV_PYTHON=chosen["python"], PATH=f"{Path(chosen['uv']).parent}:{os.environ['PATH']}")
         os.execvp(more[0], more)
+    if what in ("receipt", "receive"):
+        try:
+            if what == "receipt" and (len(more) != 1 or not re.fullmatch("[a-f0-9]{32}", more[0])):
+                return 1
+            if what == "receive" and not _receive(more, package):
+                return 1
+            with (base / ".taking").open("rb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                proof = _receipt()
+            word = "receipt " + more[0] if what == "receipt" else "took it"
+            print(json.dumps(dict(word=word, bad=[], steps=[], **proof)), flush=True)
+            return 0
+        except (OSError, ValueError, TypeError, KeyError):
+            return 1
     if what == "has":
         print(has(base / "runtime"))
         return 0

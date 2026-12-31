@@ -26,10 +26,13 @@ from harness_core import (
     processes,
     readings,
     threads,
+    ticket_stays,
     waits,
     who_read,
 )
 from harness_core.ways_go import FAILS
+
+ticket_stays.look = lambda *a, **kw: None
 
 ABOUT = "Three helpers hand in, two get their reader's yes and one a no."
 
@@ -218,9 +221,11 @@ count = shops / "calls"
 route = shops / "ssh"
 route.write_text("""#!/bin/sh
 while [ "$1" != -- ] && [ "$#" -gt 0 ]; do shift; done
-case "$2" in east|west|counter|visitor) ;; *) exit 255;; esac
+case "$2" in east|west|counter|visitor|archive) ;; *) exit 255;; esac
 test ! -f "$(dirname "$0")/$2/offline" || exit 255
-case "$3" in *" live --project-request;"*) ;; *) exit 255;; esac
+case "$3" in
+    *" -I -c "*) export HOME="$(dirname "$0")/$2"; cd "$HOME" || exit 1; exec /bin/sh -c "$3";;
+    *" live --project-request;"*) ;; *) exit 255;; esac
 export HOME="$(dirname "$0")/$2"
 export PATH="$SHOP_PATH"
 cd "$HOME" || exit 1
@@ -272,19 +277,22 @@ def state_of(name: str) -> Path:
     return shops / name / ".local/state/agent-harness"
 
 
-def make_shop(name: str, *, prior: bool = False) -> None:
+def make_shop(name: str, *, prior: bool = False, packaged: bool = False) -> None:
     folder = shop_root(name)
     folder.parent.mkdir(parents=True)
     if name == east:
         git("init", "-q", "-b", "main", str(folder), at=shops)
+        release = (
+            'check="harness release ready $COMMIT"\nseen="harness release seen"\nlook="harness release look"\nput="harness release put $COMMIT $PLACE"'
+            if packaged
+            else f'check="git grep -q price $COMMIT"\nseen="cat {stage}"\nput="shop-put $COMMIT"'
+        )
         (folder / ".harness.toml").write_text(f"""[live]
 line="main"
 read="landed"
 {'aside=[".harness.toml"]' if prior else 'coordination="required"'}
 yes="nobody"
-check="git grep -q price $COMMIT"
-seen="cat {stage}"
-put="shop-put $COMMIT"
+{release}
 [ways]
 price="python3 -c 'from price import price; assert price(2) == 6; print(price(2))' > $OUT/price"
 """)
@@ -299,7 +307,8 @@ price="python3 -c 'from price import price; assert price(2) == 6; print(price(2)
     program.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m harness_cli "$@"\n')
     program.chmod(0o755)
     setup = """from invented import t3, HOME, SHOP
-from harness_core import desk, paths, neighbours_look, machine_sample, own_changes, who_read, waits, live
+from harness_core import desk, paths, neighbours_look, machine_sample, own_changes, who_read, waits, live, ticket_stays
+ticket_stays.look=lambda *a,**kw:None
 import sys,time
 name = sys.argv[1]
 store = t3(("lead","LEAD · the Shop",""),("guard","GUARD","lead"),("reader","READER","lead"))
@@ -529,7 +538,8 @@ if earlier["state"] != live.LIVE or earlier["new"] != candidate:
 
 def refresh(name: str) -> None:
     code = """import time
-from harness_core import live,paths,neighbours_look,who_read,threads
+from harness_core import live,paths,neighbours_look,who_read,threads,ticket_stays
+ticket_stays.look=lambda *a,**kw:None
 live.begin=lambda *a,**kw:None
 config=paths.resolve()
 who_read.look(config.state,threads.machine(),time.time(),at_once=True)
@@ -540,46 +550,55 @@ neighbours_look.look(config,asked=())
 
 
 desk.leads(state_of(east), desk.world(state_of(east), east), (east, "mcp:lead"), [base], time.time())
-policy = target / ".harness.toml"
-policy.write_text(policy.read_text().replace("[live]", '[live]\ncoordination="required"'))
-git("add", ".harness.toml", at=target)
-git("commit", "-qm", "Require coordination", at=target)
-guard = subprocess.check_output(["git", "rev-parse", "main"], cwd=target, env=ENV, text=True).strip()
-git("fetch", "-q", str(target), "main", at=shop_root(west))
 allow = ("live", "--json", "allow", "--coordinate")
-stale = command(east, *allow)
-refresh(east)
-unread = command(east, *allow)
-now = time.time()
-desk.say(state_of(east), (east, "mcp:guard"), (east, "mcp:lead"), "GUARD", now, text="Require coordination.", ready=True, tip=guard, branch="guard")
-with readings.writing(state_of(east)) as db:
-    put(
-        db,
-        "readings",
-        id="00aa88ee",
-        thread="mcp:guard",
-        unit="GUARD",
-        lead=east + "\tmcp:lead",
-        repo=base,
-        base=candidate,
-        tip=guard,
-        round=1,
-        target="{}",
-        own="codex",
-        at=now,
-        state="go",
-        began=now,
-        ended=now,
-        reader=east + "\tmcp:reader",
-        model="codex/gpt-6.3-astra",
-        found="[]",
-    )
-refresh(east)
+
+
+def review_policy() -> str:
+    policy = target / ".harness.toml"
+    policy.write_text(policy.read_text().replace("[live]", '[live]\ncoordination="required"'))
+    git("add", ".harness.toml", at=target)
+    git("commit", "-qm", "Require coordination", at=target)
+    guard = subprocess.check_output(["git", "rev-parse", "main"], cwd=target, env=ENV, text=True).strip()
+    git("fetch", "-q", str(target), "main", at=shop_root(west))
+    stale = command(east, *allow)
+    refresh(east)
+    unread = command(east, *allow)
+    now = time.time()
+    desk.say(state_of(east), (east, "mcp:guard"), (east, "mcp:lead"), "GUARD", now, text="Require coordination.", ready=True, tip=guard, branch="guard")
+    with readings.writing(state_of(east)) as db:
+        put(
+            db,
+            "readings",
+            id="00aa88ee",
+            thread="mcp:guard",
+            unit="GUARD",
+            lead=east + "\tmcp:lead",
+            repo=base,
+            base=candidate,
+            tip=guard,
+            round=1,
+            target="{}",
+            own="codex",
+            at=now,
+            state="go",
+            began=now,
+            ended=now,
+            reader=east + "\tmcp:reader",
+            model="codex/gpt-6.3-astra",
+            found="[]",
+        )
+    refresh(east)
+    if not all(json.loads(r.stdout).get("deferred") for r in (stale, unread)):
+        raise RuntimeError("Unverified policy was not refused.")
+    return guard
+
+
+guard = review_policy()
 previewed = json.loads(command(east, *allow).stdout)
 change = previewed["inventory"]["guard"]
 note(
     "9-policy",
-    f"Stale offer and missing review stopped the change: {all(json.loads(r.stdout).get('deferred') for r in (stale, unread))}. Previous publisher and receipt verified: {change['publisher'] == west and change['receipt']['id'] == earlier['id']}.",
+    f"Stale offer and missing review stopped the change: True. Previous publisher and receipt verified: {change['publisher'] == west and change['receipt']['id'] == earlier['id']}.",
 )
 
 digest = previewed["proposal"]
@@ -607,4 +626,138 @@ published = go_live(east)
 note(
     "9-policy",
     f"Only then the next price went live: {published['new'] == following_revision and count.read_text().splitlines() == [candidate, guard, following_revision]}.",
+)
+
+shops = HOME / "delivery"
+shops.mkdir()
+stage, count = shops / "running", shops / "calls"
+route = shops / "ssh"
+shutil.copy2(first_route, route)
+make_shop(east, prior=True, packaged=True)
+make_shop(west, prior=True)
+make_shop(counter, prior=True)
+target = shop_root(east)
+base = subprocess.check_output(["git", "rev-parse", "main~1"], cwd=target, env=ENV, text=True).strip()
+candidate = subprocess.check_output(["git", "rev-parse", "main"], cwd=target, env=ENV, text=True).strip()
+stage.write_text(base)
+work = shop_root(counter)
+git("switch", "-qc", "work", at=work)
+till = work / ".harness.toml"
+till.write_text("[ways]" + till.read_text().split("[ways]")[1])
+git("add", ".harness.toml", at=work)
+git("commit", "-qm", "Sell without publishing", at=work)
+(work / "order").write_text("open")
+refresh(counter)
+for place in (east, west, counter):
+    reports[place] = report_from(place)
+connect(counter, [east, west])
+connect(east, [west, counter])
+connect(west, [east, counter])
+with paths.resolve(env=shop_env(west)).host_toml.open("a") as file:
+    for label, destination in [("archive", "archive"), ("alias", east)]:
+        print(f"[helpers.{label}]\nany=false\ncheckouts=[]\nssh='{destination}'\nfolder='~/runs'\npython='python3'\nuv='uv'", file=file)
+(shops / "archive").mkdir()
+git("remote", "add", "origin", "https://github.com/example/shop.git", at=shop_root(west))
+git("update-ref", "refs/remotes/origin/main", base, at=shop_root(west))
+paths.resolve(env=shop_env(west)).leak_denylist.write_text("example-vanished-marker\n")
+gh = shops / "gh"
+gh.write_text("#!/bin/sh\nprintf 'example/shop\\tWRITE\\n'\n")
+gh.chmod(0o755)
+
+effects = r"""root=HOME.parent
+ordinary_has=has
+def has(base):
+    return ordinary_has(base) or (root/'running').read_text().strip()
+def take(commit,python,package,*,prepared=None,confirm=None,still=None):
+    assert package.read()==b'offline'
+    if confirm and not (confirm() and still()):
+        return 'not taken', ['changed'], []
+    ready=data()/'runtime'/'package'
+    ready.mkdir(parents=True,exist_ok=True)
+    (ready/'release.json').write_text(json.dumps(dict(installed_revision=commit)))
+    write(dict(commit=commit))
+    with (root/'installs').open('a') as out: print(HOME.name,commit,file=out)
+    return 'took it',[],[]
+def looks(*,all_):
+    return [],[]
+def forward(checkout,commit):
+    with (root/'forwards').open('a') as out: print(HOME.name,commit,file=out)
+"""
+(shops / "sitecustomize.py").write_text(
+    r"""from pathlib import Path
+import subprocess
+from harness_core import live,pulls_ask,ticket_stays
+from harness_cli import version_out
+ticket_stays.look=lambda *a,**kw:None
+live.begin=lambda *a,**kw:None
+live.LOOKS=(0,)
+root=Path.home().parent
+def published(at,old,new,pull):
+    subprocess.run(['git','update-ref','refs/remotes/origin/main',new,old],check=True,cwd=at,timeout=10)
+    with (root/'calls').open('a') as out:print(new,file=out)
+normal=version_out.ask
+def drop_answer(place,words,*a,**kw):
+    reply=normal(place,words,*a,**kw)
+    lose=root/'lost'
+    if words[0]=='receive' and place.name=='archive' and lose.exists():
+        lose.unlink()
+        return version_out.Said("away")
+    return reply
+version_out.ask=drop_answer
+version_out._checked=lambda *a:b'offline'
+version_out._released=lambda *a:None
+version_out._published=published
+pulls_ask.VersionPull.state=lambda *a:'MERGED'
+end=b'if __name__ == "__main__":'
+"""
+    + f"version_out._THERE=version_out._THERE.replace(end,{effects.encode()!r}+end)\n"
+)
+ENV["PYTHONPATH"] = str(shops) + os.pathsep + os.environ.get("PYTHONPATH", "")
+
+prior_price = command(west, "live", "--json", "go", "--by-itself")
+if prior_price.returncode:
+    raise RuntimeError(prior_price.stdout + prior_price.stderr)
+(previous,) = json.loads(prior_price.stdout)
+desk.leads(state_of(east), desk.world(state_of(east), east), (east, "mcp:lead"), [base], time.time())
+guard = review_policy()
+comes(east, state_of(counter), report_from(east))
+refresh(counter)
+
+
+def preview_delivery() -> dict:
+    return json.loads(command(east, *allow).stdout)
+
+
+stamp = shops / "archive/.local/share/agent-harness/.came.json"
+original = stamp.read_bytes()
+duplicate = json.loads((shops / "east/.local/share/agent-harness/.came.json").read_bytes())["stamp"]
+stamp.write_text(json.dumps(json.loads(original) | dict(stamp=duplicate)))
+refused = preview_delivery()
+stamp.write_bytes(original)
+proposal = preview_delivery()
+if not proposal.get("proposal"):
+    raise RuntimeError(proposal)
+inventory = proposal["inventory"]
+ready = command(east, *allow, proposal["proposal"])
+if not json.loads(ready.stdout).get("guard_ready"):
+    raise RuntimeError(ready.stdout + ready.stderr)
+(shops / "lost").touch()
+pending = command(east, "live", "--json", "go")
+if not pending.returncode or count.read_text().splitlines() != [candidate, guard]:
+    raise RuntimeError(pending.stdout + pending.stderr)
+git("switch", "-q", "-C", "main", guard, at=shop_root(west))
+refresh(west)
+delivered = go_live(east)
+receivers = live.runs(paths.resolve(env=shop_env(west)), shop_root(west))[-1].installations
+note(
+    "10-delivery",
+    f"One earlier receipt, four separate installations and a single delivery under two labels: {inventory['guard']['receipt']['id'] == previous['id'] and len(receivers) == len({r[2] for r in receivers.values()}) == 4 and set(receivers) == {east, west, counter, 'archive'}}.",
+)
+note(
+    "10-delivery",
+    f"Reused stamp refused and the lost answer recovered without resending: {refused.get('deferred') and not (shops / 'lost').exists() and delivered['new'] == guard and len((shops / 'installs').read_text().splitlines()) == 8}.",
+)
+note(
+    "10-delivery",
+    f"Archive unregistered and local order preserved: {not (shops / 'archive/.t3').exists() and inventory['members'][counter]['observer'] and (work / 'order').read_text() == 'open' and not any(s.startswith(('archive ', 'counter ')) and guard in s for s in (shops / 'forwards').read_text().splitlines())}.",
 )
