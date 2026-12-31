@@ -150,7 +150,8 @@ def _begun(kept: Mapping[str, Row]) -> None:
         print(f"No agent begins with a ticket{f': {held["why"]}' * bool(held['why'])}. `harness tickets go` ends that.")
     for key, row in sorted(kept.get("\tstarts", {}).items()):
         if not row.get("over") and (row["stage"] != ticket_starts.STOPPED or row["since"] > time.time() - 86_400):
-            print(f"  {key}: {ticket_starts.CALLED[row['stage']]}{f' ({row["why"]})' * bool(row.get('why'))}")
+            suffix = f" ({why})" if (why := row.get("why")) else ""
+            print(f"  {key}: {ticket_starts.CALLED[row['stage']]}{suffix}")
 
 
 def run(argv: Sequence[str]) -> int:
