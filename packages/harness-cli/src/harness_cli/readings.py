@@ -53,6 +53,23 @@ _DEFAULT: Final = "By default, each new hand-in with a commit gets an available 
 
 
 def add(sub: Any) -> Mapping[str, Any]:
+    review = sub.add_parser(
+        "review-only",
+        allow_abbrev=False,
+        help="inspect a reserved first review under publication objections",
+        description="Inspect first. The issuing captain confirms the exact objections with --publication-only and the inspection ID. "
+        "Then the project lead inspects the same order and gives --allow-review with that ID. Neither decision allows publication.",
+    )
+    review.add_argument("origin", metavar="MACHINE", help="the writer's environment ID")
+    review.add_argument("writer", metavar="WRITER", help="the writer's full thread ID")
+    review.add_argument("tip", metavar="TIP", help="the full commit handed in")
+    review.add_argument("order", metavar="ORDER", help="the eight-character reservation ID")
+    review.add_argument("objections", metavar="OBJECTION", nargs="+", help="all publication objection IDs for this unit, in sorted order")
+    decision = review.add_mutually_exclusive_group()
+    decision.add_argument(
+        "--publication-only", default="", metavar="INSPECTION", help="as the issuing captain, confirm that these objections allow this review"
+    )
+    decision.add_argument("--allow-review", default="", metavar="INSPECTION", help="as the project lead, authorize this reserved review only")
     low = sub.add_parser("check-low", allow_abbrev=False, help="as the subject captain, inspect an exact LOW correction to an independent GO")
     low.add_argument("unit", metavar="UNIT")
     low.add_argument("writer", metavar="WRITER", help="the writer's full thread ID")
@@ -86,7 +103,38 @@ def add(sub: Any) -> Mapping[str, Any]:
     who = sub.add_parser("who-read", allow_abbrev=False, help="which of these commits have a reader's yes. End code 0 if all have one")
     who.add_argument("commits", nargs="*", metavar="COMMIT", help="or a range, BASE..TIP, in the repository where you stand")
     who.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-    return {"check-low": _check_low, "plan": _plan, "stop": _stop, "go-on": _go_on, "who-read": _who_read}
+    return {"check-low": _check_low, "plan": _plan, "stop": _stop, "go-on": _go_on, "who-read": _who_read, "review-only": _review_only}
+
+
+def _review_only(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    from harness_core import review_objections
+    from harness_core.neighbours_list import digest
+
+    try:
+        scope = review_objections.decide(state, mine, opts.origin, opts.writer, opts.tip, opts.order, opts.objections, opts.publication_only, opts.allow_review)
+    except desk.No:
+        raise
+    except readings.broken():
+        raise desk.No("reading_objection", "The reservation or a decision could not be confirmed. Check again before taking action.") from None
+    inspection = digest(scope)
+    action = "inspected"
+    if opts.publication_only:
+        action = "captain confirmed"
+    if opts.allow_review:
+        action = "lead instructed"
+    return {"ok": True, "inspection": inspection, "decision": action, **scope}, [
+        f"{scope['unit']} · {scope['tip']} · order {scope['order']} on {scope['machine']} in project {scope['project']}",
+        *(
+            f"{role} on {machine} · {thread}"
+            for role, (machine, thread) in (
+                ("Writer", neighbours.address(scope["writer"])),
+                ("Captain", neighbours.address(scope["captain"])),
+                ("Project lead", neighbours.address(scope["lead"])),
+            )
+        ),
+        *(f"Objection {key} · version {value}" for key, value in sorted(scope["versions"].items())),
+        f"Inspection {inspection} · {action}. The scheduler verifies both decisions before delivery. Every publication objection stays in effect.",
+    ]
 
 
 def _check_low(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
@@ -627,6 +675,7 @@ def _reservation(config: paths.HarnessPaths, tip: str, now: float, as_json: bool
         "started": "A start or order is recorded. Follow that review. Do not withdraw or resubmit to restart it.",
         "retiring": "Cleanup is pending. Wait for confirmed retirement. If delivery is uncertain, ask your captain. Do not resubmit.",
         "held": "Check the assignment, holds and review plan with your captain. Do not retry.",
+        "review-only": "This order needs both the issuing captain’s confirmation and the project lead’s instruction. Publication remains on hold. Do not resubmit.",
         "ended": "The local request ended. This does not confirm remote delivery or retirement. Ask your captain before retrying.",
         "unknown": "A previous delivery cannot be ruled out. Ask your captain to check the receiving machine. Do not withdraw or resubmit.",
         "blocked": (
