@@ -6,8 +6,7 @@ import shutil
 import subprocess
 import threading
 import time
-import tomllib
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,7 +14,6 @@ from secrets import token_hex
 from typing import NamedTuple, cast
 
 from harness_core import (
-    calm_git,
     desk,
     files,
     landing,
@@ -187,7 +185,7 @@ def _permitted(config: HarnessPaths, root: Path, route: Route) -> None:
         _require(route.limited, "No current route to this project.")
 
 
-_VERSION = 1
+_VERSION = 2
 _UNREAD = "The project, candidate or participation changed."
 _UNKNOWN = "No confirmed release result. Check the same request again."
 _NO_LEAD = "The active project lead could not be confirmed."
@@ -224,8 +222,12 @@ def _exchange(route: Route, request: Row, limit: float) -> Row:
         processes.finish_group(process)
 
 
+type Targets = Callable[[HarnessPaths], list[str]]
+
+
 class Project:
-    def __init__(self, config: HarnessPaths, repo: str, root: Path | None = None) -> None:
+    def __init__(self, config: HarnessPaths, repo: str, root: Path | None = None, *, targets: Targets | None = None) -> None:
+        self.targets = targets
         self.config = config
         self.local, self.root = _local(config, repo)
         _require(root is None or root.resolve() == self.root, _UNREAD)
@@ -248,6 +250,12 @@ class Project:
             )
             self.scope = _stamp([repo, self.tip, self.how, workspace_policy.load_section(self.root, "ways")])
             self.resources = _stamp([self.part, machines.load(config), machines.load(config, "helpers")])
+
+    def remember(self) -> None:
+        mark = self.folder / "coordinated"
+        if not mark.is_file():
+            files.atomic_write(mark, self.local.repo.encode(), replace=False)
+        _require(files.read_bytes(mark) == self.local.repo.encode(), _UNREAD)
 
     def fresh(self) -> None:
         now = Project(self.config, self.local.repo, self.root)
@@ -300,9 +308,8 @@ class Project:
     def drained(self, source: Endpoint) -> Row:
         self.fresh()
         self._idle()
-        published = tomllib.loads(calm_git.look(self.root, "show", f"{self.local.head}:.harness.toml").decode())
         _require(
-            published.get("live", {}).get("coordination") == "required"
+            live.committed_guard(self.root, self.local.head)
             and not self.file.exists()
             and not self.private.with_suffix(".spent").exists()
             and (source == self.local or not self.private.with_suffix(".first").exists()),
@@ -429,6 +436,10 @@ class Project:
             return self.retire(source, data)
         if action == "where":
             return {"authority": self.lead()[0]}
+        if action == "capability":
+            lead = self.lead()
+            _require(source.environment == lead[0] and list(lead) == data["lead"], _NO_LEAD)
+            return {"capability": self.capability(data["publication"])}
         if action == "go":
             return self.decide(source, proof, scheduled=data.get("scheduled") is True)
         if action == "permit":
@@ -511,20 +522,40 @@ class Project:
             _save(self.file, new)
             return new
 
-    def _executor(self, origin: Endpoint) -> str:
-        pin = self.how.on
-        if self.can_execute():
-            return self.local.environment
+    def capability(self, publication: str) -> str:
+        if not self.can_execute() or self.publication() != publication:
+            return ""
+        return _stamp([self.local, self.resources, self.scope])
+
+    def _executor(self, lead: threads.Address, required: str = "") -> tuple[str, str]:
+        pin, publication = self.how.on, self.publication()
+        if not required or required == self.local.environment:
+            if proof := self.capability(publication):
+                return self.local.environment, proof
         peers = routes(self.config, self.local)
+        known = machines.load(self.config)
+        candidates = [
+            key
+            for key, route in peers.items()
+            if (not required or required == key) and (route.name == pin if pin else not route.limited and known.get(route.name, {}).get(machines.ANY))
+        ]
         if pin:
-            choices = [key for key, route in peers.items() if route.name == pin]
-        else:
-            known = machines.load(self.config)
-            choices = [key for key, route in peers.items() if not route.limited and known.get(route.name, {}).get(machines.ANY)]
-            if origin.environment in choices:
-                return origin.environment
-        _require(len(choices) == 1, "Cannot confirm one permitted release executor.")
-        return choices[0]
+            _require(len(candidates) == 1, "Cannot confirm the pinned release executor.")
+
+        def probe(key: str) -> tuple[str, str]:
+            try:
+                reply = self.send(key, "capability", {"lead": list(lead), "publication": publication})
+                proof = reply["capability"]
+                if isinstance(proof, str) and re.fullmatch("[0-9a-f]{64}", proof):
+                    return key, proof
+            except _BAD:
+                pass
+            return key, ""
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            eligible = [result for result in pool.map(probe, candidates) if result[1]]
+        _require(eligible, "Cannot confirm a permitted executor with the required resources.")
+        return min(eligible, key=lambda result: _stamp([self.scope, result[0]]))
 
     def publication(self) -> str:
         if not self.how.packaged:
@@ -539,7 +570,9 @@ class Project:
             from harness_core import pulls_ask
 
             return bool(
-                self.part.get("targets")
+                self.targets
+                and self.part.get("targets")
+                and sorted(self.targets(self.config)) == self.part["targets"]
                 and self.config.leak_denylist.is_file()
                 and self.part.get("origin")
                 and pulls_ask.VersionPull(self.file, "", repo=self.part["origin"]).same_origin(self.root)
@@ -554,7 +587,13 @@ class Project:
         owner = self.holder(lead)
         job: Row = {}
         last = owner.get("last")
-        choice = "" if owner.get("job") or last and last["new"] == self.tip else self._executor(origin)
+        choice, capability = "", ""
+        if not owner.get("job"):
+            if not last or last["new"] != self.tip:
+                choice, capability = self._executor(lead)
+            elif scheduled and last["state"] == live.LIVE and 0 < last.get("due", 0) <= time.time():
+                choice, capability = self._executor(lead, last["executor"])
+        self.fresh()
         with files.exclusive_lock(self.lock):
             record = _read(self.file)
             _require(record.get("epoch") == owner["epoch"] and "retired" not in record and list(lead) == record["lead"], _NO_LEAD)
@@ -565,13 +604,14 @@ class Project:
             if follow:
                 if not scheduled or follow["state"] != live.LIVE or not 0 < follow.get("due", 0) <= time.time():
                     return cast(Row, follow)
-                choice = follow["executor"]
+                _require(record.get("job") or choice == follow["executor"], "The recorded executor must complete the outstanding follow-up.")
             running = record.get("job")
             if running:
                 _require(running["scope"] == self.scope, "Another candidate is already reserved on this line.")
             else:
                 _require(choice and self.lead() == lead, _NO_LEAD)
                 job = dict(id=token_hex(16), scope=self.scope, epoch=owner["epoch"], lead=list(lead), executor=choice, publication=self.publication())
+                job.update(capability=capability, authority=_stamp([self.local, self.resources]))
                 if follow:
                     job.update(follow=follow)
                 record.update(pid=os.getpid(), job=job, origin=origin._asdict(), proof=proof, phase="reserved")
@@ -639,6 +679,7 @@ class Project:
             and job["executor"] == source.environment
             and job["scope"] == self.scope
             and record["lead"] == job["lead"]
+            and job["authority"] == _stamp([self.local, self.resources])
             and record["epoch"] == job["epoch"]
             and self.publication() == job["publication"]
             and "retired" not in record,
@@ -690,9 +731,9 @@ class Project:
             data["lead"] == list(self.lead())
             and data["lead"][0] == source.environment
             and data["executor"] == self.local.environment
-            and self.can_execute()
             and data["scope"] == self.scope
-            and data["publication"] == self.publication(),
+            and data["capability"]
+            and data["capability"] == self.capability(data["publication"]),
             _NO_LEAD,
         )
         stays.load("harness_core", "harness_cli")
@@ -717,16 +758,17 @@ class Project:
         return result
 
 
-def serve() -> int:
+def serve(targets: Targets) -> int:
     try:
         ask = shared.hear(0)
         _require(ask["v"] == _VERSION and ask["target"] == threads.machine(), _UNREAD)
         source = _point(ask["source"])
-        project = Project(paths.resolve(), source.repo)
+        project = Project(paths.resolve(), source.repo, targets=targets)
         _require(ask["scope"] == project.scope and source.environment != project.local.environment, _UNREAD)
         route = project.peer(source.environment)
         _require(source.repos == project.local.repos and (source.host, source.project) == (route.host, route.project), _UNREAD)
         proof = {"nonce": ask["nonce"], "digest": _stamp(ask)}
+        project.remember()
         result = project.act(ask["action"], ask["data"], source, proof)
         reply = dict(source=project.local._asdict(), scope=project.scope, result=result)
     except _BAD:
@@ -748,7 +790,7 @@ class Job:
     def allow(self, old: str, run: str, step: str) -> None:
         p = self.project
         p.fresh()
-        _require(p.can_execute(), "The executor lacks release resources.")
+        _require(self.data["capability"] and self.data["capability"] == p.capability(self.data["publication"]), "The executor or release resources changed.")
         answer = p.send(self.data["lead"][0], "permit", dict(job=self.data, old=old, run=run, step=step))
         _require(answer == {"permitted": step}, _NO_LEAD)
 
@@ -775,7 +817,7 @@ def publishing(root: Path, commit: str, step: str, targets: list[str]) -> None:
     request = os.environ.get("HARNESS_LIVE_JOB")
     if not request and not live.coordinated(root):
         return
-    p = Project(paths.resolve(), own_changes.identity(root), root)
+    p = Project(paths.resolve(), own_changes.identity(root), root, targets=lambda _: targets)
     record = _read(p.folder / "publishing.json")
     _require(
         request
@@ -792,11 +834,12 @@ def publishing(root: Path, commit: str, step: str, targets: list[str]) -> None:
     job.allow(record["old"], record["run"], step)
 
 
-def run(config: HarnessPaths, root: Path, *, commission: bool, as_json: bool, scheduled: bool = False) -> int:
+def run(config: HarnessPaths, root: Path, *, commission: bool, as_json: bool, targets: Targets, scheduled: bool = False) -> int:
     import sys
 
     try:
-        project = Project(config, own_changes.identity(root), root)
+        project = Project(config, own_changes.identity(root), root, targets=targets)
+        project.remember()
         if commission:
             project.commission()
             print(json.dumps({"commissioned": True}) if as_json else "The verified lead now coordinates this project's releases.")

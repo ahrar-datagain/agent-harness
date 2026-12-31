@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from collections import Counter
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -233,15 +234,34 @@ def read(table: Mapping[str, Any]) -> Plan:
     return how
 
 
-def coordinated(root: Path) -> bool:
+def committed_guard(root: Path, revision: str) -> bool:
+    if not calm_git.look(root, "ls-tree", "--name-only", revision, "--", ".harness.toml"):
+        return False
+    document = calm_git.look(root, "show", f"{revision}:.harness.toml")
+    try:
+        return tomllib.loads(document.decode()).get(SECTION, {}).get("coordination") == "required"
+    except ValueError, AttributeError:
+        raise _wrong("coordination", "cannot_confirm_committed_policy") from None
+
+
+def coordinated(root: Path, *, repo: str = "") -> bool:
     if workspace_policy.load_section(root, SECTION).get("coordination") == "required":
         return True
     config = paths.resolve()
+    repo = repo or own_changes.identity(root)
     private = config.config / "live"
-    if not private.is_dir():
-        return False
-    repo = own_changes.identity(root)
-    return (private / f"{repo}.json").exists() or (config.state / "live" / repo[:16] / "decision.json").exists()
+    history = config.state / "live" / repo[:16]
+    evidence = [private / f"{repo}.{ext}" for ext in ("json", "first", "spent")]
+    evidence.extend(history / name for name in ("coordinated", "decision.json", "publishing.json", "result.json"))
+    for file in evidence:
+        try:
+            file.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        return True
+    return committed_guard(root, "HEAD")
 
 
 def plan(root: Path) -> Plan:
@@ -1783,7 +1803,7 @@ def look(state: Path, world: desk.World, now: float) -> None:
                 since = live_pair.since(root, how, ids, world, now) if how.staging is True or how.via else now
                 landing.begins(config, root, since)
                 ours = mine(config, how)
-                if how.put and (world.now((desk.PART, ids[root]))[0] == world.here if coordinated(root) else ours):
+                if how.put and (world.now((desk.PART, ids[root]))[0] == world.here if coordinated(root, repo=ids[root]) else ours):
                     due(config, root, how, world, now)
                 if ours:
                     landing.due(config, root, now)

@@ -211,13 +211,13 @@ harness("6-setup", "live", "allow", me=lead[1])
 
 shops = HOME / "shops"
 shops.mkdir()
-east, west, visitor = "east", "west", "visitor"
+east, west, counter, visitor = "east", "west", "counter", "visitor"
 stage = shops / "running"
 count = shops / "calls"
 route = shops / "ssh"
 route.write_text("""#!/bin/sh
 while [ "$1" != -- ] && [ "$#" -gt 0 ]; do shift; done
-case "$2" in east|west|visitor) ;; *) exit 255;; esac
+case "$2" in east|west|counter|visitor) ;; *) exit 255;; esac
 test ! -f "$(dirname "$0")/$2/offline" || exit 255
 case "$3" in *" live --project-request;"*) ;; *) exit 255;; esac
 export HOME="$(dirname "$0")/$2"
@@ -236,7 +236,7 @@ def shop_root(name: str) -> Path:
 
 
 def command(name: str, *args: str) -> subprocess.CompletedProcess[str]:
-    for origin in (east, west, visitor):
+    for origin in (east, west, counter, visitor):
         neighbours.alive(state_of(origin))
     return subprocess.run([sys.executable, "-m", "harness_cli", *args], cwd=shop_root(name), env=shop_env(name), capture_output=True, text=True, timeout=60)
 
@@ -306,12 +306,12 @@ neighbours_look.look(config,asked=())
 
 make_shop(east)
 with ThreadPoolExecutor(2) as copies:
-    list(copies.map(make_shop, (west, visitor)))
+    list(copies.map(make_shop, (west, counter, visitor)))
 base = subprocess.check_output(["git", "rev-parse", "main~1"], cwd=shop_root(east), env=ENV, text=True).strip()
 candidate = subprocess.check_output(["git", "rev-parse", "main"], cwd=shop_root(east), env=ENV, text=True).strip()
 stage.write_text(base)
 reports = {}
-for place in (east, west, visitor):
+for place in (east, west, counter, visitor):
     with neighbours.opened(state_of(place)) as db:
         report = {k: value for k, (_, value) in neighbours_list.own(db, place).items()}
     offer = report["threads"]["offer"]
@@ -319,16 +319,21 @@ for place in (east, west, visitor):
     reports[place] = report
 
 
+def participation(name: str, execute: bool) -> None:
+    private = private_of(name) / "live"
+    private.mkdir(exist_ok=True, parents=True)
+    (private / f"{base}.json").write_text(json.dumps(dict(project="p", line="main", execute=execute)))
+
+
 def connect(name: str, others: list[str]) -> None:
     config = paths.resolve(env=shop_env(name))
-    settings = private_of(name)
-    (settings / "live").mkdir(exist_ok=True, parents=True)
-    (settings / "live" / f"{base}.json").write_text(json.dumps(dict(project="p", line="main", execute=name != visitor)))
+    participation(name, name == west)
     expiry = (datetime.now(UTC) + timedelta(days=1)).isoformat()
     tables = {other: "helpers" if visitor in (name, other) else "machines" for other in others}
     config.host_toml.write_text(
         "".join(
-            f"[{table}.{other}]\nssh='{other}'\nfolder='~/runs'\npython='python3'\nuv='uv'\ncheckouts=['~/Documents/shop']\n" for other, table in tables.items()
+            f"[{table}.{other}]\nany=true\nssh='{other}'\nfolder='~/runs'\npython='python3'\nuv='uv'\ncheckouts=['~/Documents/shop']\n"
+            for other, table in tables.items()
         )
     )
     linked = {}
@@ -347,10 +352,27 @@ def connect(name: str, others: list[str]) -> None:
         neighbours_list.keep(peers, time.time(), connected=linked, called=name)
 
 
-connect(east, [west, visitor])
-connect(west, [east])
+connect(east, [west, counter, visitor])
+connect(west, [east, counter])
+connect(counter, [east, west])
 connect(visitor, [east])
 (private_of(east) / "live" / f"{base}.first").write_text(json.dumps(dict(project="p", line="main", lead=[east, "mcp:lead"], publishers=[east, west])))
+
+
+def stale_schedule(name: str) -> bool:
+    private = private_of(name) / "live"
+    held = private.with_name("aside")
+    policy = shop_root(name) / ".harness.toml"
+    original = policy.read_text()
+    before = stage.read_text()
+    private.rename(held)
+    try:
+        policy.write_text(original.replace('coordination="required"', ""))
+        result = command(name, "live", "--json", "go", "--by-itself")
+        return bool(result.returncode) and stage.read_text() == before
+    finally:
+        policy.write_text(original)
+        held.rename(private)
 
 
 def go_live(name: str) -> dict[str, str]:
@@ -389,8 +411,12 @@ with ThreadPoolExecutor(3) as callers:
     stale = command(visitor, "live", "--json", "go")
     old_policy.write_text(required)
     note("7-prices", f"Stale checkout refused before any delivery: {bool(stale.returncode) and not count.exists()}.")
-    first_go, other_go = callers.map(go_live, (east, west))
+    note("7-prices", f"Scheduled release stopped with only the authority history left: {stale_schedule(east)}.")
+    first_go, other_go = callers.map(go_live, (east, counter))
 late = go_live(visitor)
+note(
+    "7-prices", f"Only west can execute. The lead, counter and west received its receipt: {late['executor'] == west and first_go == other_go == go_live(west)}."
+)
 note(
     "7-prices",
     f"Same receipt for both callers and the late visitor: {first_go == other_go == late}. Exact candidate: {late['new'] == candidate}. Ran on {late['executor']}.",
@@ -403,13 +429,16 @@ with sqlite3.connect(shops / east / ".t3/userdata/statev2.sqlite") as links:
 revoked = command(visitor, "live", "--json", "go")
 note("7-prices", f"Stopped with no contact: {bool(lost.returncode)}. Stopped when return permission was withdrawn: {bool(revoked.returncode)}.")
 
+note("7-prices", f"Scheduled release stopped on the previous executor without its settings: {stale_schedule(west)}.")
 west_lead = west, "mcp:lead"
 desk.leads(state_of(west), desk.world(state_of(west), west), west_lead, [base], time.time())
 reports[west]["threads"]["desk"] = desk.everywhere(state_of(west), time.time(), [west_lead[1]])
 comes(west, state_of(east), reports[west])
 same = go_live(west)
 second = advance_price()
-following = go_live(east)
+participation(west, False)
+participation(east, True)
+following = go_live(west)
 note("8-move", f"The new lead recovered the same receipt: {same == late}. The next candidate ran on {following['executor']}: {following['new'] == second}.")
 note("8-move", f"Each candidate went out once, in order: {count.read_text().splitlines() == [candidate, second]}.")
 

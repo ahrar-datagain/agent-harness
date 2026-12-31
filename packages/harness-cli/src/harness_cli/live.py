@@ -122,11 +122,17 @@ def _me() -> str:
         return "somebody at a shell"
 
 
+def _targets(config: paths.HarnessPaths) -> list[str]:
+    from harness_cli import version_out
+
+    return [place.name for place in version_out.everywhere(config)]
+
+
 def run(argv: Sequence[str]) -> int:
     if list(argv) == ["--project-request"]:
         from harness_core import live_route
 
-        return live_route.serve()
+        return live_route.serve(_targets)
     parser = _parser()
     args = parser.parse_args(argv)
     if args.action == "go" and args.unseen and args.by_itself:
@@ -138,7 +144,7 @@ def run(argv: Sequence[str]) -> int:
     if args.action == "allow" and args.coordinate:
         from harness_core import live_route
 
-        return live_route.run(config, root, commission=True, as_json=args.json)
+        return live_route.run(config, root, targets=_targets, commission=True, as_json=args.json)
     if args.action == "allow":
         try:
             live_setup.allow(config, root)
@@ -208,7 +214,7 @@ def run(argv: Sequence[str]) -> int:
         if args.unseen:
             parser.error("a coordinated release requires all checks")
         if not args.ahead:
-            return live_route.run(config, root, commission=False, as_json=args.json, scheduled=args.by_itself)
+            return live_route.run(config, root, targets=_targets, commission=False, as_json=args.json, scheduled=args.by_itself)
     if args.action == "go":
         return _go(
             config,
