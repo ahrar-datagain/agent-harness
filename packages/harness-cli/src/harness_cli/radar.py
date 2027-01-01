@@ -275,10 +275,12 @@ def run_radar(argv: Sequence[str]) -> int:
     actor = radar.current_actor()
 
     if action == "threads":
-        from harness_core import neighbours_list, threads
+        from harness_core import neighbours_list, radar_windows, threads
 
         now = time.time()
-        found = neighbours_list.listing(config.state, None if opts.all else ws, now)
+        view = radar_windows.view(ws, now, explicit=ws_arg is not None, all_projects=opts.all)
+        found = neighbours_list.listing(config.state, None if opts.all else view.workspace, now)
+        view.include(found, now)
         if as_json:
             print(json.dumps(found))
         else:
@@ -503,6 +505,8 @@ def run_radar(argv: Sequence[str]) -> int:
 
 
 def run_brief(argv: Sequence[str]) -> int:
+    from harness_core import radar_windows
+
     cli = argparse.ArgumentParser(
         prog="harness brief",
         description="Print a compact (<10-line) situational brief for the current workspace.",
@@ -516,7 +520,8 @@ def run_brief(argv: Sequence[str]) -> int:
     )
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
-    ws = _resolve_ws(opts.workspace, config)
+    view = radar_windows.view(_resolve_ws(opts.workspace, config), time.time(), explicit=opts.workspace is not None)
+    ws = view.workspace
     actor = radar.current_actor()
     text, data = radar.build_brief(
         config,
@@ -524,6 +529,7 @@ def run_brief(argv: Sequence[str]) -> int:
         self_thread=actor.thread_id,
         quiet_if_clean=opts.quiet_if_clean,
     )
+    text = view.brief(text, data)
     if opts.json:
         data["leftovers"] = parity.display_snapshot(data["leftovers"])
         print(json.dumps({"brief": text, "snapshot": data}))
