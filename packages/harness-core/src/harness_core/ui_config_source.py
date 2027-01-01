@@ -10,6 +10,55 @@ if TYPE_CHECKING:
     from ast_grep_py import SgNode
 
 
+class Unproven(Exception):
+    pass
+
+
+def expect(condition: bool) -> None:
+    if not condition:
+        raise Unproven
+
+
+def required_field(node: SgNode, key: str) -> SgNode:
+    value = node.field(key)
+    if value is None:
+        raise Unproven
+    return value
+
+
+def only_child(node: SgNode) -> SgNode:
+    children = node.named_children()
+    expect(len(children) == 1)
+    return children[0]
+
+
+def constant(node: SgNode) -> tuple[str, SgNode]:
+    expect(node.kind() == "lexical_declaration" and node.children()[0].kind() == "const")
+    var = only_child(node)
+    name = required_field(var, "name")
+    expect(name.kind() == "identifier")
+    return name.text(), required_field(var, "value")
+
+
+def iteration(node: SgNode) -> tuple[str, SgNode, SgNode]:
+    expect(node.kind() == "for_in_statement" and required_field(node, "kind").text() == "const" and required_field(node, "operator").text() == "of")
+    name = required_field(node, "left")
+    expect(name.kind() == "identifier")
+    return name.text(), required_field(node, "right"), required_field(node, "body")
+
+
+def parameters(fn: SgNode) -> list[SgNode]:
+    if param := fn.field("parameter"):
+        return [param]
+    names: list[SgNode] = []
+    for arg in required_field(fn, "parameters").named_children():
+        if arg.kind() == "required_parameter":
+            expect(not arg.field("value"))
+            arg = required_field(arg, "pattern")
+        names.append(arg)
+    return names
+
+
 class Problem(NamedTuple):
     operation: str
     line: int = 0
@@ -211,6 +260,32 @@ class Source:
             return node
         return value
 
+    def config_value(self, node: SgNode) -> SgNode:
+        if node.kind() != "identifier" or len(self.uses[node.text()]) == 2:
+            return self.value(node)
+        name = node.text()
+        var = self.constants.get(name)
+        if not var or not (decl := var.parent()) or decl.parent() != self.root or var.range().end.index > node.range().start.index:
+            return node
+        value = var.field("value")
+        if not value or value.kind() != "object":
+            return node
+        hidden: set[SgNode] = set()
+        for prop in value.named_children():
+            fn = prop.field("value") if prop.kind() == "pair" else prop
+            if not fn or fn.kind() not in ("arrow_function", "method_definition"):
+                continue
+            params = fn.field("parameters")
+            args = params.named_children() if params else [fn.field("parameter")]
+            if len(args) != 1 or not (arg := args[0]) or arg.field("value"):
+                continue
+            param = arg.field("pattern") or arg
+            if param.kind() == "identifier" and param.text() == name and (body := fn.field("body")):
+                hidden.update((param, body))
+        if all(use == node or use == var.field("name") or use in hidden or not hidden.isdisjoint(use.ancestors()) for use in self.uses[name]):
+            return value
+        return node
+
     def direct_calls(self, name: SgNode) -> list[SgNode]:
         calls: list[SgNode] = []
         for use in self.uses.get(name.text(), ()):
@@ -241,9 +316,9 @@ class Source:
             key = values[0].text()
         return key
 
-    def builder_calls(self, name: SgNode) -> bool:
+    def builder_calls(self, name: SgNode, sites: set[SgNode]) -> bool:
         calls = self.direct_calls(name)
-        return bool(calls) and all(
+        return set(calls) == sites and all(
             (args := call.field("arguments")) and args.kind() == "arguments" and not args.named_children() and not call.field("optional_chain")
             for call in calls
         )
