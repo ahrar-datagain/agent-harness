@@ -99,6 +99,13 @@ Start a new agent session. If setup found no agent, open one and run
 setup again. Handle sign-ins and any Codex `/hooks` review yourself.
 Rerun setup after approval. Never paste secrets into chat.
 
+A remote lead can ask you in T3 to review the need for [Vault access](docs/vault.md)
+by describing the task, machine, project and duration. A chat reply grants
+no access. Temporary access requires verifying the same lead on an enrolled
+machine from request through use. Harness cannot do that yet. **No project**
+also requires a verified assignment from you. Windows and WSL are separate
+T3 environments. Running Harness in WSL cannot verify which Windows thread asked.
+
 ### Restore after an upgrade
 
 Setup backs up existing rule and hook files before changing them.
