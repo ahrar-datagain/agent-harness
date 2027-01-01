@@ -426,6 +426,8 @@ class _App:
         seen: set[Path] = set()
         defined: set[tuple[Path, str]] = set()
         called: dict[tuple[Path, str], Origin] = {}
+        builders: set[tuple[Path, str]] = set()
+        spreads: dict[tuple[Path, str], Origin] = {}
         mutation: Origin | None = None
         uses_bounded_inputs = False
         while pending:
@@ -482,12 +484,19 @@ class _App:
                     continue
                 if target := self.dependency(Origin(path, "import", node.range().start.line + 1), spec, workspace, files, pending):
                     for item in node.find_all(kind="import_specifier"):
-                        if name := item.field("name"):
+                        if item.children()[0].kind() != "type" and (name := item.field("name")):
                             imports[(item.field("alias") or name).text()] = (target, name.text())
             folder_urls: set[SgNode] = set()
-            member_reads: set[SgNode] = ui_config_walk.local_calls(root) if not paths.functions else set()
+            proof = ui_config_walk.local_calls(root) if not paths.functions else ui_config_walk.Proof()
+            builders.update((path, name) for name in proof.builders)
+            member_reads = proof.nodes
+            if path == self.config:
+                methods = ui_config_walk.config_methods(root, set(imports))
+                member_reads.update(methods.nodes)
+                for spread, name in methods.spreads.items():
+                    spreads.setdefault(imports[name], Origin(path, "call", spread.range().start.line + 1))
             sorted_lists: dict[SgNode, SgNode] = {}
-            if not mutation and (change := parsed.mutation):
+            if not mutation and (change := next((node for node in parsed.mutations if node not in member_reads), None)):
                 mutation = Origin(path, "binding", change.range().start.line + 1)
             scopes = paths.scoped_calls(root)
             member_reads.update(parsed.validation)
@@ -580,6 +589,9 @@ class _App:
                     self.read(obj, paths, workspace, Origin(path, "constructor", obj.range().start.line + 1))
         for key, origin in called.items():
             if key not in defined:
+                self.fail(origin)
+        for key, origin in spreads.items():
+            if key not in builders:
                 self.fail(origin)
         if uses_bounded_inputs and mutation:
             self.fail(mutation)
