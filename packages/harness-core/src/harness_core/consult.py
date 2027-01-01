@@ -968,7 +968,7 @@ def build_consult_packet(
                     _add_line(
                         f"  - *(+{extra_n} additional verified screenshot(s) omitted; inspect visual receipt `{visual_ctx['visual_id'] or 'attached'}` for full list)*"
                     )
-            elif historical_receipt_mismatch == ui_proof.UNVERIFIED_INPUTS:
+            elif historical_receipt_mismatch.startswith(ui_proof.UNVERIFIED_INPUTS):
                 _add_line("- Resolve the input paths before collecting evidence.")
             elif def_routes:
                 by_repo: dict[str, list[dict[str, Any]]] = {}
