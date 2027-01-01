@@ -1405,14 +1405,17 @@ def reader(
             offered = fresh.get("readers") or fresh.get("review", ())
             for row in offered:
                 instance, model = row["providerInstanceId"], row["model"]
-                if (
-                    (wish.all_projects and instance != wish.provider)
-                    or instance in barred
-                    or ("", instance) in avoid
-                    or (machine, "") in avoid
-                    or ((machine, instance) in avoid and said.get("read", {}).get(instance, 0) <= avoid[machine, instance])
-                ):
+                if (wish.all_projects and instance != wish.provider) or instance in barred or ("", instance) in avoid or (machine, "") in avoid:
                     continue
+                if (since := avoid.get((machine, instance))) is not None:
+                    checked = said.get("read", {}).get(instance, 0)
+                    slug = version_key(model)
+                    failed, _ = said.get("limits", {}).get((instance, slug), (0, 0))
+                    if not since < checked <= now or failed >= checked:
+                        continue
+                    windows = said.get("capacity", {}).get(instance, {}).get(slug, ())
+                    if not windows or any(not reset for _, reset in windows):
+                        continue
                 named = (
                     prefer.get("providerInstanceId") == instance
                     and prefer.get("model") == model
