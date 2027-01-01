@@ -64,6 +64,10 @@ def _receiver_method(node: SgNode) -> str:
     return method.text() if method and call and call.kind() == "call_expression" and call.field("function") == parent else ""
 
 
+def setting(value: SgNode) -> bool:
+    return value.kind() == "member_expression" and bool(re.fullmatch(r"process\.env\.[a-zA-Z_$][\w$]*", value.text()))
+
+
 def string_input(value: SgNode) -> bool:
     value = _unwrapped(value)
     if value.kind() == "string":
@@ -73,7 +77,7 @@ def string_input(value: SgNode) -> bool:
         if not (left and right and right.kind() == "string" and op and op.text() in ("||", "??")):
             return False
         value = left
-    return value.kind() == "member_expression" and bool(re.fullmatch(r"process\.env\.[a-zA-Z_$][\w$]*", value.text()))
+    return setting(value)
 
 
 def _data_use(node: SgNode, proven: set[SgNode]) -> bool:
@@ -101,6 +105,33 @@ def _unverified_escape(literal: SgNode, uses: dict[str, list[SgNode]], proven: s
     return None if _data_use(literal, proven) else literal
 
 
+def _branch(statement: SgNode, kind: str, value: str) -> bool:
+    node = statement.field("consequence")
+    if node and node.kind() == "statement_block":
+        children = [c for c in node.named_children() if c.kind() != "comment"]
+        node = children[0] if len(children) == 1 else None
+    return bool(node and node.kind() == kind and [v.kind() for v in node.named_children()] == [value])
+
+
+def _empty_guard(statement: SgNode, name: str) -> bool:
+    if not (condition := statement.field("condition")):
+        return False
+    test = _unwrapped(condition)
+    if test.kind() == "unary_expression":
+        op, arg = test.field("operator"), test.field("argument")
+        return bool(op and op.text() == "!" and arg and arg.text() == name)
+    if test.kind() != "binary_expression" or not (op := test.field("operator")) or op.text() != "||":
+        return False
+    for side, expected in (("left", ("undefined",)), ("right", ('""', "''"))):
+        part = test.field(side)
+        if not part or part.kind() != "binary_expression" or not (operator := part.field("operator")) or operator.text() != "===":
+            return False
+        left, right = part.field("left"), part.field("right")
+        if not left or left.text() != name or not right or right.text() not in expected:
+            return False
+    return True
+
+
 @dataclass
 class Source:
     root: SgNode
@@ -112,6 +143,7 @@ class Source:
     ambiguous: set[str] = field(default_factory=set[str])
     used_outside_tuple: set[str] = field(default_factory=set[str])
     used_outside_test: set[str] = field(default_factory=set[str])
+    uses: dict[str, list[SgNode]] = field(default_factory=dict[str, list["SgNode"]])
 
     def identifier(self, node: SgNode) -> None:
         parent = node.parent()
@@ -141,6 +173,10 @@ class Source:
         if method == "test":
             return
         self.used_outside_test.add(name)
+        if parent.kind() == "arrow_function" and parent.field("body") == node and (params := parent.field("parameters")) and not params.named_children():
+            return
+        if parent.kind() == "export_statement" and parent.field("value") == node:
+            return
         if parent.kind() not in (
             "member_expression",
             "arguments",
@@ -175,8 +211,96 @@ class Source:
             return node
         return value
 
+    def direct_calls(self, name: SgNode) -> list[SgNode]:
+        calls: list[SgNode] = []
+        for use in self.uses.get(name.text(), ()):
+            if name == use:
+                continue
+            call = use.parent()
+            if not call or call.kind() != "call_expression" or call.field("function") != use:
+                return []
+            calls.append(call)
+        return calls
+
+    def setting_calls(self, name: SgNode) -> str | None:
+        key = None
+        for call in self.direct_calls(name):
+            if call.field("optional_chain"):
+                return None
+            var = call.parent()
+            declaration = var.parent() if var and var.kind() == "variable_declarator" and var.field("value") == call else None
+            if not declaration or declaration.children()[0].kind() != "const" or not (scope := declaration.parent()):
+                return None
+            if scope != self.root and not (scope.kind() == "export_statement" and scope.parent() == self.root):
+                return None
+            args = call.field("arguments")
+            if not args or args.kind() != "arguments" or len(values := args.named_children()) != 1 or not setting(values[0]):
+                return None
+            if key and key != values[0].text():
+                return None
+            key = values[0].text()
+        return key
+
+    def builder_calls(self, name: SgNode) -> bool:
+        calls = self.direct_calls(name)
+        return bool(calls) and all(
+            (args := call.field("arguments")) and args.kind() == "arguments" and not args.named_children() and not call.field("optional_chain")
+            for call in calls
+        )
+
+    @cached_property
+    def validators(self) -> dict[str, tuple[str, set[SgNode]]]:
+        found: dict[str, tuple[str, set[SgNode]]] = {}
+        for export in self.root.named_children():
+            fn = export.field("declaration")
+            if (
+                export.kind() != "export_statement"
+                or not fn
+                or fn.kind() != "function_declaration"
+                or export.children()[1] != fn
+                or fn.children()[0].kind() != "function"
+            ):
+                continue
+            name, params, body = fn.field("name"), fn.field("parameters"), fn.field("body")
+            if not name or not params or not body or len(args := params.named_children()) != 1:
+                continue
+            arg = args[0]
+            param = arg.field("pattern") if arg.kind() == "required_parameter" else arg
+            if not param or param.kind() != "identifier" or arg.field("value") or not (key := self.setting_calls(name)):
+                continue
+            steps = [s for s in body.named_children() if s.kind() != "comment"]
+            if [s.kind() for s in steps] != ["if_statement", "if_statement", "return_statement"]:
+                continue
+            first, check, result = steps
+            if first.field("alternative") or check.field("alternative") or [n.text() for n in result.named_children()] != [param.text()]:
+                continue
+            if (
+                not _empty_guard(first, param.text())
+                or not _branch(first, "return_statement", "null")
+                or not _branch(check, "throw_statement", "new_expression")
+            ):
+                continue
+            nested = ("arrow_function", "function_expression", "generator_function", "class", "method_definition")
+            if check.find(any=[{"kind": k} for k in nested]):
+                continue
+            found[name.text()] = key, {n for n in check.find_all(kind="identifier") if n.text() == param.text()}
+        return found
+
+    def accepts_validators(self, statement: SgNode, validators: dict[str, tuple[str, set[SgNode]]]) -> bool:
+        if statement.kind() != "import_statement" or statement.children()[1].kind() == "type":
+            return False
+        if statement.find(kind="namespace_import") or self.shadow:
+            return False
+        for item in statement.find_all(kind="import_specifier"):
+            name = item.field("name")
+            if name and (validator := validators.get(name.text())):
+                if item.field("alias") or item.children()[0].kind() == "type" or self.setting_calls(name) != validator[0]:
+                    return False
+        return True
+
     @cached_property
     def validation(self) -> set[SgNode]:
+        parameters = {node for _, uses in self.validators.values() for node in uses}
         tuples: dict[SgNode, bool] = {}
         strings: set[SgNode] = set()
         tests: set[SgNode] = set()
@@ -188,7 +312,12 @@ class Source:
             if not obj or not method:
                 continue
             params = [p for p in args.named_children() if p.kind() != "comment"]
-            if method.text() == "test" and len(params) == 1 and self.value(obj).kind() == "regex" and string_input(self.value(params[0])):
+            if (
+                method.text() == "test"
+                and len(params) == 1
+                and self.value(obj).kind() == "regex"
+                and (params[0] in parameters or string_input(self.value(params[0])))
+            ):
                 tests.add(call)
             elif method.text() in ("includes", "join") and len(params) == 1:
                 items = self.value(obj)
@@ -203,7 +332,12 @@ class Source:
                     tests.add(call)
                 elif method.text() == "join" and params[0].kind() == "string":
                     strings.add(call)
-            elif method.text() == "slice" and len(params) in (1, 2) and all(p.kind() == "number" for p in params) and string_input(self.value(obj)):
+            elif (
+                method.text() == "slice"
+                and len(params) in (1, 2)
+                and all(p.kind() == "number" for p in params)
+                and (obj in parameters or string_input(self.value(obj)))
+            ):
                 strings.add(call)
             elif fn.text() == "JSON.stringify" and len(params) == 1 and (params[0] in strings or string_input(self.value(params[0]))):
                 strings.add(call)
@@ -245,7 +379,6 @@ def parse(path: Path, text: str) -> Source | Problem:
     source = Source(root)
     escaped = "\\" in text
     literals: dict[SgNode, None] = {}
-    uses: dict[str, list[SgNode]] = {}
     pending = [root]
     while pending:
         node = pending.pop()
@@ -260,8 +393,7 @@ def parse(path: Path, text: str) -> Source | Problem:
             source.constructors.append(node)
         elif kind in ("identifier", "shorthand_property_identifier_pattern", "shorthand_property_identifier", "type_identifier"):
             source.identifier(node)
-            if escaped:
-                uses.setdefault(node.text(), []).append(node)
+            source.uses.setdefault(node.text(), []).append(node)
         elif _changes_binding(node):
             source.mutations.append(node)
         children = node.children()
@@ -271,6 +403,6 @@ def parse(path: Path, text: str) -> Source | Problem:
             literals[literal] = None
         pending.extend(reversed(children))
     for literal in literals:
-        if unsafe := _unverified_escape(literal, uses, source.validation):
+        if unsafe := _unverified_escape(literal, source.uses, source.validation):
             return Problem("escape", unsafe.range().start.line + 1)
     return source

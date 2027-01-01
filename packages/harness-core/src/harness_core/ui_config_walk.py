@@ -4,6 +4,8 @@ from collections import ChainMap, deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
+from harness_core import ui_config_source
+
 if TYPE_CHECKING:
     from ast_grep_py import SgNode
 
@@ -117,8 +119,8 @@ def _parameters(fn: SgNode) -> list[SgNode]:
     return names
 
 
-def _arrow(fn: SgNode, scope: _Scope, proof: Proof, arity: int | None = None) -> _Factory:
-    _expect(fn.kind() == "arrow_function" and fn.children()[0].kind() != "async")
+def _factory(fn: SgNode, scope: _Scope, proof: Proof, arity: int | None = None) -> _Factory:
+    _expect(fn.kind() in ("arrow_function", "function_declaration") and fn.children()[0].kind() != "async")
     params = _parameters(fn)
     _expect(arity is None or len(params) == arity)
     nested = scope.new_child()
@@ -204,7 +206,7 @@ def _project_call(node: SgNode, scope: _Scope, proof: Proof) -> str:
         return "array"
     if method == "sort":
         _expect(source == "output")
-        _arrow(_one(args), scope, proof, 2)
+        _factory(_one(args), scope, proof, 2)
         return "array"
     _expect(source == "array")
     if method == "slice":
@@ -214,8 +216,28 @@ def _project_call(node: SgNode, scope: _Scope, proof: Proof) -> str:
         return "value"
     else:
         _expect(method in ("map", "flatMap", "filter"))
-        _arrow(_one(args), scope, proof, 1)
+        _factory(_one(args), scope, proof, 1)
     return "array"
+
+
+def _updated_options(target: SgNode, value: SgNode) -> bool:
+    parts = value.named_children()
+    if value.kind() != "object" or len(parts) != 2 or parts[0].kind() != "spread_element":
+        return False
+    fallback = _expression(_one(parts[0]))
+    option = parts[1]
+    if fallback.kind() != "binary_expression" or option.kind() != "pair":
+        return False
+    right, key = _field(fallback, "right"), _field(option, "key")
+    return (
+        _field(fallback, "operator").text() == "??"
+        and _field(fallback, "left").text() == target.text()
+        and right.kind() == "object"
+        and not right.named_children()
+        and key.kind() == "property_identifier"
+        and key.text() not in ("__proto__", "prototype", "constructor")
+        and _field(option, "value").kind() in ("true", "false")
+    )
 
 
 def _write(node: SgNode, scope: _Scope, proof: Proof) -> None:
@@ -232,7 +254,8 @@ def _write(node: SgNode, scope: _Scope, proof: Proof) -> None:
     right = _field(node, "right")
     if owner == "argument":
         _expect(right.kind() in ("string", "number", "true", "false", "null", "array", "object"))
-    _projection(right, scope, proof)
+    if owner != "argument" or not _updated_options(_field(node, "left"), right):
+        _projection(right, scope, proof)
     proof.nodes.add(node)
 
 
@@ -246,10 +269,13 @@ def _action(call: SgNode, scope: _Scope, proof: Proof, *, check: bool = False) -
     if arg.kind() == "spread_element":
         source = _one(arg)
         method = _field(source, "function")
-        _expect(action == "push" and method.kind() == "identifier" and scope.get(method.text()) == "import")
-        args = _field(source, "arguments")
-        _expect(source.kind() == "call_expression" and args.kind() == "arguments" and not args.named_children())
-        proof.spreads[call] = method.text()
+        _expect(action == "push" and method.kind() == "identifier" and source.kind() == "call_expression")
+        if scope.get(method.text()) == "import":
+            args = _field(source, "arguments")
+            _expect(args.kind() == "arguments" and not args.named_children())
+            proof.spreads[call] = method.text()
+        else:
+            _expect(_projection(source, scope, proof) == "array")
     else:
         _projection(arg, scope, proof)
     proof.nodes.add(call)
@@ -311,8 +337,11 @@ def local_calls(root: SgNode) -> Proof:
             if node.kind() in ("comment", "type_alias_declaration", "interface_declaration"):
                 continue
             if node.kind() == "function_declaration":
-                _expect(not _parameters(node))
                 name = _field(node, "name").text()
+                if _parameters(node):
+                    _expect(not exported)
+                    _bind(scope, name, _factory(node, scope, proof))
+                    continue
                 _bind(scope, name, "function")
                 result = _local_data(_field(node, "body").named_children(), scope.new_child(), proof)
                 if exported and result in ("output", "array") and node.children()[0].kind() != "async" and statement.children()[1] == node:
@@ -320,33 +349,58 @@ def local_calls(root: SgNode) -> Proof:
             else:
                 name, value = _const(node)
                 _expect(_expression(value).kind() != "identifier")
-                _bind(scope, name, _arrow(value, scope, proof) if value.kind() == "arrow_function" else _projection(value, scope, proof))
+                _bind(scope, name, _factory(value, scope, proof) if value.kind() == "arrow_function" else _projection(value, scope, proof))
         return proof
     except _Unproven:
         return Proof()
 
 
-def config_methods(root: SgNode, imports: set[str]) -> Proof:
+def _returned_spreads(statement: SgNode, imports: set[str], proof: Proof) -> None:
+    if statement.kind() != "return_statement" or (result := _one(statement)).kind() != "array":
+        return
+    for spread in result.named_children():
+        if spread.kind() != "spread_element" or (call := _one(spread)).kind() != "call_expression":
+            continue
+        method = _field(call, "function")
+        if method.kind() == "identifier" and method.text() in imports:
+            proof.spreads[call] = method.text()
+
+
+def config_methods(source: ui_config_source.Source, imports: set[str]) -> Proof:
     proof = Proof()
     imported: _Scope = ChainMap({name: "import" for name in imports})
-    for statement in root.named_children():
+    for statement in source.root.named_children():
         value = statement.field("value")
-        if statement.kind() != "export_statement" or not value or value.kind() != "object":
+        if statement.kind() != "export_statement" or not value:
+            continue
+        if value.kind() == "identifier" and len(source.uses[value.text()]) != 2:
+            continue
+        value = source.value(value)
+        if value.kind() != "object":
             continue
         for method in value.named_children():
-            if method.kind() != "method_definition":
+            if method.kind() == "pair" and (arrow := method.field("value")) and arrow.kind() == "arrow_function" and arrow.children()[0].kind() != "async":
+                method = arrow
+            elif method.kind() != "method_definition":
                 continue
             part = Proof()
             try:
                 params = _parameters(method)
                 body = _field(method, "body").named_children()
                 scope = imported.new_child()
+                if body:
+                    _returned_spreads(body[-1], imports, proof)
                 if params:
                     _expect(len(params) == 1 and params[0].kind() == "identifier" and bool(body))
                     name = params[0].text()
                     _bind(scope, name, "argument")
                     _expect(body[-1].kind() == "return_statement" and _one(body[-1]).text() == name)
                     for step in body[:-1]:
+                        if step.kind() == "if_statement":
+                            condition = _expression(_field(step, "condition"))
+                            _expect(not step.field("alternative") and condition.kind() == "identifier" and condition.text() != name)
+                            _expect(ui_config_source.setting(source.value(condition)))
+                            step = _field(step, "consequence")
                         write = _expression(step)
                         _expect(write.kind() == "assignment_expression")
                         _write(write, scope, part)
