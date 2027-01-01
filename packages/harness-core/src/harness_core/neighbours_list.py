@@ -1018,20 +1018,20 @@ def first_authors(
     db: sqlite3.Connection,
     wanted: Collection[Address],
     moves: Mapping[Address, Address],
-    on_branch: Callable[[set[str]], set[str]] = set,
+    on_branch: Callable[[set[str]], set[str]],
     *,
-    covered: set[Address] | None = None,
-    version: int | None = None,
+    covered: set[Address],
+    version: int,
 ) -> dict[str, Address] | None:
     candidates: set[str] = set()
     with suppress(*ODD, zlib.error):
-        authors = _authors(db, version if version is not None else db.execute("PRAGMA data_version").fetchone()[0])
+        authors = _authors(db, version)
         for who in {*wanted, *moves}:
             owner = threads.follow(moves, who)
             if owner not in wanted:
                 continue
             for raw, keys in authors.by_writer.get(who, ()):
-                if covered is not None and owner not in covered and not _known(REPOSITORY, raw)[1]:
+                if owner not in covered and not _known(REPOSITORY, raw)[1]:
                     covered.add(owner)
                 candidates.update(keys)
         if not candidates or not (matches := on_branch(candidates)):
