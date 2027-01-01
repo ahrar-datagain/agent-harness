@@ -23,6 +23,7 @@ from harness_core import (
     places_trip,
     read_words,
     readings,
+    review_archive,
     review_evidence,
     running,
     threads,
@@ -60,7 +61,7 @@ def look(state: Path, world: desk.World, now: float) -> None:
             for one in pages
             if now - one.at < older_read.WATCHED_S and _ANSWERS.search(one.text)
         ]
-        found, odd = take(state, world, texts, now, automatic=True, pending=read.setdefault("pending_reports", {}))
+        found, odd = take(state, world, texts, now, automatic=True, pending=read.setdefault("pending_reports", {}), receipts=read.get("said", {}))
         collected, delivered = _collected(state, world)
         _odd(state, world, read, odd, now)
         live = named(state, world, now)
@@ -265,36 +266,119 @@ def _titles(world: desk.World, who: threads.Address, repo: str) -> set[str]:
     return {present, saved if repo in previous else ""} - {""}
 
 
-def _recorded(state: Path, world: desk.World, orders: Mapping[int, readings.Reading], placed: list[Word]) -> None:
+def _bound(order: readings.Reading, word: Word) -> bool:
+    return bool(
+        order.state in (readings.GO, readings.FIX)
+        and 0 < order.began <= word.at <= order.ended
+        and order.reader == tuple(word.who)
+        and order.tip == word.base
+        and order.repo == word.repo
+        and word.piece == (order.ticket or order.unit)
+        and _evidence(word)
+    )
+
+
+def _report_id(reader: threads.Address, message: str, file: str, at: float, votes: Sequence[tuple[str, str]], one: Finding) -> str:
+    return digest([reader, message, file, at, votes, one])
+
+
+def _original_answers(orders: Mapping[tuple[str, str], readings.Reading]) -> dict[str, set[tuple[str, str]]]:
+    titles = defaultdict[str, set[tuple[str, str]]](set)
+    for row in review_evidence.returned({reader for reader, _ in orders}):
+        turn = review_archive.Turn(*row)
+        if not turn.prompt or not turn.answer or not turn.title or not turn.project or not turn.message or turn.status != "completed":
+            continue
+        order = orders.get((turn.thread, readings.marked(turn.prompt)))
+        if not order or order.target.get("projectId", turn.project) != turn.project:
+            continue
+        votes = [hit.groups() for _, hit in readings.verdict_lines(turn.answer)[1]]
+        if votes != [(order.id, order.state.upper(), order.tip)] or readings.seconds(turn.started) != order.began:
+            continue
+        try:
+            if not turn.bound(order):
+                continue
+            final = json.loads(turn.final)
+            at = readings.seconds(final["createdAt"])
+            if (final["id"], final["threadId"], final["runId"], final["role"], final["streaming"]) != (turn.message, turn.thread, turn.run, "assistant", False):
+                continue
+        except KeyError, TypeError, ValueError:
+            continue
+        if not order.began <= at <= readings.seconds(turn.ended) <= order.ended:
+            continue
+        for one in older_read.parse(turn.answer, reading=order).faults:
+            if one.piece is not None:
+                key = _report_id(order.reader, turn.message, "", at, [(order.id, order.tip)], one)
+                titles[key].add((turn.project, threads.one_line(turn.title, 80)))
+    return titles
+
+
+def _restore_receipts(
+    state: Path, world: desk.World, orders: Mapping[int, readings.Reading], placed: list[Word], keys: Sequence[str], receipts: Row | None, now: float
+) -> set[int]:
+    if not orders:
+        return set()
+    saved: Row = older.kept(state, "read")["read"].get("said", {}) if receipts is None else receipts
+    legacy = {key: at for key, at in saved.items() if ":" not in key and now - at < KEPT_S}
+    if not legacy:
+        return set()
+    missing: dict[int, str] = {}
+    for n, order in orders.items():
+        word = placed[n]
+        if order.reader[0] != world.here or report_key(word.id, word.who, word.base, word.piece, word.group) in legacy:
+            continue
+        blank = older.number("", word.piece, word.what)
+        if word.id == blank or report_key(blank, word.who, word.base, word.piece, word.group) in legacy:
+            missing[n] = blank
+    if not missing:
+        return set()
+    try:
+        titles = _original_answers({(orders[n].reader[1], orders[n].id): orders[n] for n in missing})
+        if not titles:
+            return set()
+        projects = review_evidence.projects_here(state)
+    except readings.broken():
+        return set(missing)
+    retry: set[int] = set()
+    for n, blank in missing.items():
+        names = titles.get(keys[n])
+        if not names or len(names) != 1:
+            continue
+        word = placed[n]
+        project, name = next(iter(names))
+        named = older.number(name, word.piece, word.what)
+        if word.id not in (blank, named):
+            continue
+        number = named if word.id == blank else blank
+        if legacy.get(report_key(number, word.who, word.base, word.piece, word.group), 0) < word.at:
+            continue
+        if (project, word.repo) in projects:
+            placed[n] = word._replace(id=number)
+        else:
+            retry.add(n)
+    return retry
+
+
+def _recorded(state: Path, world: desk.World, orders: Mapping[int, readings.Reading], placed: list[Word]) -> set[int]:
     wanted: dict[str, readings.Reading] = {}
     entries: dict[int, tuple[str, str, str]] = {}
     for n, order in orders.items():
         word = placed[n]
-        if (
-            order.writer[0] == world.here
-            and order.state in (readings.GO, readings.FIX)
-            and 0 < order.began <= word.at <= order.ended
-            and order.reader == tuple(word.who)
-            and order.tip == word.base
-            and order.repo == word.repo
-            and word.piece == (order.ticket or order.unit)
-            and _evidence(word)
-        ):
+        if order.writer[0] == world.here:
             wanted[order.id] = order
             entries[n] = order.id, word.weight, f"{word.path}:{word.line} {word.what}"
     if not wanted:
-        return
+        return set()
     claims = defaultdict[tuple[str, str, str], set[str]](set)
+    active: set[str] = set()
     with migration_view.opened(readings.store(state)) as db:
         if not db or db.execute("SELECT count(*) FROM sqlite_schema WHERE name IN ('reading_findings','reading_hands')").fetchone()[0] != 2:
-            return
+            return set(entries)
         query = f"""SELECT r.id, f.weight, f.what, f.number, r.thread, r.reader, r.repo, r.base, r.tip, r.began, r.ended, r.state,
                            r.unit, r.lead, coalesce(h.about ->> '$.ticket', ''), {readings.FORM_SQL}
                       FROM json_each(?) k CROSS JOIN readings r ON r.id=k.value
                       CROSS JOIN reading_hands h ON h.thread=r.thread AND h.tip=r.tip
-                      CROSS JOIN reading_findings f ON f.reading=r.id AND f.at=r.ended
-                     WHERE NOT r.halted AND f.repo=r.repo AND f.tip=r.tip AND f.writer=r.thread AND f.reader=r.reader
-                       AND json_valid(h.about) AND h.unit=r.unit AND h.lead=r.lead AND h.about ->> '$.piece.repo'=r.repo
+                      LEFT JOIN reading_findings f ON f.reading=r.id AND f.at=r.ended AND f.repo=r.repo AND f.tip=r.tip AND f.writer=r.thread AND f.reader=r.reader
+                     WHERE NOT r.halted AND json_valid(h.about) AND h.unit=r.unit AND h.lead=r.lead AND h.about ->> '$.piece.repo'=r.repo
                        AND h.about ->> '$.piece.base'=r.base AND h.about ->> '$.piece.tip'=r.tip"""
         for id_, weight, what, number, *fields in db.execute(query, (json.dumps(list(wanted)),)):
             order = wanted[id_]
@@ -312,17 +396,24 @@ def _recorded(state: Path, world: desk.World, orders: Mapping[int, readings.Read
                 order.ticket,
                 order.form,
             ]:
-                claims[id_, weight, what].add(number)
+                active.add(id_)
+                if number:
+                    claims[id_, weight, what].add(number)
+    reserved: set[int] = set()
     for n, entry in entries.items():
+        if entry[0] not in active or len(claims[entry]) > 1:
+            reserved.add(n)
         if len(claims[entry]) != 1:
             continue
         word, order = placed[n], orders[n]
         number = next(iter(claims[entry]))
         names = {""}
-        if word.id == older.number(word.project, word.piece, word.what):
+        if word.id in (older.number("", word.piece, word.what), older.number(word.project, word.piece, word.what)):
             names |= _titles(world, order.writer, order.repo) | _titles(world, order.reader, order.repo)
         if any(older.number(name, word.piece, word.what) == number for name in names):
             placed[n] = word._replace(id=number)
+            reserved.add(n)
+    return reserved
 
 
 def _pending_reports(
@@ -333,6 +424,8 @@ def _pending_reports(
     orders: Mapping[tuple[str, str], readings.Reading],
     copies: Counter[tuple[str, str]],
     linked: Mapping[str, older_linked.CollectionOrder],
+    receipts: Row | None,
+    now: float,
 ) -> list[Word]:
     keys: list[str] = []
     rows: list[tuple[Word, Finding, list[str]]] = []
@@ -397,9 +490,14 @@ def _pending_reports(
         rows.append((word, one, [order.repo]))
     found: list[Word] = []
     placed = _placed(rows, repos, verified=projects)
-    _recorded(state, world, same_day, placed)
+    bound = {n: order for n, order in same_day.items() if order.writer not in world.queue_held and _bound(order, placed[n])}
+    for n in _recorded(state, world, bound, placed):
+        del bound[n]
+    retry = _restore_receipts(state, world, bound, placed, keys, receipts, now)
     current = older.repositories(state) if placed else {}
-    for key, word in zip(keys, placed, strict=True):
+    for n, (key, word) in enumerate(zip(keys, placed, strict=True)):
+        if n in retry:
+            continue
         if word.repo == pending[key]["repo"] and current.get(word.repo) == repos[word.repo]:
             found.append(word)
             del pending[key]
@@ -407,7 +505,7 @@ def _pending_reports(
 
 
 def take(
-    state: Path, world: desk.World, texts: Sequence[Said], now: float, *, automatic: bool = False, pending: Row | None = None
+    state: Path, world: desk.World, texts: Sequence[Said], now: float, *, automatic: bool = False, pending: Row | None = None, receipts: Row | None = None
 ) -> tuple[list[Word], list[tuple[Said, str]]]:
     if not texts and not pending:
         return [], []
@@ -490,7 +588,7 @@ def take(
                 vote = votes[0] if len(votes) == 1 else ("", "")
                 if not votes and reading and one.base and reading.base == one.base and by_base[reader, one.base] == 1:
                     vote = reading.id, reading.tip
-                key = digest([said.reader, said.id, said.file, said.at, votes, one])
+                key = _report_id(said.reader, said.id, said.file, said.at, votes, one)
                 item: Row = {
                     "id": vote[0],
                     "tip": vote[1],
@@ -523,7 +621,7 @@ def take(
                 told=any(id_ in asked for id_, _ in votes),
             )
             rows.append((word, one, [work.repo] if work and work.repo in repos else options))
-    return _placed(rows, repos) + _pending_reports(state, pending, world, original, orders, copies, linked), wrong
+    return _placed(rows, repos) + _pending_reports(state, pending, world, original, orders, copies, linked, receipts, now), wrong
 
 
 def _placed(
@@ -591,10 +689,7 @@ def _placed(
             project=said or word.project,
         )
         if one.piece is not None:
-            project = word.project
-            if not project and only and _evidence(placed):
-                project = said
-            number = older.number(project, word.piece, word.what)
+            number = older.number(word.project, word.piece, word.what)
         else:
             number = older.number(repo, path, place or word.line, word.what)
         words_.append(placed._replace(id=number))
