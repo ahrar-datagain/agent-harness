@@ -23,6 +23,7 @@ _PATH_METHODS = ("join", "resolve", "basename")
 _LIST = "readdirSync"
 _HASH = "createHash"
 _FILE = "readFileSync"
+_NAME_ORDER = re.compile(r"\(\s*([a-zA-Z_$][\w$]*)\s*,\s*([a-zA-Z_$][\w$]*)\s*\)\s*=>\s*\1\.name\.localeCompare\(\s*\2\.name\s*\)")
 
 
 def _identity(path: Path) -> tuple[int, int, int]:
@@ -100,13 +101,14 @@ class _Paths:
             nested = (
                 "function_declaration",
                 "class_declaration",
-                "arrow_function",
                 "function_expression",
                 "method_definition",
                 "catch_clause",
                 "generator_function",
             )
             if not body or body.find(any=[{"kind": k} for k in nested]):
+                continue
+            if any(not _NAME_ORDER.fullmatch(arrow.text()) for arrow in body.find_all(kind="arrow_function")):
                 continue
             local = _Paths(self.cwd, self.source, self.functions, self.constants.copy(), scoped=True)
             for var in body.find_all(kind="variable_declarator"):
@@ -180,11 +182,32 @@ class _Paths:
                     reads.add(use)
         return reads
 
+    def sorted_listing(self, call: SgNode) -> SgNode | None:
+        fn, args = call.field("function"), call.field("arguments")
+        if not fn or not args or not (method := fn.field("property")) or method.text() != "sort":
+            return None
+        source = fn.field("object")
+        if not source or not (read := source.field("function")) or self.functions.get(read.text()) != _LIST:
+            return None
+        params = args.named_children()
+        if not params:
+            return source
+        inputs = source.field("arguments")
+        if not inputs or len(inputs.named_children()) != 2 or len(params) != 1 or params[0].kind() != "arrow_function":
+            return None
+        match = _NAME_ORDER.fullmatch(params[0].text())
+        if not match or match[1] == match[2]:
+            return None
+        if any(key in self.constants or key in self.functions or any(fn.startswith(key + ".") for fn in self.functions) for key in match.groups()):
+            return None
+        return source
+
     def joins_listing(self, fn: SgNode) -> bool:
         obj, prop = fn.field("object"), fn.field("property")
         if not obj or not prop or prop.text() != "join":
             return False
-        source = self.constants.get(obj.text(), obj).field("function")
+        value = self.constants.get(obj.text(), obj)
+        source = (self.sorted_listing(value) or value).field("function")
         return bool(source and self.functions.get(source.text()) == _LIST and (self.scoped or _module_scope(fn)))
 
     def fixed_listing(self, value: SgNode) -> tuple[str, SgNode | None] | None:
@@ -348,6 +371,7 @@ class _App:
                             imports[(item.field("alias") or name).text()] = (target, name.text())
             folder_urls: set[SgNode] = set()
             member_reads: set[SgNode] = set()
+            sorted_lists: dict[SgNode, SgNode] = {}
             mutations = mutations or _changes_bindings(root)
             scopes = paths.scoped_calls(root)
             uses_bounded_inputs = False
@@ -359,6 +383,11 @@ class _App:
                 args = call.field("arguments")
                 name = fn.text() if fn else ""
                 params = args.named_children() if args else []
+                if source := scope.sorted_listing(call):
+                    sorted_lists[source] = call
+                    if params and (comparison := params[0].field("body")):
+                        member_reads.add(comparison)
+                    continue
                 if scope.hash_call(call):
                     uses_bounded_inputs = True
                     continue
@@ -370,7 +399,7 @@ class _App:
                         folder, url = listing
                         directory = self.add(self.config.parent, folder, workspace, listing=True)
                         if directory and len(params) == 2:
-                            reads = scope.entry_reads(call, params[1], folder)
+                            reads = scope.entry_reads(sorted_lists.get(call, call), params[1], folder)
                             if reads is None:
                                 self.unknown = True
                             else:
