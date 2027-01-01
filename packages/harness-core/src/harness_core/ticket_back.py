@@ -205,65 +205,72 @@ def _message(one: Row) -> str:
     )
 
 
-def to(state: Path, world: desk.World, who: Sequence[Address], one: Row, now: float) -> list[str]:
-    return hands(state, world, who, f"{part(one)} {one['text']}", _message(one), now)
-
-
 def instruction_ids(what: str, address: Address) -> tuple[str, str]:
     key = neighbours_list.digest([what, *address])
     return urlsafe_b64encode(bytes.fromhex(key)).decode().rstrip("="), key[:6]
 
 
+class _Message:
+    def __init__(self, who: Sequence[Address], what: str, text: str) -> None:
+        self.text = text
+        self.digest = kept_messages._digest(text)  # pyright: ignore[reportPrivateUsage]
+        self.targets = [(address, *instruction_ids(what, address)) for address in who]
+        self.sent: list[str] = []
+
+
 def hands(state: Path, world: desk.World, who: Sequence[Address], what: str, text: str, now: float, *, restart: tuple[str, float] | None = None) -> list[str]:
     if not who:
         return []
-    digest = kept_messages._digest(text)  # pyright: ignore[reportPrivateUsage]
-    short_ids: dict[Address, str] = {}
-    ids: dict[Address, str] = {}
-    for address in dict.fromkeys(who):
-        ids[address], short_ids[address] = instruction_ids(what, address)
-    rows: list[tuple[str, str, str]] = []
+    message = _Message(who, what, text)
+    _enqueue(state, world, [message], now, restart)
+    return message.sent
+
+
+def _enqueue(state: Path, world: desk.World, messages: Collection[_Message], now: float, restart: tuple[str, float] | None = None) -> None:
+    ids = json.dumps([id_ for message in messages for _, full, short in message.targets for id_ in (full, short)])
+    queued: list[tuple[str, str, dict[str, Address]]] = []
     with kept_messages._writing(state) as db:  # pyright: ignore[reportPrivateUsage]
         saved = db.execute(
-            """SELECT id, machine, dest FROM kept_out WHERE id IN (SELECT value FROM json_each(?))
-               AND (length(id) > 6 OR (thread = '' AND digest = ?))
-               UNION ALL SELECT NULL, '', '' FROM kept WHERE name = ? AND CAST(said AS REAL) > ?""",
-            (
-                json.dumps([*ids.values(), *short_ids.values()]),
-                digest,
-                f"ticket-withdrawn:{restart[0]}" if restart else None,
-                restart[1] if restart else None,
-            ),
+            """SELECT id, machine, dest, digest FROM kept_out WHERE id IN (SELECT value FROM json_each(?))
+               AND (length(id) > 6 OR thread = '')
+               UNION ALL SELECT NULL, '', '', '' FROM kept WHERE name = ? AND CAST(said AS REAL) > ?""",
+            (ids, f"ticket-withdrawn:{restart[0]}" if restart else None, restart[1] if restart else None),
         )
-        known: dict[str, Address] = {}
-        for id_, machine, thread in saved:
+        known: dict[str, tuple[Address, str]] = {}
+        for id_, machine, thread, digest in saved:
             if id_ is None:
-                return []
-            known[id_] = threads.follow(world.moves, (machine, thread))
-        for address, short in short_ids.items():
-            if ids[address] in known:
-                continue
-            target = threads.follow(world.moves, address)
-            if known.get(short) == target:
-                ids[address] = short
-            else:
-                rows.append((ids[address], *target))
-        if rows:
-            batch = json.dumps(rows)
+                return
+            known[id_] = threads.follow(world.moves, (machine, thread)), digest
+        for message in messages:
+            targets: dict[str, Address] = {}
+            for address, full, short in message.targets:
+                if full not in known:
+                    target = threads.follow(world.moves, address)
+                    if known.get(short) == (target, message.digest):
+                        message.sent.append(short)
+                        continue
+                    known[full] = target, message.digest
+                    targets[full] = target
+                message.sent.append(full)
+            if targets:
+                queued.append((message.digest, message.text, targets))
+        if queued:
+            batch = json.dumps(queued, ensure_ascii=False)
             db.execute(
                 """INSERT INTO kept_out(id, thread, machine, dest, digest, text, wrote, due, how, why, told)
-                   SELECT value ->> 0, '', value ->> 1, value ->> 2, ?1, ?2, ?3, ?3, ?4, '', ?5 FROM json_each(?6)""",
-                (digest, text, now, kept_messages.OPEN, kept_messages.LATE, batch),
+                   SELECT dest.key, '', dest.value ->> 0, dest.value ->> 1, msg.value ->> 0, msg.value ->> 1, ?1, ?1, ?2, '', ?3
+                   FROM json_each(?4) msg CROSS JOIN json_each(msg.value, '$[2]') dest""",
+                (now, kept_messages.OPEN, kept_messages.LATE, batch),
             )
             if restart is not None:
                 key, marked = restart
                 db.execute(
                     """INSERT OR REPLACE INTO kept(name, at, said)
-                       SELECT ? || (value ->> 0), ?, json_array(value ->> 0, ?) FROM json_each(?)""",
-                    (f"ticket-restart:{key}:", marked, digest, batch),
+                       SELECT ? || dest.key, ?, json_array(dest.key, msg.value ->> 0)
+                       FROM json_each(?) msg CROSS JOIN json_each(msg.value, '$[2]') dest""",
+                    (f"ticket-restart:{key}:", marked, batch),
                 )
     migration_view.away("from harness_core.kept_messages import goes; goes()")
-    return [ids[address] for address in who]
 
 
 def withdraw_restarts(
@@ -322,15 +329,16 @@ def asks(state: Path, world: desk.World, questions: Mapping[str, desk.Question],
 def goes(state: Path, world: desk.World, all_: dict[str, Row], who: Mapping[str, Sequence[Address]], places: Mapping[str, Collection[str]], now: float) -> bool:
     before = neighbours_list.digest([all_])
     questions: dict[str, desk.Question] = {}
+    outgoing: dict[str, _Message] = {}
     waiting: list[Row] = []
     answered = {ask.sender: said for ask in reversed(world.asks) if ask.sender[0] == world.here and (said := world.mark(ask.id).said)}
     sent = [id_ for one in all_.values() for id_ in one.get("sent", ())]
     ways = _how(state, sent)
-    for one in all_.values():
+    for name, one in all_.items():
         reason = ""
         if "sent" not in one and not one.get("lead"):
             if there := [] if one["wanted"] and not one["text"] else [*who.get(one["key"], ())][-3:]:
-                one["sent"] = to(state, world, there, one, now)
+                outgoing[name] = _Message(there, f"{part(one)} {one['text']}", _message(one))
             else:
                 reason = "Nobody works on it."
                 one["tried"] = now
@@ -348,6 +356,10 @@ def goes(state: Path, world: desk.World, all_: dict[str, Row], who: Mapping[str,
         if reason:
             waiting.append(one)
             questions[part(one)] = to_lead(world, one, reason, places.get(one["key"], ()))
+    if outgoing:
+        _enqueue(state, world, outgoing.values(), now)
+        for name, message in outgoing.items():
+            all_[name]["sent"] = message.sent
     if questions:
         asked = asks(state, world, questions, now)
         for one in waiting:
