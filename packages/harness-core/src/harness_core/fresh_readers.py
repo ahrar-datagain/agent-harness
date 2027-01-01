@@ -290,7 +290,7 @@ def asks(
             models = [[*spec, *levels[tuple(spec[:3])]] for spec in about["may"] if tuple(spec[:3]) in levels]
     renewed = its.renewed(its.world.now(hand.lead), hand.unit)
     failed = (
-        (one.reader[0], one.target["providerInstanceId"], one.until if one.why == readings.FULL else None, one.ended)
+        (one.reader[0], one.target["providerInstanceId"], 0.0 if one.why == readings.FULL else None, one.ended)
         for one in its.readings
         if one.state == VOID and (one.why == readings.FULL or one.tip == hand.tip and one.why in readings.TRANSIENT)
     )
@@ -301,7 +301,7 @@ def asks(
                 avoid[machine, who] = float("inf")
         elif not machine or not until or until > now:
             key = machine, who
-            avoid[key] = max(avoid.get(key, 0), float("inf") if until else at)
+            avoid[key] = max(avoid.get(key, 0), at if not until and at > 0 else float("inf"))
 
     if full_desk:
         with neighbours.opened(config.state) as db:
