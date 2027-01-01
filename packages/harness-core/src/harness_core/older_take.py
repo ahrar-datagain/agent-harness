@@ -490,7 +490,8 @@ def _pending_reports(
             continue
         one = Finding(*report["finding"])
         who = neighbours.address(report["reader"])
-        if world.now(order.reader) != world.now(who) or not order.base.startswith(one.base):
+        seen = order.tip if one.piece is not None else order.base
+        if world.now(order.reader) != world.now(who) or not seen.startswith(one.base):
             continue
         original = _original(order)
         if report.get("original", original) != original or report.get("repo", order.repo) != order.repo:
@@ -522,7 +523,6 @@ def _pending_reports(
         configured = projects[root]
         if configured is None or configured and order.ticket and order.ticket.partition("-")[0] != configured:
             continue
-        seen = order.tip if one.piece is not None else order.base
         project = report.get("project", "")
         if one.piece is not None and not project:
             names = _titles(world, order.reader, order.repo)
@@ -542,6 +542,9 @@ def _pending_reports(
     current = older.repositories(state) if placed else {}
     for n, ((key, _), word) in enumerate(zip(reports, placed, strict=True)):
         if n in retry:
+            continue
+        one = rows[n][1]
+        if one.piece is not None and one.base and word.checked_base != pending[key]["tip"]:
             continue
         if word.repo == pending[key]["repo"] and current.get(word.repo) == repos[word.repo]:
             found.append(word)
