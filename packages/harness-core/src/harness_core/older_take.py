@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from harness_core import (
     colophon_tickets,
@@ -16,15 +16,12 @@ from harness_core import (
     neighbours_list,
     older,
     older_git,
-    older_linked,
     older_read,
     older_told,
     paths,
     places_trip,
     read_words,
     readings,
-    review_archive,
-    review_evidence,
     running,
     threads,
     waiting,
@@ -38,6 +35,9 @@ from harness_core.neighbours_list import digest
 from harness_core.older import FOUND, Row, Word
 from harness_core.older_read import Finding, Said
 
+if TYPE_CHECKING:
+    from harness_core import older_linked
+
 MARKS: Final = (
     *(f"## {one}" for one in (readings.OLDER, readings.SAME_DAY, readings.TOO_MUCH)),
     "READY ",
@@ -48,6 +48,8 @@ _ANSWERS: Final = re.compile(r"(?m)^(?:.{0,40}\bIS IT THAT\W+(?:yes|no|nobody|pa
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
+    from harness_core import older_linked
+
     files.ensure_private_dir(older.store(state).parent, base=state)
     at = older.store(state).with_suffix(".lock")
     with files.exclusive_lock(at, timeout_s=0), repository.within(30):
@@ -202,6 +204,8 @@ def _word(one: Finding, at: float, seen: str, name: str, who: threads.Address) -
 
 
 def _collected(state: Path, world: desk.World) -> tuple[list[Word], set[str]]:
+    from harness_core import older_linked, review_evidence
+
     pending = older_linked.pending(state)
     if not pending:
         return [], set()
@@ -283,6 +287,8 @@ def _report_id(reader: threads.Address, message: str, file: str, at: float, vote
 
 
 def _original_answers(orders: Mapping[tuple[str, str], readings.Reading]) -> dict[str, set[tuple[str, str]]]:
+    from harness_core import review_archive, review_evidence
+
     titles = defaultdict[str, set[tuple[str, str]]](set)
     for row in review_evidence.returned({reader for reader, _ in orders}):
         turn = review_archive.Turn(*row)
@@ -315,6 +321,8 @@ def _original_answers(orders: Mapping[tuple[str, str], readings.Reading]) -> dic
 def _restore_receipts(
     state: Path, world: desk.World, orders: Mapping[int, readings.Reading], placed: list[Word], keys: Sequence[str], receipts: Row | None, now: float
 ) -> set[int]:
+    from harness_core import review_evidence
+
     if not orders:
         return set()
     saved: Row = older.kept(state, "read")["read"].get("said", {}) if receipts is None else receipts
@@ -507,6 +515,8 @@ def _pending_reports(
 def take(
     state: Path, world: desk.World, texts: Sequence[Said], now: float, *, automatic: bool = False, pending: Row | None = None, receipts: Row | None = None
 ) -> tuple[list[Word], list[tuple[Said, str]]]:
+    from harness_core import older_linked
+
     if not texts and not pending:
         return [], []
     pending = {} if pending is None else pending
