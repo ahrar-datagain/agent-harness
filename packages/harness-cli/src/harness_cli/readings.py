@@ -193,6 +193,106 @@ def _comparison(opts: argparse.Namespace, state: Path, mine: Address, now: float
         raise desk.No("return_wait", desk_return.WAIT) from None
 
 
+def _range_context(
+    state: Path,
+    repo: Path,
+    below: Sequence[str],
+    votes: Sequence[who_read.Word],
+    reads: readings.Known,
+    answered: set[tuple[str, str]],
+    found: Mapping[str, who_read.Answer],
+) -> dict[str, tuple[who_read.Answer, list[who_read.Word]]]:
+    from harness_core import live
+
+    refusals = {w for one in found.values() if one.state in (who_read.LOOK, who_read.YES) for w in one.words if not w.yes and w.order}
+    if not refusals or parity.history_cut(repo) or not (line := live.plan(repo).line):
+        return {}
+    ref = parity.REMOTE + line if line.startswith(live.REMOTE) else "refs/heads/" + line
+    main = parity.read(repo, "rev-list", "--first-parent", ref, "--").decode().split()
+    if not main:
+        return {}
+    distance = {oid: i for i, oid in enumerate(main)}
+    copies = Counter(w.place for w in votes)
+    orders = Counter(r.id for r in (*reads.readings, *reads.retained))
+    active = {r.id: r for r in reads.readings}
+    assigned = dict[str, who_read.Word]()
+    for w in votes:
+        if not (a := w.order) or a.repo != main[-1] or orders[a.id] != 1 or copies[w.place] != 1 or a.replacement == "invalid":
+            continue
+        if (r := active.get(a.id)) and (
+            (r.writer, r.repo, r.unit, r.reader, r.state, r.at) != (a.writer, a.repo, a.unit, w.who, a.state, a.at)
+            or r.ended - r.when != a.completed - a.at
+            or reads.world.now(r.lead) != reads.world.now(a.lead)
+            or r.model.replace("/", " ", 1) != w.model
+            or w.ids[0] != (f"{r.base}..{r.tip}" if r.base else r.tip)
+        ):
+            continue
+        assigned[a.id] = w
+    refused = {key: w for key, w in assigned.items() if w in refusals}
+    replies = {go for no, go in answered if no in refused}
+    ranges = {
+        w: (low, tip)
+        for key, w in assigned.items()
+        if key in refused or key in replies
+        for low, _, tip in [w.ids[0].partition("..")]
+        if low in distance and tip not in distance and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", tip)
+    }
+    if not ranges:
+        return {}
+    oldest = max(distance[low] for low, _ in ranges.values())
+    graph = parity.outside(repo, {main[0], *(tip for _, tip in ranges.values())}, [main[oldest]])
+    refused_tips = {tip for w, (_, tip) in ranges.items() if not w.yes}
+    linear_forks = dict[str, str]()
+    last_refusal = dict[str, str]()
+    for oid, parents in reversed(graph.items()):
+        if oid in distance:
+            linear_forks[oid] = oid
+        elif len(parents) == 1:
+            parent = parents[0]
+            linear_forks[oid] = linear_forks.get(parent, "")
+            last_refusal[oid] = parent if parent in refused_tips else last_refusal.get(parent, "")
+    returns = {
+        go
+        for key, go in answered
+        if key in refused and (no := refused[key].order) and go in assigned and (reply := assigned[go].order)
+        if (no.writer, no.unit, no.tip) == (reply.writer, reply.unit, last_refusal.get(reply.tip))
+    }
+    bounds = dict[who_read.Word, tuple[int, int]]()
+    narrowed = dict[who_read.Word, who_read.Word]()
+    for w, (low, tip) in ranges.items():
+        fork = linear_forks.get(tip)
+        if not fork or distance[fork] >= distance[low]:
+            continue
+        if w.yes and (not w.order or w.order.id not in returns):
+            continue
+        bounds[w] = distance[fork], distance[low]
+        narrowed[w] = w._replace(ids=(f"{fork}..{tip}", *w.ids[1:]))
+    if not refusals.intersection(narrowed):
+        return {}
+    first_join = distance.copy()
+    for oid, parents in graph.items():
+        if oid in first_join:
+            for parent in parents:
+                first_join[parent] = max(first_join.get(parent, -1), first_join[oid])
+    separate = who_read.answers(state, repo, list(found), below, [narrowed.get(w, w) for w in votes], None, answered=answered, cache_patches=False)
+    context = dict[str, tuple[who_read.Answer, list[who_read.Word]]]()
+    ambiguous = {go for no, go in answered if refused.get(no) in narrowed and go not in returns}
+    independent = {w for key, w in assigned.items() if key not in ambiguous and w not in narrowed}
+    for oid, one in found.items():
+        previous = separate[oid]
+        if one.state not in (who_read.LOOK, who_read.YES) or oid not in first_join or not independent.issuperset(previous.words):
+            continue
+        overlap = [w for w in one.words if w in bounds and bounds[w][0] <= first_join[oid] < bounds[w][1] and (not w.yes or oid in distance)]
+        if not refusals.intersection(overlap) or not set(one.words) <= set(previous.words).union(overlap):
+            continue
+        if previous.state == who_read.LOOK and one.state == who_read.LOOK:
+            context[oid] = previous._replace(words=[*previous.words, *overlap]), []
+        elif previous.state == who_read.YES and (since := previous.since) and since in independent and since.order and since.order.tip in first_join:
+            if not any(w.order and w.order.writer == since.order.writer and w.unit == since.unit for w in overlap):
+                context[oid] = previous, overlap
+    return context
+
+
 def _who_read(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
     if not opts.commits:
         raise desk.No("no_commit", "Name the commits, or a range: `harness desk who-read BASE..TIP`.")
@@ -205,7 +305,14 @@ def _who_read(opts: argparse.Namespace, state: Path, mine: Address, now: float) 
         raise desk.No("no_commit", "Nothing lies between these two. The older one stands first: BASE..TIP.")
     words_, missing = who_read.known(state, now)
     reads = readings.known(state, desk.world(state, mine[0]), now, commits)
-    found = who_read.answers(state, repo, commits, below, who_read.with_verdicts(words_, reads), now, answered=reads.with_history(words_).answered())
+    votes = who_read.with_verdicts(words_, reads)
+    reads = reads.with_history(words_)
+    answered = reads.answered()
+    found = who_read.answers(state, repo, commits, below, votes, now, answered=answered, cache_patches=False)
+    context = dict[str, tuple[who_read.Answer, list[who_read.Word]]]()
+    if not missing and not reads.world.trouble and not reads.world.unread:
+        with suppress(*readings.broken()):
+            context = _range_context(state, repo, below, votes, reads, answered, found)
     here = neighbours.name_here(state) or "this machine"
 
     def told(w: who_read.Word) -> Row:
@@ -220,12 +327,20 @@ def _who_read(opts: argparse.Namespace, state: Path, mine: Address, now: float) 
             "state": "unknown" if one.state == who_read.NOBODY and missing else one.state,
             "how": one.how,
             "words": [*map(told, one.words)],
+            **({"range_context": [*map(told, overlap)]} if overlap else {}),
         }
-        for c, one in found.items()
+        for c, raw in found.items()
+        for one, overlap in [context.get(c, (raw, []))]
     ]
     of = Counter(row["state"] for row in rows)
     called = {"yes": "read, with a yes", "no": "with a no", "look": "a person looks", "nobody": "read by nobody", "unknown": "not known"}
     out = [f"{len(rows)} commits: " + ", ".join(f"{of[x]} {said}" for x, said in called.items() if of[x]) + "."]
+    later = Counter(w for prior, overlap in context.values() for w in overlap if prior.since and prior.since.at > w.at)
+    for word, count in Counter(w for _, overlap in context.values() for w in overlap).items():
+        vote = "approval" if word.yes else "refusal"
+        when = f" {later[word]} received approval after that {vote}." if later[word] else ""
+        commits_read = "commit" if count == 1 else "commits"
+        out.append(f"The {vote} in {word.place} for {word.unit} ({word.ids[0]}) includes {count} separately approved {commits_read}.{when}")
     for row in (row for row in rows if row["state"] != "yes"):
         out.append(f"{called[row['state']]}: {row['commit'][:10]} {row['title'][:90]}")
         for w in row["words"][:2]:
