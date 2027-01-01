@@ -15,6 +15,7 @@ from harness_core import (
     desk,
     goes_on,
     landing,
+    listener_service,
     migration_view,
     neighbours,
     readings,
@@ -275,6 +276,8 @@ def tells(state: Path, now: float) -> float:
     cannot = ""
     try:
         world = desk.world(state, here)
+        if listener_service.recovered(state, world):
+            world = desk.world(state, here)
         goes = _goes_on(state, world, now)
         due = any(_acts(world, *one) and _due(one[0]) <= world.at for one in _unheard(world))
         due = due or any(now - line.when >= desk.GRACE_S for line, _ in _ready(state, world))

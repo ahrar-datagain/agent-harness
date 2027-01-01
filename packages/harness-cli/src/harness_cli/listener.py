@@ -249,8 +249,8 @@ def check(
             approval = cache(partial(review_hooks.ask_codex, config, home.path.parent))
             if wrong := enter(config, home, approval):
                 return say("you", f"{home.name} listener: {wrong}.", "Review these settings.")
-        if not listener_service.up():
-            return say("fix", "The listener does not answer, so agents go on without what it tells them.", fix)
+        if problem := listener_service.problem(config):
+            return Check("agents", f"hooks.listener.{home.provider}.health", "fix", problem, listener_service.CHECK)
         wanted = _wanted(config, home)
         new = [ev for ev, asks in wanted.items() if _change(config, home.path, "listener", ev, asks).status != "current"]
         old = [f"{one} {ev}" for one, ev in GONE[home.provider] if _change(config, home.path, one, ev, _old(home.provider, one, ev), remove=True).existing]
