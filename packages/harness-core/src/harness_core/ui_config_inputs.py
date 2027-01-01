@@ -3,8 +3,9 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -18,14 +19,6 @@ if TYPE_CHECKING:
 _CONFIG = re.compile(r"next\.config\.[cm]?[jt]s")
 _CODE = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 _READ = re.compile(r"(?:[\w$]+\.)?(?:readFileSync|readFile)$")
-
-
-def app_root(repo: Path, page: str) -> Path | None:
-    parts = Path(page).parts
-    for i, part in enumerate(parts[:-1]):
-        if part == "app" and (not i or parts[i - 1] in ("src", "web", "frontend") or i >= 2 and parts[i - 2] == "apps"):
-            return repo.joinpath(*parts[: i - 1 if i and parts[i - 1] == "src" else i])
-    return None
 
 
 @dataclass
@@ -238,13 +231,13 @@ class Inputs:
     apps: dict[Path, list[_App]] = field(default_factory=dict[Path, list[_App]])
     old: dict[Path, list[_App]] = field(default_factory=dict[Path, list[_App]])
     pages: dict[Path, set[str]] = field(default_factory=dict[Path, set[str]])
-
+    locate: Callable[[str], routes.NextPage | None] = field(default_factory=lambda: cache(routes.nextjs_page), init=False, repr=False, compare=False)
     dirty: set[str] = field(default_factory=set[str])
 
     def page(self, repo: Path, name: str) -> None:
         if name.rsplit("/", 1)[-1] in ("page.tsx", "page.ts", "page.jsx", "page.js"):
-            if (owner := app_root(repo, name)) and (url := routes.nextjs_url_from_rel(name)):
-                self.pages.setdefault(owner, set()).add(url)
+            if page := self.locate(name):
+                self.pages.setdefault(repo / page.root, set()).add(page.url)
 
     def dirty_inputs(self) -> set[str]:
         sources = {self.workspace / name for name in self.dirty}

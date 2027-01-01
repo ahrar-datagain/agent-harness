@@ -511,11 +511,8 @@ def analyze_ui_impact(
 
         page_files: dict[str, str] = {}
         for rel in js_sources:
-            fname = Path(rel).name
-            if fname in _PAGE_NAMES:
-                url = routes.nextjs_url_from_rel(rel)
-                if url is not None:
-                    page_files[rel] = normalize_route(url)
+            if Path(rel).name in _PAGE_NAMES and (location := inputs.locate(rel)):
+                page_files[rel] = normalize_route(location.url)
 
         if not page_files:
             continue
@@ -613,7 +610,7 @@ def analyze_ui_impact(
         if triggers:
             apps = {config.parent: (config, trigger) for config, trigger in triggers.items()}
             for page in page_files:
-                if (root := ui_config_inputs.app_root(repo, page)) and (app := apps.get(root)):
+                if (location := inputs.locate(page)) and (app := apps.get(repo / location.root)):
                     config_path, trigger = app
                     _record_page(page, list(dict.fromkeys((trigger, config_path.relative_to(repo).as_posix(), page))))
 
