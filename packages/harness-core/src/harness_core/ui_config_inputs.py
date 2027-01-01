@@ -5,13 +5,14 @@ import heapq
 import os
 import re
 import stat
+from collections import deque
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness_core import calm_git, parity, radar, reach, receipts, routes, ui_config_walk, ui_exports
+from harness_core import calm_git, parity, radar, reach, receipts, routes, screen, ui_config_walk, ui_exports
 from harness_core.leak.repository import within
 
 if TYPE_CHECKING:
@@ -49,21 +50,54 @@ def _module_scope(node: SgNode) -> bool:
     return not any(p.kind() in scopes for p in node.ancestors())
 
 
-def _changes_bindings(root: SgNode) -> bool:
-    if root.find(any=[{"kind": "augmented_assignment_expression"}, {"kind": "update_expression"}]):
-        return True
-    return any(not (left := node.field("left")) or left.text() != "module.exports" for node in root.find_all(kind="assignment_expression"))
+def _changes_bindings(root: SgNode) -> SgNode | None:
+    for node in root.find_all(any=[{"kind": k} for k in ("augmented_assignment_expression", "update_expression", "assignment_expression", "for_in_statement")]):
+        if node.kind() == "for_in_statement" and node.field("kind"):
+            continue
+        if node.kind() != "assignment_expression" or not (left := node.field("left")) or left.text() != "module.exports":
+            return node
+    return None
 
 
-def _shadows_path_globals(root: SgNode) -> bool:
-    for node in root.find_all(any=[{"kind": "identifier"}, {"kind": "shorthand_property_identifier_pattern"}]):
+def _shadows_path_globals(root: SgNode) -> SgNode | None:
+    for node in root.find_all(any=[{"kind": k} for k in ("identifier", "shorthand_property_identifier_pattern", "type_identifier")]):
+        parent = node.parent()
+        if node.kind() == "type_identifier" and (not parent or parent.kind() not in ("class_declaration", "abstract_class_declaration", "class")):
+            continue
+        if node.text() in ("Object", "JSON"):
+            if not parent or parent.kind() != "member_expression" or parent.field("object") != node:
+                return node
         if node.text() in ("URL", "process", "__dirname", "require"):
-            parent = node.parent()
             if parent and parent.field("value") == node and parent.kind() == "variable_declarator":
                 continue
             if not parent or parent.kind() not in ("new_expression", "member_expression", "arguments", "call_expression"):
-                return True
+                return node
+    return None
+
+
+def _returned_expression(call: SgNode) -> bool:
+    for parent in call.ancestors():
+        if parent.kind() in ("arrow_function", "method_definition"):
+            params = parent.field("parameters")
+            return bool(params and not params.named_children() and _module_scope(parent))
+        if parent.kind() == "statement_block" and len(parent.named_children()) == 1:
+            continue
+        if parent.kind() not in ("return_statement", "member_expression", "call_expression", "arguments", "parenthesized_expression"):
+            break
     return False
+
+
+def _string_input(value: SgNode) -> bool:
+    while value.kind() == "parenthesized_expression" and len(value.named_children()) == 1:
+        value = value.named_children()[0]
+    if value.kind() == "string":
+        return True
+    if value.kind() == "binary_expression":
+        left, right, op = value.field("left"), value.field("right"), value.field("operator")
+        if not (left and right and right.kind() == "string" and op and op.text() in ("||", "??")):
+            return False
+        value = left
+    return value.kind() == "member_expression" and bool(re.fullmatch(r"process\.env\.[a-zA-Z_$][\w$]*", value.text()))
 
 
 @dataclass
@@ -100,7 +134,7 @@ class _Paths:
 
     def scoped_calls(self, root: SgNode) -> dict[SgNode, _Paths]:
         scopes: dict[SgNode, _Paths] = {}
-        if not {_LIST, _HASH}.intersection(self.functions.values()):
+        if not {_LIST, _HASH, _FILE}.intersection(self.functions.values()):
             return scopes
         reserved = {name.partition(".")[0] for name in self.functions} | {"URL", "__dirname", "process", "require"}
         for node in root.named_children():
@@ -141,10 +175,39 @@ class _Paths:
                 scopes.update((call, local) for call in body.find_all(kind="call_expression"))
         return scopes
 
+    def data_call(self, call: SgNode, fn: SgNode, params: list[SgNode]) -> bool:
+        if not params and (method := fn.field("property")) and method.text() in ("toUpperCase", "toLowerCase"):
+            obj = fn.field("object")
+            return bool(obj and (self.scoped or _module_scope(call) or _returned_expression(call)) and _string_input(self.constants.get(obj.text(), obj)))
+        if fn.text() not in ("Object.values", "Object.entries", "Object.keys") or len(params) != 1 or not (self.scoped or _module_scope(call)):
+            return False
+        value = params[0]
+        while value.kind() == "member_expression" and (obj := value.field("object")):
+            value = obj
+        parsed = self.constants.get(value.text(), value)
+        parse, args = parsed.field("function"), parsed.field("arguments")
+        if not parse or parse.text() != "JSON.parse" or not args or len(args.named_children()) != 1:
+            return False
+        read = args.named_children()[0]
+        reader, sources = read.field("function"), read.field("arguments")
+        if not reader or self.functions.get(reader.text()) != _FILE or not sources:
+            return False
+        parts = sources.named_children()
+        return len(parts) == 2 and parts[1].kind() == "string" and parts[1].text()[1:-1].lower() in ("utf8", "utf-8")
+
     def hash_call(self, call: SgNode) -> bool:
-        if _HASH not in self.functions.values() or not (self.scoped or _module_scope(call)):
+        if _HASH not in self.functions.values() or not (self.scoped or _module_scope(call) or _returned_expression(call)):
             return False
         current = call
+        if (fn := call.field("function")) and (method := fn.field("property")) and method.text() == "slice":
+            args, obj = call.field("arguments"), fn.field("object")
+            if not args or not obj or not (digest := obj.field("function")) or not (prop := digest.field("property")) or prop.text() != "digest":
+                return False
+            bounds = args.named_children()
+            if len(bounds) not in (1, 2) or not all(p.kind() == "number" for p in bounds):
+                return False
+            current = obj
+        end = current
         seen: set[SgNode] = set()
         while (fn := current.field("function")) and (args := current.field("arguments")):
             if current in seen:
@@ -156,13 +219,13 @@ class _Paths:
             obj, prop = fn.field("object"), fn.field("property")
             if not obj or not prop or len(params) != 1:
                 return False
-            if prop.text() == "digest" and current == call:
+            if prop.text() == "digest" and current == end:
                 if params[0].kind() != "string":
                     return False
             elif prop.text() == "update":
                 value = self.constants.get(params[0].text(), params[0])
                 read = value.field("function")
-                if value.kind() != "string" and not (read and self.functions.get(read.text()) == _FILE):
+                if not _string_input(value) and not (read and self.functions.get(read.text()) == _FILE):
                     return False
             else:
                 return False
@@ -286,6 +349,34 @@ class _Paths:
         return set()
 
 
+@dataclass(frozen=True)
+class Origin:
+    source: Path
+    operation: str
+    line: int = 1
+
+    def filename(self, workspace: Path) -> str:
+        return screen.name(self.source.relative_to(workspace))
+
+    def describe(self, workspace: Path, *, prior: bool = False) -> str:
+        where = f"{self.filename(workspace)}:{self.line}"
+        if prior:
+            return (
+                f"Prior configuration at {where} ({self.operation}) could have affected these pages. "
+                "Once current inputs resolve, attach fresh captures of the affected pages at all required widths with their designs."
+            )
+        fix = {
+            "import": "Use a relative import that resolves to one readable workspace file.",
+            "source": "Restore a readable, parseable local module without links.",
+            "binding": "Use distinct, immutable bindings for the built-ins and input paths.",
+            "readdirSync": "Use a fixed local directory and a direct, bounded walk without links.",
+            "readFileSync": "Read a fixed, regular workspace file without links, including inside guards.",
+            "readFile": "Read a fixed, regular workspace file without links, including inside guards.",
+            "existsSync": "Use the same explicit local path for the existence check and read.",
+        }.get(self.operation, "Replace the unverified call with a direct local operation whose file inputs can be traced.")
+        return f"Current configuration at {where} ({self.operation}) has unverified inputs. {fix}"
+
+
 @dataclass
 class _App:
     config: Path
@@ -294,7 +385,8 @@ class _App:
     listings: set[Path] = field(default_factory=set[Path])
     walks: dict[Path, set[ui_config_walk.Walk]] = field(default_factory=dict[Path, set[ui_config_walk.Walk]])
     optional: set[Path] = field(default_factory=set[Path])
-    unknown: bool = False
+    unknown: Origin | None = None
+    origins: dict[Path, Origin] = field(default_factory=dict[Path, Origin])
     revisions: dict[Path, tuple[int, int, int]] = field(default_factory=dict[Path, tuple[int, int, int]])
 
     def targets(self, paths: set[Path], modified: set[Path]) -> set[Path]:
@@ -316,25 +408,30 @@ class _App:
                         break
         return hits
 
-    def resolve(self, base: Path, spec: str, workspace: Path) -> Path | None:
+    def fail(self, origin: Origin) -> None:
+        if not self.unknown or (origin.source == self.unknown.source and origin.line < self.unknown.line):
+            self.unknown = origin
+
+    def resolve(self, base: Path, spec: str, workspace: Path, origin: Origin) -> Path | None:
         requested = base / spec
         path = Path(os.path.normpath(requested))
         if not spec or any(c in spec for c in "%?#\\") or ".git" in requested.parts or not path.is_relative_to(workspace) or requested.resolve() != path:
-            self.unknown = True
+            self.fail(origin)
             return None
+        self.origins.setdefault(path, origin)
         return path
 
-    def add(self, base: Path, spec: str, workspace: Path, *, listing: bool = False) -> Path | None:
-        path = self.resolve(base, spec, workspace)
+    def add(self, base: Path, spec: str, workspace: Path, origin: Origin, *, listing: bool = False) -> Path | None:
+        path = self.resolve(base, spec, workspace, origin)
         if path:
             (self.listings if listing else self.inputs).add(path)
         return path
 
-    def read(self, value: SgNode, paths: _Paths, workspace: Path) -> None:
+    def read(self, value: SgNode, paths: _Paths, workspace: Path, origin: Origin) -> None:
         names = paths.values(value)
         if names:
             for name in names:
-                self.add(self.config.parent, name, workspace)
+                self.add(self.config.parent, name, workspace, origin)
             return
         if (fn := value.field("function")) and paths.functions.get(fn.text()) == "join" and (args := value.field("arguments")):
             parts = args.named_children()
@@ -342,26 +439,27 @@ class _App:
                 prefix = [paths.values(part) for part in parts[:-1]]
                 if all(len(part) == 1 and (not i or not os.path.isabs(next(iter(part)))) for i, part in enumerate(prefix)):
                     folder = os.path.join(*(next(iter(part)) for part in prefix))
-                    if directory := self.add(self.config.parent, folder, workspace):
+                    if directory := self.add(self.config.parent, folder, workspace, origin):
                         self.inputs.discard(directory)
                         self.directories.add(directory)
                         return
-        self.unknown = True
+        self.fail(origin)
 
     def follow(self, workspace: Path, files: Mapping[Path, str], texts: Mapping[str, str], repos: Sequence[Path]) -> None:
-        pending = [self.config]
+        pending = deque([self.config])
         seen: set[Path] = set()
         defined: set[tuple[Path, str]] = set()
-        called: set[tuple[Path, str]] = set()
-        mutations = False
+        called: dict[tuple[Path, str], Origin] = {}
+        mutation: Origin | None = None
+        uses_bounded_inputs = False
         while pending:
-            path = pending.pop()
+            path = pending.popleft()
             if path in seen:
                 continue
             seen.add(path)
             oid = files.get(path)
             if oid is None or path.resolve() != path:
-                self.unknown = True
+                self.fail(Origin(path, "source"))
                 continue
             if oid:
                 text = texts.get(oid, "")
@@ -372,12 +470,12 @@ class _App:
                 text = ""
             root = ui_exports.parse_script(path.name, text) if text else None
             if not root:
-                self.unknown = True
+                self.fail(Origin(path, "source"))
                 continue
-            if root.find(any=[{"kind": "with_statement"}, {"kind": "decorator"}]):
-                self.unknown = True
+            if unsupported := root.find(any=[{"kind": "with_statement"}, {"kind": "decorator"}]):
+                self.fail(Origin(path, "source", unsupported.range().start.line + 1))
             paths = _Paths(self.config.parent, path)
-            readers = {"readFileSync", "readFile"}
+            readers = {_FILE: _FILE, "readFile": "readFile"}
             imports: dict[str, tuple[Path, str]] = {}
             for node in root.named_children():
                 declaration = node.field("declaration") if node.kind() == "export_statement" else node
@@ -409,19 +507,20 @@ class _App:
                     if spec in ("fs", "node:fs") and node.kind() == "import_statement":
                         paths.imports(node, _FS_METHODS)
                     for item in node.find_all(kind="import_specifier"):
-                        if (name := item.field("name")) and name.text() in readers:
-                            readers.add((item.field("alias") or name).text())
+                        if (name := item.field("name")) and name.text() in (_FILE, "readFile"):
+                            readers[(item.field("alias") or name).text()] = name.text()
                     continue
-                if target := self.dependency(path, spec, workspace, files, pending):
+                if target := self.dependency(Origin(path, "import", node.range().start.line + 1), spec, workspace, files, pending):
                     for item in node.find_all(kind="import_specifier"):
                         if name := item.field("name"):
                             imports[(item.field("alias") or name).text()] = (target, name.text())
             folder_urls: set[SgNode] = set()
-            member_reads: set[SgNode] = set()
+            member_reads: set[SgNode] = ui_config_walk.local_calls(root) if not paths.functions else set()
             sorted_lists: dict[SgNode, SgNode] = {}
-            mutations = mutations or _changes_bindings(root)
+            if not mutation and (change := _changes_bindings(root)):
+                mutation = Origin(path, "binding", change.range().start.line + 1)
             scopes = paths.scoped_calls(root)
-            uses_bounded_inputs = False
+            bounded = bool(member_reads)
             if ".pop" in text and _LIST in paths.functions.values():
                 for node in root.named_children():
                     fn = node.field("declaration") if node.kind() == "export_statement" else node
@@ -433,13 +532,14 @@ class _App:
                     if not (plan := ui_config_walk.recognize(body, local)):
                         continue
                     seeds, walk, proven = plan
+                    origin = Origin(path, _LIST, body.range().start.line + 1)
                     for seed in seeds:
-                        folder = self.resolve(self.config.parent, seed, workspace)
+                        folder = self.resolve(self.config.parent, seed, workspace, origin)
                         if not folder or folder in repos or not any(folder.is_relative_to(r) for r in repos):
-                            self.unknown = True
+                            self.fail(origin)
                         else:
                             self.walks.setdefault(folder, set()).add(walk)
-                    uses_bounded_inputs = True
+                    bounded = True
                     member_reads.update(proven)
             for call in root.find_all(kind="call_expression"):
                 if call in member_reads:
@@ -449,32 +549,34 @@ class _App:
                 args = call.field("arguments")
                 name = fn.text() if fn else ""
                 params = args.named_children() if args else []
+                line = call.range().start.line + 1
                 if paths.functions.get(name) == "existsSync" and (guarded := paths.optional_read(call)):
                     spec, reading = guarded
-                    if target := self.resolve(self.config.parent, spec, workspace):
+                    if target := self.resolve(self.config.parent, spec, workspace, Origin(path, "existsSync", line)):
                         self.optional.add(target)
                     member_reads.add(reading)
-                    uses_bounded_inputs = True
+                    bounded = True
                     continue
                 if source := scope.sorted_listing(call):
                     sorted_lists[source] = call
                     if params and (comparison := params[0].field("body")):
                         member_reads.add(comparison)
                     continue
-                if scope.hash_call(call):
-                    uses_bounded_inputs = True
+                if scope.hash_call(call) or (fn and scope.data_call(call, fn, params)):
+                    bounded = True
                     continue
                 if paths.functions.get(name) == _LIST:
-                    uses_bounded_inputs = True
+                    bounded = True
+                    origin = Origin(path, _LIST, line)
                     if len(params) not in (1, 2) or not (listing := scope.fixed_listing(params[0])):
-                        self.unknown = True
+                        self.fail(origin)
                     else:
                         folder, url = listing
-                        directory = self.add(self.config.parent, folder, workspace, listing=True)
+                        directory = self.add(self.config.parent, folder, workspace, origin, listing=True)
                         if directory and len(params) == 2:
                             reads = scope.entry_reads(sorted_lists.get(call, call), params[1], folder)
                             if reads is None:
-                                self.unknown = True
+                                self.fail(origin)
                             else:
                                 member_reads.update(reads)
                                 self.directories.add(directory)
@@ -486,36 +588,48 @@ class _App:
                 if name in ("require", "import") and params and params[0].kind() == "string":
                     spec = params[0].text()[1:-1]
                     if spec not in ("fs", "node:fs", "node:path", "path"):
-                        self.dependency(path, spec, workspace, files, pending)
+                        self.dependency(Origin(path, "import", line), spec, workspace, files, pending)
                 elif params and (name in readers or paths.functions.get(name) == _FILE or _READ.fullmatch(name)):
-                    uses_bounded_inputs |= scope.scoped
-                    self.read(params[0], scope, workspace)
+                    bounded |= scope.scoped
+                    operation = readers.get(name, "readFile" if name.endswith(".readFile") else _FILE)
+                    self.read(params[0], scope, workspace, Origin(path, operation, line))
                 elif name not in ("String", "Number", "Boolean", "JSON.parse", "Object.freeze") and not name.endswith((".trim", ".toString")):
-                    called.add(imports.get(name, (path, name)))
-            if uses_bounded_inputs and (_shadows_path_globals(root) or mutations):
-                self.unknown = True
+                    method = name.rsplit(".", 1)[-1]
+                    operation = (
+                        method
+                        if method in ("map", "flatMap", "values", "entries", "keys", "toUpperCase", "toLowerCase", "slice", "update", "digest", "existsSync")
+                        else "call"
+                    )
+                    called.setdefault(imports.get(name, (path, name)), Origin(path, operation, line))
+            uses_bounded_inputs |= bounded
+            if bounded and (shadow := _shadows_path_globals(root)):
+                self.fail(Origin(path, "binding", shadow.range().start.line + 1))
             for obj in root.find_all(kind="new_expression"):
-                if obj not in folder_urls:
-                    self.read(obj, paths, workspace)
-        if not called.issubset(defined) or (mutations and (self.listings or self.walks or self.optional)):
-            self.unknown = True
+                if obj not in folder_urls and obj not in member_reads:
+                    self.read(obj, paths, workspace, Origin(path, "constructor", obj.range().start.line + 1))
+        for key, origin in called.items():
+            if key not in defined:
+                self.fail(origin)
+        if uses_bounded_inputs and mutation:
+            self.fail(mutation)
 
-    def dependency(self, source: Path, spec: str, workspace: Path, files: Mapping[Path, str], pending: list[Path]) -> Path | None:
-        if not spec.startswith(("./", "../")) or not (target := self.add(source.parent, spec, workspace)):
-            self.unknown = True
+    def dependency(self, origin: Origin, spec: str, workspace: Path, files: Mapping[Path, str], pending: deque[Path]) -> Path | None:
+        if not spec.startswith(("./", "../")) or not (target := self.add(origin.source.parent, spec, workspace, origin)):
+            self.fail(origin)
             return None
         if target not in files:
             choices = {p for ext in _CODE for p in (Path(str(target) + ext), target / ("index" + ext)) if p in files}
             if len(choices) != 1:
-                self.unknown = True
+                self.fail(origin)
                 return None
             self.inputs.remove(target)
             target = choices.pop()
+            self.origins.setdefault(target, origin)
             self.inputs.add(target)
         if target.suffix in _CODE:
             pending.append(target)
         elif target.suffix != ".json":
-            self.unknown = True
+            self.fail(origin)
         return target
 
 
@@ -563,6 +677,27 @@ class Inputs:
                 result[key] = receipts.git_tree_sha_for_commit(repo) or ""
         return result
 
+    def origins(self, repo: Path, configs: Collection[Path]) -> list[str]:
+        return [
+            app.unknown.describe(self.workspace, prior=snapshot is self.old)
+            for snapshot in (self.apps, self.old)
+            for app in snapshot.get(repo, ())
+            if app.config in configs and app.unknown
+        ]
+
+    def _selected(self, app: _App, selected: set[str]) -> bool:
+        pages = self.pages.get(app.config.parent, set())
+        return not pages.isdisjoint(selected) or any("[" in p for p in pages)
+
+    def problem(self, key: str, captured: Collection[str], *, prior: bool = False) -> Origin | None:
+        selected = set(captured)
+        for repo, apps in (self.old if prior else self.apps).items():
+            if receipts.canonical_repo_key(repo, self.workspace) == key:
+                for app in apps:
+                    if app.unknown and self._selected(app, selected):
+                        return app.unknown
+        return None
+
     def binding(self, repo: Path, captured: Collection[str]) -> str | None:
         required: set[Path] = set()
         listings: set[Path] = set()
@@ -572,8 +707,7 @@ class Inputs:
         selected = set(captured)
         versions: dict[Path, tuple[int, int, int]] = {}
         for app in self.apps.get(repo, ()):
-            app_pages = self.pages.get(app.config.parent, set())
-            if app_pages.isdisjoint(selected) and not any("[" in p for p in app_pages):
+            if not self._selected(app, selected):
                 continue
             if app.unknown:
                 return None
@@ -643,7 +777,7 @@ class Inputs:
                     membership.update(os.fsencode(folder.relative_to(self.workspace)) + b"\0")
                     membership.update(b"\0".join(sorted(names)) + b"\0\0")
             for path in required:
-                if not path.is_file() or path.resolve() != path:
+                if path.resolve() != path or _optional_file(path) is None:
                     return None
                 versions.setdefault(path, _identity(path))
             fp = receipts.compute_tree_fingerprint(self.workspace, [p.relative_to(self.workspace).as_posix() for p in required])
@@ -723,17 +857,29 @@ def inspect(workspace: Path, repos: Sequence[Path] | None = None, ref: str = "")
                 owner = next(r for r in reversed(roots) if config.is_relative_to(r))
                 app = _App(config)
                 apps.setdefault(owner, []).append(app)
+                origin = Origin(config, "source")
                 try:
                     app.follow(workspace, names, texts, roots)
                     if not ref and apps is found.apps:
-                        for folder in app.listings | app.walks.keys() | {p.parent for p in app.optional}:
+                        for folder in app.listings | app.walks.keys():
+                            origin = app.origins[folder]
                             if not folder.is_dir():
-                                app.unknown = True
+                                app.fail(origin)
                             else:
                                 app.revisions[folder] = _identity(folder)
                         for candidate in app.optional:
+                            origin = app.origins[candidate]
+                            if not candidate.parent.is_dir():
+                                app.fail(origin)
+                                continue
+                            app.revisions[candidate.parent] = _identity(candidate.parent)
                             if stamp := _optional_file(candidate):
                                 app.revisions[candidate] = stamp
+                        for source in sorted(app.inputs | {config}):
+                            origin = app.origins.get(source, Origin(config, "source"))
+                            stamp = _optional_file(source)
+                            if stamp is None or app.revisions.setdefault(source, stamp) != stamp:
+                                app.fail(origin)
                 except OSError, ValueError, ImportError, IndexError, RuntimeError:
-                    app.unknown = True
+                    app.fail(origin)
     return found
