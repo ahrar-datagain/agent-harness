@@ -358,7 +358,7 @@ class Origin:
     def filename(self, workspace: Path) -> str:
         return screen.name(self.source.relative_to(workspace))
 
-    def describe(self, workspace: Path, *, prior: bool = False) -> str:
+    def describe(self, workspace: Path, *, prior: bool = False, revision: bool = False) -> str:
         where = f"{self.filename(workspace)}:{self.line}"
         if prior:
             return (
@@ -374,7 +374,8 @@ class Origin:
             "readFile": "Read a fixed, regular workspace file without links, including inside guards.",
             "existsSync": "Use the same explicit local path for the existence check and read.",
         }.get(self.operation, "Replace the unverified call with a direct local operation whose file inputs can be traced.")
-        return f"Current configuration at {where} ({self.operation}) has unverified inputs. {fix}"
+        subject = "Selected revision" if revision else "Current configuration"
+        return f"{subject} at {where} ({self.operation}) has unverified inputs. {fix}"
 
 
 @dataclass
@@ -642,6 +643,7 @@ class Inputs:
     locate: Callable[[str], routes.NextPage | None] = field(default_factory=lambda: cache(routes.nextjs_page), init=False, repr=False, compare=False)
     dirty: set[str] = field(default_factory=set[str])
     modified: set[Path] = field(default_factory=set[Path])
+    revision: bool = False
 
     def page(self, repo: Path, name: str) -> None:
         if name.rsplit("/", 1)[-1] in ("page.tsx", "page.ts", "page.jsx", "page.js"):
@@ -679,7 +681,7 @@ class Inputs:
 
     def origins(self, repo: Path, configs: Collection[Path]) -> list[str]:
         return [
-            app.unknown.describe(self.workspace, prior=snapshot is self.old)
+            app.unknown.describe(self.workspace, prior=snapshot is self.old, revision=self.revision)
             for snapshot in (self.apps, self.old)
             for app in snapshot.get(repo, ())
             if app.config in configs and app.unknown
@@ -808,7 +810,7 @@ class Inputs:
 
 
 def inspect(workspace: Path, repos: Sequence[Path] | None = None, ref: str = "") -> Inputs:
-    found = Inputs(workspace)
+    found = Inputs(workspace, revision=bool(ref))
     before: dict[Path, str] = {}
     current: dict[Path, str] = {}
     texts: dict[str, str] = {}
