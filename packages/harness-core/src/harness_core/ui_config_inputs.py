@@ -362,6 +362,7 @@ class _App:
     walks: dict[Path, set[ui_config_walk.Walk]] = field(default_factory=dict[Path, set[ui_config_walk.Walk]])
     optional: set[Path] = field(default_factory=set[Path])
     unknown: Origin | None = None
+    problems: dict[Origin, None] = field(default_factory=dict[Origin, None])
     origins: dict[Path, Origin] = field(default_factory=dict[Path, Origin])
     revisions: dict[Path, tuple[int, int, int]] = field(default_factory=dict[Path, tuple[int, int, int]])
 
@@ -385,6 +386,7 @@ class _App:
         return hits
 
     def fail(self, origin: Origin) -> None:
+        self.problems[origin] = None
         if not self.unknown or (origin.source == self.unknown.source and origin.line < self.unknown.line):
             self.unknown = origin
 
@@ -428,6 +430,8 @@ class _App:
         called: dict[tuple[Path, str], Origin] = {}
         builders: set[tuple[Path, str]] = set()
         spreads: dict[tuple[Path, str], Origin] = {}
+        validators: dict[Path, ui_config_source.Source] = {}
+        consumers: list[tuple[Path, Path, ui_config_source.Source, SgNode]] = []
         mutation: Origin | None = None
         uses_bounded_inputs = False
         while pending:
@@ -446,9 +450,12 @@ class _App:
             if stamp:
                 self.revisions[path] = stamp
             root = parsed.root
+            if parsed.validators:
+                validators[path] = parsed
             paths = _Paths(self.config.parent, path)
             readers = {_FILE: _FILE, "readFile": "readFile"}
             imports: dict[str, tuple[Path, str]] = {}
+            bindings: dict[str, SgNode] = {}
             for node in root.named_children():
                 declaration = node.field("declaration") if node.kind() == "export_statement" else node
                 if declaration and declaration.kind() == "function_declaration" and (name := declaration.field("name")):
@@ -483,24 +490,32 @@ class _App:
                             readers[(item.field("alias") or name).text()] = name.text()
                     continue
                 if target := self.dependency(Origin(path, "import", node.range().start.line + 1), spec, workspace, files, pending):
+                    consumers.append((path, target, parsed, node))
                     for item in node.find_all(kind="import_specifier"):
                         if item.children()[0].kind() != "type" and (name := item.field("name")):
-                            imports[(item.field("alias") or name).text()] = (target, name.text())
+                            local_name = item.field("alias") or name
+                            bindings[local_name.text()] = local_name
+                            imports[local_name.text()] = (target, name.text())
             folder_urls: set[SgNode] = set()
             proof = ui_config_walk.local_calls(root) if not paths.functions else ui_config_walk.Proof()
             builders.update((path, name) for name in proof.builders)
             member_reads = proof.nodes
             if path == self.config:
-                methods = ui_config_walk.config_methods(root, set(imports))
+                methods = ui_config_walk.config_methods(parsed, set(imports))
                 member_reads.update(methods.nodes)
-                for spread, name in methods.spreads.items():
-                    spreads.setdefault(imports[name], Origin(path, "call", spread.range().start.line + 1))
+                verified = {name for name in set(methods.spreads.values()) if parsed.builder_calls(bindings[name])}
+                for spread, builder in methods.spreads.items():
+                    origin = Origin(path, "call", spread.range().start.line + 1)
+                    if builder not in verified:
+                        self.fail(origin)
+                    else:
+                        spreads.setdefault(imports[builder], origin)
             sorted_lists: dict[SgNode, SgNode] = {}
             if not mutation and (change := next((node for node in parsed.mutations if node not in member_reads), None)):
                 mutation = Origin(path, "binding", change.range().start.line + 1)
             scopes = paths.scoped_calls(root)
             member_reads.update(parsed.validation)
-            bounded = bool(member_reads)
+            bounded = any(node.kind() != "assignment_expression" for node in member_reads)
             if _LIST in paths.functions.values():
                 for node in root.named_children():
                     fn = node.field("declaration") if node.kind() == "export_statement" else node
@@ -568,7 +583,8 @@ class _App:
                 if name in ("require", "import") and params and params[0].kind() == "string":
                     spec = params[0].text()[1:-1]
                     if spec not in ("fs", "node:fs", "node:path", "path"):
-                        self.dependency(Origin(path, "import", line), spec, workspace, files, pending)
+                        if target := self.dependency(Origin(path, "import", line), spec, workspace, files, pending):
+                            consumers.append((path, target, parsed, call))
                 elif params and (name in readers or paths.functions.get(name) == _FILE or _READ.fullmatch(name)):
                     bounded |= scope.scoped
                     operation = readers.get(name, "readFile" if name.endswith(".readFile") else _FILE)
@@ -593,6 +609,9 @@ class _App:
         for key, origin in spreads.items():
             if key not in builders:
                 self.fail(origin)
+        for importer, target, source, statement in consumers:
+            if target in validators and not source.accepts_validators(statement, validators[target].validators):
+                self.fail(Origin(importer, "binding", statement.range().start.line + 1))
         if uses_bounded_inputs and mutation:
             self.fail(mutation)
 
@@ -662,12 +681,16 @@ class Inputs:
         return result
 
     def origins(self, repo: Path, configs: Collection[Path]) -> list[str]:
-        return [
-            app.unknown.describe(self.workspace, prior=snapshot is self.old, revision=self.revision)
-            for snapshot in (self.apps, self.old)
-            for app in snapshot.get(repo, ())
-            if app.config in configs and app.unknown
-        ]
+        messages: dict[str, None] = {}
+        for snapshot in (self.apps, self.old):
+            for app in snapshot.get(repo, ()):
+                if app.config not in configs or not app.unknown:
+                    continue
+                messages[app.unknown.describe(self.workspace, prior=snapshot is self.old, revision=self.revision)] = None
+                if snapshot is self.apps and not self.revision:
+                    for problem in app.problems:
+                        messages[problem.describe(self.workspace)] = None
+        return list(messages)
 
     def _selected(self, app: _App, selected: set[str]) -> bool:
         pages = self.pages.get(app.config.parent, set())
