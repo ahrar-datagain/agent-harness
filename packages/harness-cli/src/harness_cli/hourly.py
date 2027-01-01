@@ -16,6 +16,7 @@ from harness_core import (
     files,
     late,
     listener_cost,
+    listener_service,
     machines,
     migration_view,
     neighbours,
@@ -71,18 +72,23 @@ def tell() -> None:
 
 def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
     kept = cast(dict[str, Any], files.read_state(file, default={"at": 0, "told": {}}))
-    if 0 <= (gone := now - kept["at"]) < SOON_S:
-        return
     told: dict[str, str] = kept["told"]
+    if 0 <= (gone := now - kept["at"]) < SOON_S:
+        before = len(told)
+        _listener(config, {}, told)
+        if len(told) < before:
+            files.atomic_write(file, json.dumps(kept).encode())
+        return
     try:
         why = noticed.look(config.state, now, _COMMANDS)
     except (HarnessError, sqlite3.Error, OSError, ValueError) as exc:
         why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
     slept = gone >= PAUSE_S and kept["at"]
     proposed = kept.get("proposed", {})
+    found = {} if slept else _joined(lines(config))
+    unchecked = _listener(config, found, told)
     if not slept:
-        found = _joined(lines(config))
-        for code in told.keys() - found.keys():
+        for code in told.keys() - found.keys() - unchecked:
             who_hears.matter(config.state, code, "", "")
             del told[code]
         for one in found.values():
@@ -101,6 +107,33 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
                 os.utime(one, (now, now - listener_cost.HOUR_S + SETTLED_S))
     with suppress(OSError, ValueError):
         version_there.retry()
+
+
+def _listener(config: paths.HarnessPaths, found: dict[str, Line], told: dict[str, str]) -> set[str]:
+    health = listener_service.HEALTH
+    failed = found.keys() & listener_service.ENTRIES.keys()
+    unchecked = {listener_service.ENTRIES[code] for code in failed}
+    for code in failed:
+        del found[code]
+    previous = {code for code, text in told.items() if code == health or listener_service.old_notice(code, text)}
+    if not (failed or previous) or not (here := threads.machine()):
+        return unchecked | previous
+    pending = listener_service.notices(desk.world(config.state, here)) if previous else []
+    problem = listener_service.problem(config)
+    if problem:
+        if not failed:
+            return unchecked | previous
+        at = neighbours.name_here(config.state) or os.uname().nodename
+        text = _fits(f"On {at}: {problem}", listener_service.CHECK)
+        if not who_hears.matter(config.state, health, "THE HARNESS", text, quiet=True):
+            return unchecked | previous
+        told[health] = text
+        pending = [one for one in pending if one.sender[1] != health]
+        previous.discard(health)
+    listener_service.close_notices(config.state, pending)
+    for code in previous:
+        del told[code]
+    return unchecked | {health}
 
 
 def _idle(config: paths.HarnessPaths, here: str, now: float, offered: dict[str, float]) -> dict[str, float] | None:
