@@ -1,10 +1,11 @@
+import json
 import re
 import time
 from collections import Counter, defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from harness_core import (
     colophon_tickets,
@@ -15,14 +16,12 @@ from harness_core import (
     neighbours_list,
     older,
     older_git,
-    older_linked,
     older_read,
     older_told,
     paths,
     places_trip,
     read_words,
     readings,
-    review_evidence,
     running,
     threads,
     waiting,
@@ -36,6 +35,9 @@ from harness_core.neighbours_list import digest
 from harness_core.older import FOUND, Row, Word
 from harness_core.older_read import Finding, Said
 
+if TYPE_CHECKING:
+    from harness_core import older_linked
+
 MARKS: Final = (
     *(f"## {one}" for one in (readings.OLDER, readings.SAME_DAY, readings.TOO_MUCH)),
     "READY ",
@@ -46,6 +48,8 @@ _ANSWERS: Final = re.compile(r"(?m)^(?:.{0,40}\bIS IT THAT\W+(?:yes|no|nobody|pa
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
+    from harness_core import older_linked
+
     files.ensure_private_dir(older.store(state).parent, base=state)
     at = older.store(state).with_suffix(".lock")
     with files.exclusive_lock(at, timeout_s=0), repository.within(30):
@@ -59,14 +63,15 @@ def look(state: Path, world: desk.World, now: float) -> None:
             for one in pages
             if now - one.at < older_read.WATCHED_S and _ANSWERS.search(one.text)
         ]
-        found, odd = take(state, world, texts, now, automatic=True, pending=read.setdefault("pending_reports", {}))
+        found, odd = take(state, world, texts, now, automatic=True, pending=read.setdefault("pending_reports", {}), receipts=read.get("said", {}))
         collected, delivered = _collected(state, world)
         _odd(state, world, read, odd, now)
         live = named(state, world, now)
         tickets: dict[str, str] = {}
         had = older.over(state, world, live["of"], now, tickets=tickets)
-        new = _fresh(read, [*found, *collected], now, tickets)
         with migration_view.writing(state, older.store(state), 1) as db:
+            retained = migration_view.kept(db, "out") if any(word.piece and word.verified for word in found) else {}
+            new = _fresh(read, [*found, *collected], now, tickets, retained)
             older.stage(db, now, new, tickets, had)
             neighbours_list.keep(db, now, read=read, live=live)
         older_linked.delivered(state, delivered)
@@ -95,12 +100,78 @@ def report_key(number: str, who: Sequence[str], base: str, piece: str = "", grou
     return digest([kind, number, piece, who, base, group])
 
 
-def _fresh(read: Row, found: Collection[Word], now: float, tickets: Mapping[str, str] | None = None) -> list[Word]:
+def _evidence(word: Word) -> str:
+    if (
+        word.kind == FOUND
+        and word.verified
+        and word.project
+        and word.piece
+        and word.piece != older.NAMELESS
+        and word.what
+        and word.path
+        and word.line > 0
+        and word.at > 0
+        and len(word.who) == 2
+        and all(word.who)
+        and all(not threads.TICKET.fullmatch(key) or key.partition("-")[0] == word.project for key in (word.piece, word.ticket))
+    ):
+        return digest(word._replace(id=""))
+    return ""
+
+
+def _previous(wanted: Mapping[str, list[int]], known: Row, retained: Row, now: float) -> dict[str, set[str]]:
+    prior = defaultdict[str, set[str]](set)
+    for key in known:
+        proof, sep, number = key.partition(":")
+        if sep and proof in wanted and re.fullmatch("[0-9a-f]{8}", number):
+            prior[proof].add(number)
+    for source, old in older.told(retained).items():
+        if old.piece and (proof := _evidence(old)) in wanted and source == older.source(old) and re.fullmatch("[0-9a-f]{8}", old.id):
+            prior[proof].add(old.id)
+            known.setdefault(f"{proof}:{old.id}", now)
+    return prior
+
+
+def _identities(words: Sequence[Word], *, known: Row | None = None, retained: Row | None = None, now: float = 0) -> dict[int, tuple[str, str]]:
+    groups = defaultdict[str, list[int]](list)
+    for n, word in enumerate(words):
+        if word.piece and (proof := _evidence(word)):
+            groups[proof].append(n)
+    prior = _previous(groups, known, retained or {}, now) if groups and known is not None else {}
+    result: dict[int, tuple[str, str]] = {}
+    for proof, indices in groups.items():
+        first = words[indices[0]]
+        key = older.number(first.project, first.piece, first.what)
+        aliases = {older.number("", first.piece, first.what), key}
+        seen = prior.get(proof, set())
+        numbers = {words[n].id for n in indices}
+        named = (numbers | seen) - aliases
+        preferred = ""
+        if len(named) <= 1:
+            if not seen:
+                preferred = next(iter(named), key if len(numbers) > 1 else "")
+            elif len(seen) == 1:
+                preferred = next(iter(seen))
+            elif seen & named:
+                preferred = next(iter(named))
+        for n in indices:
+            number = preferred or words[n].id
+            result[n] = number, f"{proof}:{number}"
+    return result
+
+
+def _fresh(read: Row, found: Sequence[Word], now: float, tickets: Mapping[str, str] | None = None, retained: Row | None = None) -> list[Word]:
     known: Row = {key: at for key, at in read.get("said", {}).items() if now - at < KEPT_S}
     read["said"] = known
+    identities = _identities(found, known=known, retained=retained, now=now)
     new: list[Word] = []
-    for word in found:
-        if tickets and not word.verified and older.repaired(word, tickets):
+    for n, word in enumerate(found):
+        if n in identities:
+            number, key = identities[n]
+            word = word._replace(id=number)
+            if report_key(number, word.who, word.base, word.piece, word.group, word.kind) in known:
+                continue
+        elif tickets and not word.verified and older.repaired(word, tickets):
             key = older.observation(word)
         else:
             key = report_key(word.id, word.who, word.base, word.piece, word.group, word.kind)
@@ -133,6 +204,8 @@ def _word(one: Finding, at: float, seen: str, name: str, who: threads.Address) -
 
 
 def _collected(state: Path, world: desk.World) -> tuple[list[Word], set[str]]:
+    from harness_core import older_linked, review_evidence
+
     pending = older_linked.pending(state)
     if not pending:
         return [], set()
@@ -191,6 +264,205 @@ def _original(order: readings.Reading) -> str:
     return digest([order.id, order.writer, order.reader, order.unit, order.repo, order.base, order.tip, order.ticket, order.form])
 
 
+def _titles(world: desk.World, who: threads.Address, repo: str) -> set[str]:
+    saved, previous = world.origins.get(who, ("", ()))
+    present = world.projects.get(who, "") if repo in world.repos.get(who, ()) else ""
+    return {present, saved if repo in previous else ""} - {""}
+
+
+def _known_number(world: desk.World, order: readings.Reading, word: Word, blank: str, number: str) -> bool:
+    if number == blank:
+        return True
+    if word.id not in (blank, older.number(word.project, word.piece, word.what)):
+        return False
+    names = _titles(world, order.writer, order.repo) | _titles(world, order.reader, order.repo)
+    return any(older.number(name, word.piece, word.what) == number for name in names)
+
+
+def _bound(order: readings.Reading, word: Word) -> bool:
+    return bool(
+        order.state in (readings.GO, readings.FIX)
+        and 0 < order.began <= word.at <= order.ended
+        and order.reader == tuple(word.who)
+        and order.tip == word.base
+        and order.repo == word.repo
+        and word.piece == (order.ticket or order.unit)
+        and _evidence(word)
+    )
+
+
+def _report_id(reader: threads.Address, message: str, file: str, at: float, votes: Sequence[tuple[str, str]], one: Finding) -> str:
+    return digest([reader, message, file, at, votes, one])
+
+
+class _LocalClaims(NamedTuple):
+    project: str
+    folder: str
+    claims: dict[tuple[str, str], set[str]]
+    numbers: set[str]
+
+    def reported(self, path: str, word: Word) -> set[str]:
+        claimed: set[str] = set()
+        for spelling in {path, word.path}:
+            claimed.update(self.claims.get((word.weight, f"{spelling}:{word.line} {word.what}"), ()))
+        return claimed
+
+
+def _original_answers(orders: Mapping[tuple[str, str], readings.Reading], local: Mapping[str, _LocalClaims]) -> dict[str, set[tuple[str, str, str | None]]]:
+    from harness_core import review_archive, review_evidence
+
+    titles = defaultdict[str, set[tuple[str, str, str | None]]](set)
+    for row in review_evidence.returned({reader for reader, _ in orders}):
+        turn = review_archive.Turn(*row)
+        if not turn.prompt or not turn.answer or not turn.title or not turn.project or not turn.message or turn.status != "completed":
+            continue
+        order = orders.get((turn.thread, readings.marked(turn.prompt)))
+        if not order or order.target.get("projectId", turn.project) != turn.project:
+            continue
+        votes = [hit.groups() for _, hit in readings.verdict_lines(turn.answer)[1]]
+        if votes != [(order.id, order.state.upper(), order.tip)] or readings.seconds(turn.started) != order.began:
+            continue
+        try:
+            if not turn.bound(order):
+                continue
+            final = json.loads(turn.final)
+            at = readings.seconds(final["createdAt"])
+            if (final["id"], final["threadId"], final["runId"], final["role"], final["streaming"]) != (turn.message, turn.thread, turn.run, "assistant", False):
+                continue
+        except KeyError, TypeError, ValueError:
+            continue
+        if not order.began <= at <= min(order.ended, readings.seconds(turn.ended)):
+            continue
+        claims = local.get(order.id) if order.writer[0] == order.reader[0] else None
+        folder = ""
+        if claims and claims.project:
+            if claims.project != turn.project:
+                continue
+            folder = review_evidence._local(turn.prompt, order.tip, claims.folder)  # pyright: ignore[reportPrivateUsage]
+        title = threads.one_line(turn.title, 80)
+        for one in older_read.parse(turn.answer, reading=order).faults:
+            if one.piece is None:
+                continue
+            key = _report_id(order.reader, turn.message, "", at, [(order.id, order.tip)], one)
+            path = review_evidence.relative(one.path, (turn.root, turn.folder, folder)) if claims else one.path
+            titles[key].add((turn.project, title, path))
+    return titles
+
+
+def _restore_receipts(
+    state: Path,
+    world: desk.World,
+    orders: Mapping[int, readings.Reading],
+    placed: list[Word],
+    reports: Sequence[tuple[str, str]],
+    receipts: Row | None,
+    now: float,
+) -> set[int]:
+    from harness_core import review_evidence
+
+    if not orders:
+        return set()
+    local = _recorded(state, world, orders)
+    saved: Row = older.kept(state, "read")["read"].get("said", {}) if receipts is None else receipts
+    legacy = {key: at for key, at in saved.items() if ":" not in key and now - at < KEPT_S}
+    missing: dict[int, tuple[str, str]] = {}
+    for n, order in orders.items():
+        word = placed[n]
+        blank = older.number("", word.piece, word.what)
+        accepted = ""
+        if order.writer[0] == world.here:
+            record = local.get(order.id)
+            if not record:
+                continue
+            path = reports[n][1]
+            claims = record.reported(path, word)
+            if len(claims) > 1:
+                continue
+            number = next(iter(claims), "")
+            if number and _known_number(world, order, word, blank, number):
+                if path == word.path:
+                    placed[n] = word._replace(id=number)
+                    continue
+                accepted = number
+        if order.reader[0] != world.here or report_key(word.id, word.who, word.base, word.piece, word.group) in legacy:
+            continue
+        if accepted or legacy and (word.id == blank or report_key(blank, word.who, word.base, word.piece, word.group) in legacy):
+            missing[n] = blank, accepted
+    if not missing:
+        return set()
+    try:
+        titles = _original_answers({(orders[n].reader[1], orders[n].id): orders[n] for n in missing}, local)
+        if not titles:
+            return set()
+        projects = review_evidence.projects_here(state)
+    except readings.broken():
+        return set(missing)
+    retry: set[int] = set()
+    for n, (blank, accepted) in missing.items():
+        key, source = reports[n]
+        names = titles.get(key)
+        if not names or len(names) != 1:
+            continue
+        word = placed[n]
+        project, name, path = next(iter(names))
+        named = older.number(name, word.piece, word.what)
+        if word.id not in (blank, named):
+            continue
+        order = orders[n]
+        if order.writer[0] == world.here:
+            record = local[order.id]
+            if path != word.path or record.reported(source, word) != record.numbers & {blank, named}:
+                continue
+        number = named if word.id == blank else blank
+        if accepted != number and legacy.get(report_key(number, word.who, word.base, word.piece, word.group), 0) < word.at:
+            continue
+        if (project, word.repo) in projects:
+            placed[n] = word._replace(id=number)
+        else:
+            retry.add(n)
+    return retry
+
+
+def _recorded(state: Path, world: desk.World, orders: Mapping[int, readings.Reading]) -> dict[str, _LocalClaims]:
+    wanted = {order.id: order for order in orders.values() if order.writer[0] == world.here}
+    if not wanted:
+        return {}
+    active: dict[str, _LocalClaims] = {}
+    with migration_view.opened(readings.store(state)) as db:
+        if not db or db.execute("SELECT count(*) FROM sqlite_schema WHERE name IN ('reading_findings','reading_hands')").fetchone()[0] != 2:
+            return {}
+        query = f"""SELECT r.id, f.weight, f.what, f.number, h.about ->> '$.project', h.about ->> '$.piece.folder',
+                           r.thread, r.reader, r.repo, r.base, r.tip, r.began, r.ended, r.state,
+                           r.unit, r.lead, coalesce(h.about ->> '$.ticket', ''), {readings.FORM_SQL}
+                      FROM json_each(?) k CROSS JOIN readings r ON r.id=k.value
+                      CROSS JOIN reading_hands h ON h.thread=r.thread AND h.tip=r.tip
+                      LEFT JOIN reading_findings f ON f.reading=r.id AND f.at=r.ended AND f.repo=r.repo AND f.tip=r.tip AND f.writer=r.thread AND f.reader=r.reader
+                     WHERE NOT r.halted AND json_valid(h.about) AND h.unit=r.unit AND h.lead=r.lead AND h.about ->> '$.piece.repo'=r.repo
+                       AND h.about ->> '$.piece.base'=r.base AND h.about ->> '$.piece.tip'=r.tip"""
+        for id_, weight, what, number, project, folder, *fields in db.execute(query, (json.dumps(list(wanted)),)):
+            order = wanted[id_]
+            if fields == [
+                order.writer[1],
+                neighbours_list.join(order.reader),
+                order.repo,
+                order.base,
+                order.tip,
+                order.began,
+                order.ended,
+                order.state,
+                order.unit,
+                neighbours_list.join(order.lead),
+                order.ticket,
+                order.form,
+            ]:
+                if id_ not in active:
+                    active[id_] = _LocalClaims(project or "", folder or "", {}, set())
+                if number:
+                    active[id_].claims.setdefault((weight, what), set()).add(number)
+                    active[id_].numbers.add(number)
+    return active
+
+
 def _pending_reports(
     state: Path,
     pending: Row,
@@ -199,10 +471,13 @@ def _pending_reports(
     orders: Mapping[tuple[str, str], readings.Reading],
     copies: Counter[tuple[str, str]],
     linked: Mapping[str, older_linked.CollectionOrder],
+    receipts: Row | None,
+    now: float,
 ) -> list[Word]:
-    keys: list[str] = []
+    reports: list[tuple[str, str]] = []
     rows: list[tuple[Word, Finding, list[str]]] = []
     projects: dict[Path, str | None] = {}
+    same_day: dict[int, readings.Reading] = {}
     deferred: defaultdict[str, list[Finding]] = defaultdict(list)
     for report in pending.values():
         if source := report.get("source"):
@@ -248,15 +523,26 @@ def _pending_reports(
         if configured is None or configured and order.ticket and order.ticket.partition("-")[0] != configured:
             continue
         seen = order.tip if one.piece is not None else order.base
+        project = report.get("project", "")
+        if one.piece is not None and not project:
+            names = _titles(world, order.reader, order.repo)
+            if len(names) == 1:
+                project = names.pop()
         word = _word(one, report["at"], seen, report["by"], who)._replace(
-            piece=piece_of(one, order), project=report["project"], group=report["group"], cause=report["cause"], ticket=report["ticket"], told=True
+            piece=piece_of(one, order), project=project, group=report["group"], cause=report["cause"], ticket=report["ticket"], told=True
         )
-        keys.append(key)
+        if one.piece is not None and configured:
+            same_day[len(rows)] = order
+        reports.append((key, one.path))
         rows.append((word, one, [order.repo]))
     found: list[Word] = []
     placed = _placed(rows, repos, verified=projects)
+    bound = {n: order for n, order in same_day.items() if order.writer not in world.queue_held and _bound(order, placed[n])}
+    retry = _restore_receipts(state, world, bound, placed, reports, receipts, now)
     current = older.repositories(state) if placed else {}
-    for key, word in zip(keys, placed, strict=True):
+    for n, ((key, _), word) in enumerate(zip(reports, placed, strict=True)):
+        if n in retry:
+            continue
         if word.repo == pending[key]["repo"] and current.get(word.repo) == repos[word.repo]:
             found.append(word)
             del pending[key]
@@ -264,8 +550,10 @@ def _pending_reports(
 
 
 def take(
-    state: Path, world: desk.World, texts: Sequence[Said], now: float, *, automatic: bool = False, pending: Row | None = None
+    state: Path, world: desk.World, texts: Sequence[Said], now: float, *, automatic: bool = False, pending: Row | None = None, receipts: Row | None = None
 ) -> tuple[list[Word], list[tuple[Said, str]]]:
+    from harness_core import older_linked
+
     if not texts and not pending:
         return [], []
     pending = {} if pending is None else pending
@@ -347,7 +635,7 @@ def take(
                 vote = votes[0] if len(votes) == 1 else ("", "")
                 if not votes and reading and one.base and reading.base == one.base and by_base[reader, one.base] == 1:
                     vote = reading.id, reading.tip
-                key = digest([said.reader, said.id, said.file, said.at, votes, one])
+                key = _report_id(said.reader, said.id, said.file, said.at, votes, one)
                 item: Row = {
                     "id": vote[0],
                     "tip": vote[1],
@@ -380,7 +668,7 @@ def take(
                 told=any(id_ in asked for id_, _ in votes),
             )
             rows.append((word, one, [work.repo] if work and work.repo in repos else options))
-    return _placed(rows, repos) + _pending_reports(state, pending, world, original, orders, copies, linked), wrong
+    return _placed(rows, repos) + _pending_reports(state, pending, world, original, orders, copies, linked, receipts, now), wrong
 
 
 def _placed(
@@ -431,29 +719,30 @@ def _placed(
     for n, (word, one, options) in enumerate(rows):
         only = options[0] if len(options) == 1 else ""
         exact, repo, path, place, base = found.get(n) or (False, "" if word.path else only, word.path, "", word.base)
-        if one.piece is not None:
-            id_ = older.number(word.project, word.piece, word.what)
-        else:
-            id_ = older.number(repo, path, place or word.line, word.what)
         root = repos.get(repo)
         home = root or repos.get(only)
         if home and home not in projects:
             projects[home] = (verified[home] or "") if verified is not None else older.project(home)
         said = projects[home] if home else ""
         checked = base if exact and older_git.COMMIT.fullmatch(word.base) and base.startswith(word.base) and repository.OID.fullmatch(base) else ""
-        words_.append(
-            word._replace(
-                id=id_,
-                repo=repo,
-                name=root.name if root else "",
-                path=path,
-                place=place,
-                base=base,
-                checked_base=checked,
-                abbreviation=word.base if checked and word.base != checked else "",
-                project=said or word.project,
-            )
+        placed = word._replace(
+            repo=repo,
+            name=root.name if root else "",
+            path=path,
+            place=place,
+            base=base,
+            checked_base=checked,
+            abbreviation=word.base if checked and word.base != checked else "",
+            project=said or word.project,
         )
+        if one.piece is not None:
+            number = older.number(word.project, word.piece, word.what)
+        else:
+            number = older.number(repo, path, place or word.line, word.what)
+        words_.append(placed._replace(id=number))
+    if len({bool(word.project) for word, one, _ in rows if one.piece is not None}) > 1:
+        for n, (number, _) in _identities(words_).items():
+            words_[n] = words_[n]._replace(id=number)
     return words_
 
 
