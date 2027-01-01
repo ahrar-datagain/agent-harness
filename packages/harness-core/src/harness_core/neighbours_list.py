@@ -1014,11 +1014,14 @@ def notice_folder(db: Any, machine: str, thread: str) -> str:
     return "" if why else report["threads"].get(thread, {}).get("folder", "")
 
 
+type Competition = Callable[[set[str]], tuple[set[Address], str]]
+
+
 def first_authors(
     db: sqlite3.Connection,
     wanted: Collection[Address],
     moves: Mapping[Address, Address],
-    on_branch: Callable[[set[str]], set[str]],
+    on_branch: Callable[[set[str], Competition], set[str]],
     *,
     covered: set[Address],
     version: int,
@@ -1034,7 +1037,23 @@ def first_authors(
                 if owner not in covered and not _known(REPOSITORY, raw)[1]:
                     covered.add(owner)
                 candidates.update(keys)
-        if not candidates or not (matches := on_branch(candidates)):
+
+        def competition(keys: set[str]) -> tuple[set[Address], str]:
+            shared = {who for k in keys if len(authors.by_key[k]) > 1 for _, who, _ in authors.by_key[k]}
+            if not shared:
+                return set(), ""
+            times: defaultdict[bytes, set[float]] = defaultdict(set)
+            writers: set[Address] = set()
+            for k in candidates:
+                if len(sources := authors.by_key[k]) > 1:
+                    for when, who, raw in sources:
+                        writers.add(who)
+                        times[raw].add(when)
+            reports = sorted((hashlib.sha256(raw).hexdigest(), sorted(when)) for raw, when in times.items())
+            owners = {who: threads.follow(moves, who) for who in writers}
+            return {owners[who] for who in shared}, digest((reports, sorted(owners.items())))
+
+        if not candidates or not (matches := on_branch(candidates, competition)):
             return {}
         first: dict[str, Address] = {}
         for key in matches:

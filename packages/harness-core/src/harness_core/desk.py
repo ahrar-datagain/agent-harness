@@ -3461,45 +3461,150 @@ def _unpublished(repo: Path) -> set[str]:
     return {one.key for one in own_changes.commits(repo, ["HEAD"], told).values()}
 
 
-def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
-    found, done = glimpse(state, threads.machine()), _Shown()
-    with migration_view.opened(store(state), HOOK_S) as db:
-        told = {row[0] for row in db.execute("SELECT what FROM desk_told WHERE thread = ?", (thread,))} if db else set[str]()
-    asks = [
-        x
-        for x in _warnings(found, thread)
-        if f"dont:{x.id}" not in told and (begins or f"looked:{x.id}" not in told) and (found.here, thread) not in (x.sender, found.now(x.lead))
-    ]
-    if not asks:
-        return ""
+def _branch_owners(found: World, asks: list[Ask]) -> dict[Ask, frozenset[Address]]:
     from harness_core import leading
 
-    known = {who: unit_of(title) for who, (title, _) in found.titles.items() if not leading.reads(who, title)}
-    whose = dict[str, set[Address]]()
-    for x in asks:
-        if x.unit.casefold() in ROLES:
-            whose[x.id] = {found.now(x.sender)}
-            continue
-        near = {*found.repos.get(found.now(x.sender), ()), *found.repos.get(found.now(x.lead), ())}
-        whose[x.id] = {who for who, unit in known.items() if unit == x.unit and near & {*found.repos.get(who, ())}}
-        if not whose[x.id] and known.get(found.now(x.sender)) != x.unit:
-            whose[x.id] = {found.now(x.lead)}
-    if not (asks := [x for x in asks if whose[x.id]]):
+    units = {x.unit: set[Address]() for x in asks if x.unit.casefold() not in ROLES}
+    if units:
+        for who, (title, _) in found.titles.items():
+            if (unit := unit_of(title)) in units and not leading.reads(who, title):
+                units[unit].add(who)
+
+    @cache
+    def members(unit: str, near: frozenset[str]) -> frozenset[Address]:
+        return frozenset(who for who in units[unit] if not near.isdisjoint(found.repos.get(who, ())))
+
+    @cache
+    def owners(unit: str, sender: Address, lead: Address) -> frozenset[Address]:
+        if unit.casefold() in ROLES:
+            return frozenset((sender,))
+        near = frozenset(found.repos.get(sender, ())).union(found.repos.get(lead, ()))
+        group = members(unit, near)
+        return group if group or sender in units[unit] else frozenset((lead,))
+
+    return {x: owners(x.unit, found.now(x.sender), found.now(x.lead)) for x in asks}
+
+
+def _open_branch_warnings(db: sqlite3.Connection, found: World, thread: str, asks: list[Ask]) -> list[Ask]:
+    query = """SELECT j.value, a.thread, a.at, a.unit FROM json_each(?) j
+               LEFT JOIN desk_asks a ON a.id = j.value AND a.kind = ? AND a.over = 0
+               LEFT JOIN desk_told t ON t.thread = ? AND t.what = 'dont:' || j.value
+               WHERE t.what IS NULL"""
+    active = {i: (who, at, unit) for i, who, at, unit in db.execute(query, (json.dumps([x.id for x in asks]), DONT, thread))}
+    receipts = {objection(x.sender, x.id, x.at) for x in asks}
+    questions = {name.rpartition(":")[0] for name in receipts}
+    current = World(found.here, marks={q: found.marks[q] for q in questions if q in found.marks})
+    keys = receipts | set(active)
+    marks = """SELECT what, seen, over FROM json_each(?) j CROSS JOIN desk_marks m ON m.what = j.value"""
+    evidence = {name: (seen, over, "", 0.0) for name, seen, over in db.execute(marks, (json.dumps(list(keys)),))}
+    staged = {prefix + q for q in questions for prefix in ("!local:", "!peer:")}
+    saved = """SELECT name, at, said FROM json_each(?) j CROSS JOIN kept k ON k.name = j.value"""
+    for name, at, value in db.execute(saved, (json.dumps(list(receipts | staged)),)):
+        if name in staged:
+            current.marks[name] = Mark(at, 0, value, 0)
+        elif value == "1":
+            evidence.setdefault(name, (at, at, "", at))
+    _add(current, found.here, {"marks": evidence}, 0)
+    return [x for x in asks if x.id in active and (x.sender[0] != found.here or active[x.id] == (x.sender[1], x.at, x.unit)) and not _resolved(current, x)]
+
+
+def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
+    found = glimpse(state, threads.machine())
+    with migration_view.opened(store(state), HOOK_S) as db:
+        told = {row[0] for row in db.execute("SELECT what FROM desk_told WHERE thread = ?", (thread,))} if db else set[str]()
+    asks = [x for x in _warnings(found, thread) if f"dont:{x.id}" not in told and (found.here, thread) not in (x.sender, found.now(x.lead))]
+    if not asks:
         return ""
+    from harness_core import neighbours_list
+
+    whose = _branch_owners(found, asks)
+    scopes = {group: neighbours_list.digest(sorted(group)) for group in set(whose.values())}
+    proofs = {x: f"branch:{x.id}:" + neighbours_list.digest((x.sender, x.at, x.unit, x.lead, scopes[group])) for x, group in whose.items() if group}
+    ids = {x.id for x in asks}
+    previous = {name for name in told if name.startswith("branch:") and name.split(":", 2)[1] in ids}
+    asks = [x for x in proofs if begins or proofs[x] not in previous]
+    keep = set[str]() if begins else previous.intersection(proofs.values())
+    if not asks and keep == previous:
+        return ""
+
+    confirmed: set[str] = set()
+    try:
+        if not asks:
+            return ""
+        hits, misses = _branch_matches(state, found, thread, {x: whose[x] for x in asks}, proofs, previous - keep if not begins else set())
+        asks = [x for x in asks if whose[x] in hits or whose[x] in misses]
+        if not asks:
+            return ""
+        with migration_view.opened(store(state), HOOK_S) as local:
+            if local is None:
+                if told or store(state).is_file():
+                    return ""
+            else:
+                with local:
+                    local.execute("BEGIN")
+                    asks = _open_branch_warnings(local, found, thread, asks)
+        confirmed = {name for x in asks if whose[x] in misses for name in (proofs[x] + misses[whose[x]], f"looked:{x.id}")}
+    finally:
+        expired, new = previous - keep - confirmed, confirmed - told
+        if expired or new:
+            with writing(state, HOOK_S) as db:
+                if expired:
+                    db.execute("DELETE FROM desk_told WHERE thread = ? AND what IN (SELECT value FROM json_each(?))", (thread, json.dumps(list(expired))))
+                if new:
+                    _tell(db, [(thread, name) for name in new], now)
+
+    said, names = _fits(
+        [
+            (
+                f"dont:{x.id}",
+                f'Your branch has commits of {x.unit}, and since {since(now - x.when)} somebody says: "{x.text}" Ask your lead how to go on (`harness desk`, {x.id}).',
+            )
+            for x in asks
+            if whose[x] in hits
+        ],
+        room,
+    )
+    text = "\n".join(said)
+    done = _Shown()
+    done.tell(thread, names)
+    done.write(state, now, HOOK_S, text)
+    return text
+
+
+def _branch_matches(
+    state: Path,
+    found: World,
+    thread: str,
+    whose: dict[Ask, frozenset[Address]],
+    proofs: dict[Ask, str],
+    previous: set[str],
+) -> tuple[set[frozenset[Address]], dict[frozenset[Address], str]]:
     from harness_core import neighbours_list, own_changes, parity, radar
 
     with neighbours.opened(state, HOOK_S) as db:
         if db is None:
-            return ""
+            return set(), {}
         version = db.execute("PRAGMA data_version").fetchone()
         folder = neighbours_list.notice_folder(db, found.here, thread)
         if not folder or not Path(folder).is_dir():
-            return ""
-        wanted = {who for x in asks for who in whose[x.id]}
+            return set(), {}
+        groups = set(whose.values())
+        wanted = {who for group in groups for who in group}
         complete = False
+        rivals: set[Address] = set()
+        stamp = ""
 
-        def on_branch(candidates: set[str]) -> set[str]:
-            nonlocal complete
+        def on_branch(candidates: set[str], competition: neighbours_list.Competition) -> set[str]:
+            nonlocal complete, rivals, stamp
+            if previous:
+                missing = {group for group in groups if group.isdisjoint(covered)}
+                contested = {name.rpartition(":")[0] for name in previous}
+                due = {proofs[x] for x, group in whose.items() if group not in missing}
+                if due and due <= contested:
+                    rivals, stamp = competition(candidates)
+                    if stamp and all(f"{proof}:{stamp}" in previous for proof in due):
+                        complete = True
+                        return set()
             matches: set[str] = set()
 
             def check(repo: Path) -> None:
@@ -3511,26 +3616,14 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
                 repos = inside.get(Path(folder), [])
                 _, unread = parity.apart((repo for repo, _ in repos), check)
             complete = bool(repos) and not (closed or unread)
+            rivals, stamp = competition(matches)
             return matches
 
         covered: set[Address] = set()
         first = neighbours_list.first_authors(db, wanted, found.moves, on_branch, covered=covered, version=version[0])
         if first is None or version != db.execute("PRAGMA data_version").fetchone():
-            return ""
+            return set(), {}
     made = set(first.values())
-    said, names = _fits(
-        [
-            (
-                f"dont:{x.id}",
-                f'Your branch has commits of {x.unit}, and since {since(now - x.when)} somebody says: "{x.text}" Ask your lead how to go on (`harness desk`, {x.id}).',
-            )
-            for x in asks
-            if made & whose[x.id]
-        ],
-        room,
-    )
-    looked = {f"looked:{x.id}" for x in asks if complete and whose[x.id] <= covered and not made & whose[x.id]} - told
-    done.tell(thread, [*names, *looked])
-    with suppress(sqlite3.Error, OSError, HarnessError):
-        done.write(state, now, HOOK_S, "\n".join(said))
-    return "\n".join(said)
+    hits = {group for group in groups if not group.isdisjoint(made)}
+    misses = {group: "" if group.isdisjoint(rivals) else ":" + stamp for group in groups - hits if complete and group <= covered}
+    return hits, misses
