@@ -1,7 +1,8 @@
+import json
 import re
 import time
 from collections import Counter, defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Final
@@ -65,8 +66,9 @@ def look(state: Path, world: desk.World, now: float) -> None:
         live = named(state, world, now)
         tickets: dict[str, str] = {}
         had = older.over(state, world, live["of"], now, tickets=tickets)
-        new = _fresh(read, [*found, *collected], now, tickets)
         with migration_view.writing(state, older.store(state), 1) as db:
+            retained = migration_view.kept(db, "out") if any(word.piece and word.verified for word in found) else {}
+            new = _fresh(read, [*found, *collected], now, tickets, retained)
             older.stage(db, now, new, tickets, had)
             neighbours_list.keep(db, now, read=read, live=live)
         older_linked.delivered(state, delivered)
@@ -95,12 +97,78 @@ def report_key(number: str, who: Sequence[str], base: str, piece: str = "", grou
     return digest([kind, number, piece, who, base, group])
 
 
-def _fresh(read: Row, found: Collection[Word], now: float, tickets: Mapping[str, str] | None = None) -> list[Word]:
+def _evidence(word: Word) -> str:
+    if (
+        word.kind == FOUND
+        and word.verified
+        and word.project
+        and word.piece
+        and word.piece != older.NAMELESS
+        and word.what
+        and word.path
+        and word.line > 0
+        and word.at > 0
+        and len(word.who) == 2
+        and all(word.who)
+        and all(not threads.TICKET.fullmatch(key) or key.partition("-")[0] == word.project for key in (word.piece, word.ticket))
+    ):
+        return digest(word._replace(id=""))
+    return ""
+
+
+def _previous(wanted: Mapping[str, list[int]], known: Row, retained: Row, now: float) -> dict[str, set[str]]:
+    prior = defaultdict[str, set[str]](set)
+    for key in known:
+        proof, sep, number = key.partition(":")
+        if sep and proof in wanted and re.fullmatch("[0-9a-f]{8}", number):
+            prior[proof].add(number)
+    for source, old in older.told(retained).items():
+        if old.piece and (proof := _evidence(old)) in wanted and source == older.source(old) and re.fullmatch("[0-9a-f]{8}", old.id):
+            prior[proof].add(old.id)
+            known.setdefault(f"{proof}:{old.id}", now)
+    return prior
+
+
+def _identities(words: Sequence[Word], *, known: Row | None = None, retained: Row | None = None, now: float = 0) -> dict[int, tuple[str, str]]:
+    groups = defaultdict[str, list[int]](list)
+    for n, word in enumerate(words):
+        if word.piece and (proof := _evidence(word)):
+            groups[proof].append(n)
+    prior = _previous(groups, known, retained or {}, now) if groups and known is not None else {}
+    result: dict[int, tuple[str, str]] = {}
+    for proof, indices in groups.items():
+        first = words[indices[0]]
+        key = older.number(first.project, first.piece, first.what)
+        aliases = {older.number("", first.piece, first.what), key}
+        seen = prior.get(proof, set())
+        numbers = {words[n].id for n in indices}
+        named = (numbers | seen) - aliases
+        preferred = ""
+        if len(named) <= 1:
+            if not seen:
+                preferred = next(iter(named), key if len(numbers) > 1 else "")
+            elif len(seen) == 1:
+                preferred = next(iter(seen))
+            elif seen & named:
+                preferred = next(iter(named))
+        for n in indices:
+            number = preferred or words[n].id
+            result[n] = number, f"{proof}:{number}"
+    return result
+
+
+def _fresh(read: Row, found: Sequence[Word], now: float, tickets: Mapping[str, str] | None = None, retained: Row | None = None) -> list[Word]:
     known: Row = {key: at for key, at in read.get("said", {}).items() if now - at < KEPT_S}
     read["said"] = known
+    identities = _identities(found, known=known, retained=retained, now=now)
     new: list[Word] = []
-    for word in found:
-        if tickets and not word.verified and older.repaired(word, tickets):
+    for n, word in enumerate(found):
+        if n in identities:
+            number, key = identities[n]
+            word = word._replace(id=number)
+            if report_key(number, word.who, word.base, word.piece, word.group, word.kind) in known:
+                continue
+        elif tickets and not word.verified and older.repaired(word, tickets):
             key = older.observation(word)
         else:
             key = report_key(word.id, word.who, word.base, word.piece, word.group, word.kind)
@@ -191,6 +259,72 @@ def _original(order: readings.Reading) -> str:
     return digest([order.id, order.writer, order.reader, order.unit, order.repo, order.base, order.tip, order.ticket, order.form])
 
 
+def _titles(world: desk.World, who: threads.Address, repo: str) -> set[str]:
+    saved, previous = world.origins.get(who, ("", ()))
+    present = world.projects.get(who, "") if repo in world.repos.get(who, ()) else ""
+    return {present, saved if repo in previous else ""} - {""}
+
+
+def _recorded(state: Path, world: desk.World, orders: Mapping[int, readings.Reading], placed: list[Word]) -> None:
+    wanted: dict[str, readings.Reading] = {}
+    entries: dict[int, tuple[str, str, str]] = {}
+    for n, order in orders.items():
+        word = placed[n]
+        if (
+            order.writer[0] == world.here
+            and order.state in (readings.GO, readings.FIX)
+            and 0 < order.began <= word.at <= order.ended
+            and order.reader == tuple(word.who)
+            and order.tip == word.base
+            and order.repo == word.repo
+            and word.piece == (order.ticket or order.unit)
+            and _evidence(word)
+        ):
+            wanted[order.id] = order
+            entries[n] = order.id, word.weight, f"{word.path}:{word.line} {word.what}"
+    if not wanted:
+        return
+    claims = defaultdict[tuple[str, str, str], set[str]](set)
+    with migration_view.opened(readings.store(state)) as db:
+        if not db or db.execute("SELECT count(*) FROM sqlite_schema WHERE name IN ('reading_findings','reading_hands')").fetchone()[0] != 2:
+            return
+        query = f"""SELECT r.id, f.weight, f.what, f.number, r.thread, r.reader, r.repo, r.base, r.tip, r.began, r.ended, r.state,
+                           r.unit, r.lead, coalesce(h.about ->> '$.ticket', ''), {readings.FORM_SQL}
+                      FROM json_each(?) k CROSS JOIN readings r ON r.id=k.value
+                      CROSS JOIN reading_hands h ON h.thread=r.thread AND h.tip=r.tip
+                      CROSS JOIN reading_findings f ON f.reading=r.id AND f.at=r.ended
+                     WHERE NOT r.halted AND f.repo=r.repo AND f.tip=r.tip AND f.writer=r.thread AND f.reader=r.reader
+                       AND json_valid(h.about) AND h.unit=r.unit AND h.lead=r.lead AND h.about ->> '$.piece.repo'=r.repo
+                       AND h.about ->> '$.piece.base'=r.base AND h.about ->> '$.piece.tip'=r.tip"""
+        for id_, weight, what, number, *fields in db.execute(query, (json.dumps(list(wanted)),)):
+            order = wanted[id_]
+            if fields == [
+                order.writer[1],
+                neighbours_list.join(order.reader),
+                order.repo,
+                order.base,
+                order.tip,
+                order.began,
+                order.ended,
+                order.state,
+                order.unit,
+                neighbours_list.join(order.lead),
+                order.ticket,
+                order.form,
+            ]:
+                claims[id_, weight, what].add(number)
+    for n, entry in entries.items():
+        if len(claims[entry]) != 1:
+            continue
+        word, order = placed[n], orders[n]
+        number = next(iter(claims[entry]))
+        names = {""}
+        if word.id == older.number(word.project, word.piece, word.what):
+            names |= _titles(world, order.writer, order.repo) | _titles(world, order.reader, order.repo)
+        if any(older.number(name, word.piece, word.what) == number for name in names):
+            placed[n] = word._replace(id=number)
+
+
 def _pending_reports(
     state: Path,
     pending: Row,
@@ -203,6 +337,7 @@ def _pending_reports(
     keys: list[str] = []
     rows: list[tuple[Word, Finding, list[str]]] = []
     projects: dict[Path, str | None] = {}
+    same_day: dict[int, readings.Reading] = {}
     deferred: defaultdict[str, list[Finding]] = defaultdict(list)
     for report in pending.values():
         if source := report.get("source"):
@@ -248,13 +383,21 @@ def _pending_reports(
         if configured is None or configured and order.ticket and order.ticket.partition("-")[0] != configured:
             continue
         seen = order.tip if one.piece is not None else order.base
+        project = report.get("project", "")
+        if one.piece is not None and not project:
+            names = _titles(world, order.reader, order.repo)
+            if len(names) == 1:
+                project = names.pop()
         word = _word(one, report["at"], seen, report["by"], who)._replace(
-            piece=piece_of(one, order), project=report["project"], group=report["group"], cause=report["cause"], ticket=report["ticket"], told=True
+            piece=piece_of(one, order), project=project, group=report["group"], cause=report["cause"], ticket=report["ticket"], told=True
         )
+        if one.piece is not None and configured:
+            same_day[len(rows)] = order
         keys.append(key)
         rows.append((word, one, [order.repo]))
     found: list[Word] = []
     placed = _placed(rows, repos, verified=projects)
+    _recorded(state, world, same_day, placed)
     current = older.repositories(state) if placed else {}
     for key, word in zip(keys, placed, strict=True):
         if word.repo == pending[key]["repo"] and current.get(word.repo) == repos[word.repo]:
@@ -431,29 +574,33 @@ def _placed(
     for n, (word, one, options) in enumerate(rows):
         only = options[0] if len(options) == 1 else ""
         exact, repo, path, place, base = found.get(n) or (False, "" if word.path else only, word.path, "", word.base)
-        if one.piece is not None:
-            id_ = older.number(word.project, word.piece, word.what)
-        else:
-            id_ = older.number(repo, path, place or word.line, word.what)
         root = repos.get(repo)
         home = root or repos.get(only)
         if home and home not in projects:
             projects[home] = (verified[home] or "") if verified is not None else older.project(home)
         said = projects[home] if home else ""
         checked = base if exact and older_git.COMMIT.fullmatch(word.base) and base.startswith(word.base) and repository.OID.fullmatch(base) else ""
-        words_.append(
-            word._replace(
-                id=id_,
-                repo=repo,
-                name=root.name if root else "",
-                path=path,
-                place=place,
-                base=base,
-                checked_base=checked,
-                abbreviation=word.base if checked and word.base != checked else "",
-                project=said or word.project,
-            )
+        placed = word._replace(
+            repo=repo,
+            name=root.name if root else "",
+            path=path,
+            place=place,
+            base=base,
+            checked_base=checked,
+            abbreviation=word.base if checked and word.base != checked else "",
+            project=said or word.project,
         )
+        if one.piece is not None:
+            project = word.project
+            if not project and only and _evidence(placed):
+                project = said
+            number = older.number(project, word.piece, word.what)
+        else:
+            number = older.number(repo, path, place or word.line, word.what)
+        words_.append(placed._replace(id=number))
+    if len({bool(word.project) for word, one, _ in rows if one.piece is not None}) > 1:
+        for n, (number, _) in _identities(words_).items():
+            words_[n] = words_[n]._replace(id=number)
     return words_
 
 
