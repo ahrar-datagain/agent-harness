@@ -195,7 +195,7 @@ def _after(theirs: Row, rows: Sequence[Sequence[Any]]) -> Row:
 
 
 def _take(db: Any, theirs: Row, rows: object, here: str, now: float) -> bool:
-    from harness_core.neighbours_list import forget_authors, keep_objections
+    from harness_core.neighbours_list import keep_objections
 
     known = dict(db.execute("SELECT id, heard FROM machines"))
     ask = "SELECT id, name FROM lines WHERE id <> '' AND instr(problem, ?) = 0"
@@ -216,8 +216,7 @@ def _take(db: Any, theirs: Row, rows: object, here: str, now: float) -> bool:
     old = "SELECT id FROM machines WHERE heard < ?1 AND id <> ?2"
     previous = f"SELECT machine, at, said FROM parts WHERE name = 'threads' AND machine IN ({old})"
     keep_objections(db, db.execute(previous, (now - FORGET_S, here)).fetchall())
-    if db.execute(f"DELETE FROM parts WHERE machine IN ({old})", (now - FORGET_S, here)).rowcount:
-        forget_authors(db)
+    db.execute(f"DELETE FROM parts WHERE machine IN ({old})", (now - FORGET_S, here))
     db.execute(f"DELETE FROM machines WHERE id IN ({old})", (now - FORGET_S, here))
     return new
 

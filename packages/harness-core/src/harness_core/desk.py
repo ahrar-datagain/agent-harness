@@ -3390,7 +3390,8 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
             complete = bool(repos) and not (closed or unread)
             return matches
 
-        first = neighbours_list.first_authors(db, wanted, found.moves, on_branch)
+        covered: set[Address] = set()
+        first = neighbours_list.first_authors(db, wanted, found.moves, on_branch, covered=covered, version=version[0])
         if first is None or version != db.execute("PRAGMA data_version").fetchone():
             return ""
     made = set(first.values())
@@ -3405,7 +3406,7 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
         ],
         room,
     )
-    looked = {f"looked:{x.id}" for x in asks if complete and not made & whose[x.id]} - told
+    looked = {f"looked:{x.id}" for x in asks if complete and whose[x.id] <= covered and not made & whose[x.id]} - told
     done.tell(thread, [*names, *looked])
     with suppress(sqlite3.Error, OSError, HarnessError):
         done.write(state, now, HOOK_S, "\n".join(said))
