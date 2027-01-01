@@ -1,0 +1,238 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from functools import cached_property
+from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
+
+if TYPE_CHECKING:
+    from ast_grep_py import SgNode
+
+
+class Problem(NamedTuple):
+    operation: str
+    line: int = 0
+
+
+def _changes_binding(node: SgNode) -> bool:
+    match node.kind():
+        case "for_in_statement":
+            return not node.field("kind")
+        case "assignment_expression":
+            left = node.field("left")
+            return not left or left.text() != "module.exports"
+        case "unary_expression":
+            op = node.field("operator")
+            return bool(op and op.kind() == "delete")
+        case "augmented_assignment_expression" | "update_expression":
+            return True
+        case _:
+            return False
+
+
+def _shadows_global(name: str, parent: SgNode, node: SgNode) -> bool:
+    if name in ("Object", "JSON"):
+        return parent.kind() != "member_expression" or parent.field("object") != node
+    if name in ("URL", "process", "__dirname", "require"):
+        if parent.kind() == "variable_declarator" and parent.field("value") == node:
+            return False
+        return parent.kind() not in ("new_expression", "member_expression", "arguments", "call_expression")
+    if name == "Error":
+        return parent.kind() != "new_expression" or parent.field("constructor") != node
+    if name in ("String", "RegExp"):
+        return parent.kind() != "call_expression" or parent.field("function") != node
+    return False
+
+
+def _unwrapped(node: SgNode) -> SgNode:
+    while node.kind() == "parenthesized_expression" and len(node.named_children()) == 1:
+        node = node.named_children()[0]
+    return node
+
+
+def string_input(value: SgNode) -> bool:
+    value = _unwrapped(value)
+    if value.kind() == "string":
+        return True
+    if value.kind() == "binary_expression":
+        left, right, op = value.field("left"), value.field("right"), value.field("operator")
+        if not (left and right and right.kind() == "string" and op and op.text() in ("||", "??")):
+            return False
+        value = left
+    return value.kind() == "member_expression" and bool(re.fullmatch(r"process\.env\.[a-zA-Z_$][\w$]*", value.text()))
+
+
+def _data_use(node: SgNode, proven: set[SgNode]) -> bool:
+    for parent in node.ancestors():
+        if parent in proven:
+            return True
+        kind = parent.kind()
+        if kind == "pair":
+            return parent.field("value") == node
+        if kind in ("expression_statement", "return_statement", "throw_statement", "array", "object"):
+            return True
+        if kind not in ("parenthesized_expression", "binary_expression", "arguments", "template_substitution", "template_string", "member_expression"):
+            return False
+        node = parent
+    return False
+
+
+def _unverified_escape(literal: SgNode, uses: dict[str, list[SgNode]], proven: set[SgNode]) -> SgNode | None:
+    parent = literal.parent()
+    if parent and parent.kind() == "variable_declarator" and parent.field("value") == literal:
+        name = parent.field("name")
+        if not name or name.kind() != "identifier":
+            return literal
+        return next((use for use in uses[name.text()] if use != name and not _data_use(use, proven)), None)
+    return None if _data_use(literal, proven) else literal
+
+
+@dataclass
+class Source:
+    root: SgNode
+    calls: list[SgNode] = field(default_factory=list["SgNode"])
+    constructors: list[SgNode] = field(default_factory=list["SgNode"])
+    mutation: SgNode | None = None
+    shadow: SgNode | None = None
+    constants: dict[str, SgNode] = field(default_factory=dict[str, "SgNode"])
+    ambiguous: set[str] = field(default_factory=set[str])
+    used_outside_test: set[str] = field(default_factory=set[str])
+
+    def identifier(self, node: SgNode) -> None:
+        parent = node.parent()
+        if not parent or node.kind() == "type_identifier" and parent.kind() not in ("class_declaration", "abstract_class_declaration", "class"):
+            return
+        name = node.text()
+        if not self.shadow and _shadows_global(name, parent, node):
+            self.shadow = node
+        if parent.kind() == "variable_declarator" and parent.field("name") == node:
+            declaration = parent.parent()
+            if (
+                declaration
+                and declaration.children()[0].kind() == "const"
+                and (scope := declaration.parent())
+                and scope.kind() in ("program", "statement_block")
+            ):
+                if name not in self.constants:
+                    self.constants[name] = parent
+                    return
+            self.ambiguous.add(name)
+            return
+        if parent.kind() == "member_expression" and (prop := parent.field("property")) and prop.text() == "test":
+            if (call := parent.parent()) and call.kind() == "call_expression" and call.field("function") == parent:
+                return
+        self.used_outside_test.add(name)
+        if parent.kind() not in (
+            "member_expression",
+            "arguments",
+            "binary_expression",
+            "unary_expression",
+            "parenthesized_expression",
+            "template_substitution",
+            "return_statement",
+            "ternary_expression",
+            "pair",
+            "array",
+            "object",
+            "variable_declarator",
+        ):
+            self.ambiguous.add(name)
+
+    def value(self, node: SgNode) -> SgNode:
+        node = _unwrapped(node)
+        if node.kind() != "identifier" or (name := node.text()) in self.ambiguous or not (var := self.constants.get(name)):
+            return node
+        declaration, value = var.parent(), var.field("value")
+        if not declaration or not value or declaration.parent() not in node.ancestors() or var.range().end.index > node.range().start.index:
+            return node
+        value = _unwrapped(value)
+        if value.kind() == "regex" and name in self.used_outside_test:
+            return node
+        return value
+
+    @cached_property
+    def validation(self) -> set[SgNode]:
+        strings: set[SgNode] = set()
+        tests: set[SgNode] = set()
+        for call in reversed(self.calls):
+            fn, args = call.field("function"), call.field("arguments")
+            if not fn or fn.kind() != "member_expression" or not args or args.kind() != "arguments":
+                continue
+            obj, method = fn.field("object"), fn.field("property")
+            if not obj or not method:
+                continue
+            params = [p for p in args.named_children() if p.kind() != "comment"]
+            if method.text() == "test" and len(params) == 1 and self.value(obj).kind() == "regex" and string_input(self.value(params[0])):
+                tests.add(call)
+            elif method.text() == "slice" and len(params) in (1, 2) and all(p.kind() == "number" for p in params) and string_input(self.value(obj)):
+                strings.add(call)
+            elif fn.text() == "JSON.stringify" and len(params) == 1 and (params[0] in strings or string_input(self.value(params[0]))):
+                strings.add(call)
+        proven = tests | strings
+        for obj in self.constructors:
+            parent, ctor, args = obj.parent(), obj.field("constructor"), obj.field("arguments")
+            if not parent or parent.kind() != "throw_statement" or not ctor or ctor.text() != "Error" or not args:
+                continue
+            params = [p for p in args.named_children() if p.kind() != "comment"]
+            if len(params) == 1 and self.message(params[0], strings):
+                proven.add(obj)
+        return proven
+
+    def message(self, node: SgNode, strings: set[SgNode]) -> bool:
+        node = _unwrapped(node)
+        if node.kind() == "template_string":
+            return all(
+                len(parts := part.named_children()) == 1 and self.message(parts[0], strings)
+                for part in node.named_children()
+                if part.kind() == "template_substitution"
+            )
+        if node.kind() == "binary_expression" and (op := node.field("operator")) and op.text() == "+":
+            return all(self.message(part, strings) for part in node.named_children())
+        return node in strings or string_input(self.value(node))
+
+
+def parse(path: Path, text: str) -> Source | Problem:
+    if not text:
+        return Problem("source")
+    if invalid := re.search("[\0\ufffd]", text):
+        return Problem("encoding", text.count("\n", 0, invalid.start()) + 1)
+    try:
+        from ast_grep_py import SgRoot
+
+        language = {".tsx": "tsx", ".ts": "typescript"}.get(path.suffix, "javascript")
+        root = SgRoot(text, language).root()
+    except ImportError:
+        return Problem("parser")
+    source = Source(root)
+    escaped = "\\" in text
+    literals: dict[SgNode, None] = {}
+    uses: dict[str, list[SgNode]] = {}
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        kind, span = node.kind(), node.range()
+        if kind == "ERROR" or span.start.index == span.end.index:
+            return Problem("syntax", span.start.line + 1)
+        if kind in ("with_statement", "decorator"):
+            return Problem("source", span.start.line + 1)
+        if kind == "call_expression":
+            source.calls.append(node)
+        elif kind == "new_expression":
+            source.constructors.append(node)
+        elif kind in ("identifier", "shorthand_property_identifier_pattern", "shorthand_property_identifier", "type_identifier"):
+            source.identifier(node)
+            if escaped:
+                uses.setdefault(node.text(), []).append(node)
+        elif not source.mutation and _changes_binding(node):
+            source.mutation = node
+        children = node.children()
+        if escaped and not children and kind not in ("comment", "regex_pattern") and "\\" in node.text():
+            if kind != "escape_sequence" or not (literal := node.parent()) or literal.kind() not in ("string", "template_string"):
+                return Problem("escape", span.start.line + 1)
+            literals[literal] = None
+        pending.extend(reversed(children))
+    for literal in literals:
+        if unsafe := _unverified_escape(literal, uses, source.validation):
+            return Problem("escape", unsafe.range().start.line + 1)
+    return source
