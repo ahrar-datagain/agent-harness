@@ -276,7 +276,7 @@ class _Asked:
     loose: Mapping[str, Row]
     start: claim_scope.Bound
     refreshed: dict[str, Row] | None = None
-    packed: dict[str, str] = field(default_factory=dict[str, str])
+    packed: Mapping[str, str] = field(default_factory=dict[str, str])
 
     def proof(self, repo: Row, at: str) -> Row:
         return repo.get("proof", {}) if at == str(self.git.parent) else repo.get("members", {}).get(at, {})
@@ -285,11 +285,6 @@ class _Asked:
         return (not repo or _current(self.git, repo)) and self.start == claim_scope.at_entry(self.start)
 
     def collect(self, memory: Memory, kept: Row, now: float, languages: str, loose: Mapping[str, Row]) -> Row:
-        if any(row[-1].startswith("refs/heads/") and self.proof(kept, at).get("head") != row[-1] for at, row in self.start.items()):
-            with suppress(*ERRORS):
-                tips = {tree["worktree"]: tree["HEAD"] for tree in parity.worktrees(self.git.parent) if "HEAD" in tree}
-                if self.start == claim_scope.at_entry(self.start):
-                    self.packed = tips
         found = _repository(memory, self, kept, now, languages)
         if self.unchanged(found):
             return found
@@ -315,6 +310,8 @@ class _Asked:
             prior, tip = entry[-1], proof["tip"]
             if prior.startswith("refs/heads/"):
                 old = self.proof(observed, at)
+                if old and old["head"] not in (prior, proof["head"]):
+                    raise changed
                 prior = old["tip"] if old.get("head") == prior else self.packed.get(at, "")
             if prior != tip:
                 if not repository.OID.fullmatch(prior) or not repository.OID.fullmatch(tip):
@@ -557,6 +554,7 @@ class _Look:
     memory: Memory
     loose: dict[str, Row] = field(default_factory=dict[str, Row])
     entered: claim_scope.Bound = field(default_factory=dict[str, tuple[str, ...]])
+    packed: dict[str, str] = field(default_factory=dict[str, str])
     due: set[str] = field(default_factory=set[str])
     rules: dict[str, Row] = field(default_factory=dict[str, Row])
     failed: dict[str, list[Any]] = field(default_factory=dict[str, list[Any]])
@@ -614,6 +612,12 @@ class _Look:
         previous: dict[str, Row] = kept.get("repos", (0.0, {}))[1]
         self.entered = claim_scope.at_entry(at for git, repo in previous.items() for at in (str(Path(git).parent), *repo.get("members", {})))
         valid = {git: repo for git, repo in previous.items() if _current(Path(git), repo)}
+        self.packed.clear()
+        for at, entry in self.entered.items():
+            if entry[-1].startswith("refs/heads/") and (repo := valid.get(entry[2])):
+                proof = repo["proof"] if entry[2] == f"{at}/.git" else repo.get("members", {}).get(at, {})
+                if proof.get("head") == entry[-1]:
+                    self.packed[at] = proof["tip"]
         for name, (_, saved) in list(kept.items()):
             if name.startswith("folder:") and any(
                 git not in valid or not neighbours_identity.registered(Path(one), Path(git)) for one, git in saved["checkouts"]
@@ -664,7 +668,7 @@ class _Look:
         requests: dict[str, _Asked] = {}
         for git, theirs in of_git.items():
             start = {at: self.entered[at] for at in (*theirs, str(Path(git).parent)) if at in self.entered}
-            requests[git] = _Asked(Path(git), theirs, [*lines[git]], told, open_, self.loose, start)
+            requests[git] = _Asked(Path(git), theirs, [*lines[git]], told, open_, self.loose, start, packed=self.packed)
 
         def remember(git: str, repo: Row) -> None:
             repos[git] = repo
@@ -1004,13 +1008,17 @@ class _Look:
                 of[ws] = _quiet(self.config, ws)
             return of[ws]
 
+        wanted = self.wanted(who, kept)
+        old = {at for at in wanted if not 0 <= self.now - kept.get(f"settings:{at}", (0.0, 0))[0] < RARELY_S}
+        off = {at for at in wanted if (quiet(at) if at in old else settings[at]["quiet"])}
+        if len(wanted) > 1:
+            with self.step():
+                self.enter({at for at in wanted - off if at not in self.packed and os.path.isfile(f"{at}/.git")})
         with ThreadPoolExecutor(4) as pool:
-            for some in batched(sorted(self.wanted(who, kept)), 16):
+            for some in batched(sorted(wanted), 16):
                 new: dict[str, object] = {}
-                old = {at for at in some if not 0 <= self.now - kept.get(f"settings:{at}", (0.0, 0))[0] < RARELY_S}
-                off = {at for at in some if (quiet(at) if at in old else settings[at]["quiet"])}
 
-                def one_of_them(at: str, off: Collection[str] = off) -> Row:
+                def one_of_them(at: str) -> Row:
                     if at in off:
                         self.failed.pop(f"{at}/", None)
                         return {"checkouts": [], "links": [], "loose": {}, "read": []}
@@ -1061,6 +1069,27 @@ class _Look:
         waits = sorted((at for at in late if late[at] >= 1), key=lambda at: -late[at])
         return found | {*waits[:ALSO]}
 
+    def enter(self, folders: set[str]) -> None:
+        if not folders:
+            return
+        found = claim_scope.at_entry(folders - self.entered.keys())
+        common = {str(Path(entry[2]).parent) for entry in found.values() if len(entry) > 2 and entry[-2].startswith("refs/heads/")} - folders
+        if common:
+            found.update(claim_scope.at_entry(common - self.entered.keys()))
+        for name, entry in found.items():
+            self.entered.setdefault(name, entry)
+        packed: dict[str, claim_scope.Bound] = defaultdict(dict)
+        for name in (folders | common) - self.packed.keys():
+            entry = self.entered.get(name)
+            if entry and entry[-1].startswith("refs/heads/"):
+                packed[entry[2]][name] = entry
+        for git, start in packed.items():
+            self.packed.update(dict.fromkeys(start, ""))
+            with suppress(*ERRORS):
+                tips = {tree["worktree"]: tree["HEAD"] for tree in parity.worktrees(Path(git).parent) if "HEAD" in tree}
+                if start == claim_scope.at_entry(start):
+                    self.packed.update((name, tips[name]) for name in start if name in tips)
+
     def read(self, languages: str, at: str, named: Sequence[Path], before: Row) -> Row:
 
         last = before.get("links", []), before.get("checkouts", [])
@@ -1074,9 +1103,7 @@ class _Look:
 
         inside = [one for one in named if one.is_relative_to(at)]
         links, checkouts = self.tries(f"{at}/", holds, last)
-        paths_ = {path for one, git in checkouts for path in (one, str(Path(git).parent))}
-        for name, entry in claim_scope.at_entry(paths_ - self.entered.keys()).items():
-            self.entered.setdefault(name, entry)
+        self.enter({path for one, git in checkouts for path in (one, str(Path(git).parent))})
         loose: Row = {}
         many: dict[str, float] = {}
         read: list[str] = []
