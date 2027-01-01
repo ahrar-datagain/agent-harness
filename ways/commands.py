@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from unittest.mock import patch
 
+import vault_request
 from invented import HOME, ROOT, SHOP, git, harness, shop, t3
 
 from harness_core import own_changes
@@ -119,6 +120,7 @@ def reconcile() -> None:
 
 
 reconcile()
+vault_request.run()
 
 with ThreadPoolExecutor() as beside:
     list(beside.map(go, STEPS))

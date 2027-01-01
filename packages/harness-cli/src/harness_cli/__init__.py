@@ -41,6 +41,7 @@ _UTILITY_COMMANDS = {
     "bench": ("harness_cli.bench", "run"),
     "numbers": ("harness_cli.numbers", "run"),
     "vault": ("harness_cli.vault", "run"),
+    "vault-request": ("harness_cli.vault_request", "run"),
     "leak": ("harness_cli.leak", "run"),
     "skills": ("harness_cli.skills", "run"),
     "gc": ("harness_cli.radar", "run_gc"),
@@ -126,6 +127,7 @@ def _usage() -> str:
         f"  gc          Workspace & state hygiene audit and safe cleanup (--fix)\n"
         f"  leak        Scan diffs, files, or ranges for secrets and private names\n"
         f"  vault       Store passwords, keys and facts by name. Give a command a value or a temporary file where access is allowed.\n"
+        f"  vault-request  Receive signed lead requests and owner decisions on the protected host.\n"
         f"  skills      Validate and sync skills across Claude, Codex, and Antigravity\n"
         f"  setup       Preview and install or update this Git checkout for your account (--dry-run, --yes)\n"
         f"  onboard     Sync validated skills (--pin-checkout, --workspace)\n"
@@ -210,12 +212,12 @@ def _dispatch(argv: Sequence[str]) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    given = sys.argv[1:] if argv is None else argv
+    if given and given[0] == "vault-request":
+        return value_free_main(lambda: _dispatch(given))
     if argv is None:
-        given = sys.argv[1:]
         with suppress(HarnessError):
             paths.look_as_an_agent()
-    else:
-        given = argv
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, TextIOWrapper):
             stream.reconfigure(errors="backslashreplace")
