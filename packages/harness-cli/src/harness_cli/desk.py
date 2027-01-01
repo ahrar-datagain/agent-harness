@@ -291,12 +291,17 @@ def _beside(opts: argparse.Namespace, state: Path, mine: Address, now: float, wo
     for repo in picked:
         suffix = f" · {repo.name}" if len(picked) > 1 else ""
         names[repo] = desk.clean(threads.one_line(unit, max(1, _UNIT - len(suffix))) + suffix, "the unit", _UNIT)
-    if not picked or broken or len(set(names.values())) != len(picked):
+    units = {tip: names[repo] for repo, (_, tip) in picked.items()}
+    if not picked or broken or len(set(names.values())) != len(picked) or len(units) != len(picked):
         where = " or ".join(repo.name for repo in repos)
         raise desk.No("desk_no_commit", f"Nothing handed in. Run `harness desk say --ready` inside the repository you changed ({where}).{note}")
+    order = list(picked.items())
+    if len(picked) > 1:
+        fresh = ready_hand.preflight(state, world, mine, units)
+        order.sort(key=lambda member: member[1][1] in fresh)
     results: dict[str, Any] = {}
     lines: dict[str, list[str]] = {}
-    for repo, head in picked.items():
+    for repo, head in order:
         child = argparse.Namespace(**(vars(opts) | {"unit": names[repo], "file": str(Path("..") / opts.file) if opts.file else ""}))
         with chdir(repo):
             answer, more = _say(child, state, mine, now, expected=head, outputs=outputs)
