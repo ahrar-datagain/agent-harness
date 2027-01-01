@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import os
 import re
+import stat
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness_core import calm_git, parity, radar, reach, receipts, routes, ui_exports
+from harness_core import calm_git, parity, radar, reach, receipts, routes, ui_config_walk, ui_exports
 from harness_core.leak.repository import within
 
 if TYPE_CHECKING:
@@ -23,11 +25,22 @@ _PATH_METHODS = ("join", "resolve", "basename")
 _LIST = "readdirSync"
 _HASH = "createHash"
 _FILE = "readFileSync"
+_FS_METHODS = (_LIST, _FILE, "lstatSync", "existsSync")
 _NAME_ORDER = re.compile(r"\(\s*([a-zA-Z_$][\w$]*)\s*,\s*([a-zA-Z_$][\w$]*)\s*\)\s*=>\s*\1\.name\.localeCompare\(\s*\2\.name\s*\)")
 
 
 def _identity(path: Path) -> tuple[int, int, int]:
     info = path.stat()
+    return info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def _optional_file(path: Path) -> tuple[int, int, int] | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path.name != path.name.rstrip():
+        raise ValueError("Expected a regular file with one link")
     return info.st_dev, info.st_ino, info.st_ctime_ns
 
 
@@ -202,6 +215,24 @@ class _Paths:
             return None
         return source
 
+    def optional_read(self, call: SgNode) -> tuple[str, SgNode] | None:
+        guard = call.parent()
+        if not guard or guard.kind() != "ternary_expression" or guard.field("condition") != call or not _module_scope(call):
+            return None
+        read, fallback, args = guard.field("consequence"), guard.field("alternative"), call.field("arguments")
+        if not read or not fallback or fallback.kind() != "string" or not args or len(args.named_children()) != 1:
+            return None
+        fn, params = read.field("function"), read.field("arguments")
+        if not fn or self.functions.get(fn.text()) != _FILE or not params:
+            return None
+        values = params.named_children()
+        if not (len(values) == 1 or len(values) == 2 and values[1].kind() == "string"):
+            return None
+        paths = self.values(args.named_children()[0])
+        if len(paths) != 1 or paths != self.values(values[0]):
+            return None
+        return paths.pop(), read
+
     def joins_listing(self, fn: SgNode) -> bool:
         obj, prop = fn.field("object"), fn.field("property")
         if not obj or not prop or prop.text() != "join":
@@ -261,26 +292,42 @@ class _App:
     inputs: set[Path] = field(default_factory=set[Path])
     directories: set[Path] = field(default_factory=set[Path])
     listings: set[Path] = field(default_factory=set[Path])
+    walks: dict[Path, set[ui_config_walk.Walk]] = field(default_factory=dict[Path, set[ui_config_walk.Walk]])
+    optional: set[Path] = field(default_factory=set[Path])
     unknown: bool = False
     revisions: dict[Path, tuple[int, int, int]] = field(default_factory=dict[Path, tuple[int, int, int]])
 
     def targets(self, paths: set[Path], modified: set[Path]) -> set[Path]:
         if self.unknown:
             return paths
-        hits = paths & (self.inputs | {self.config})
+        hits = paths & (self.inputs | self.optional | self.walks.keys() | {self.config})
         if self.directories:
             hits.update(p for p in paths if p.parent in self.directories)
         if self.listings:
             hits.update(p for p in paths - modified if p in self.listings or not self.listings.isdisjoint(p.parents))
+        if self.walks:
+            for path in paths - hits:
+                for folder in path.parents:
+                    if folder not in self.walks:
+                        continue
+                    parts = path.relative_to(folder).parts
+                    if any(walk.affects(parts, path in modified) for walk in self.walks[folder]):
+                        hits.add(path)
+                        break
         return hits
 
-    def add(self, base: Path, spec: str, workspace: Path, *, listing: bool = False) -> Path | None:
+    def resolve(self, base: Path, spec: str, workspace: Path) -> Path | None:
         requested = base / spec
         path = Path(os.path.normpath(requested))
         if not spec or any(c in spec for c in "%?#\\") or ".git" in requested.parts or not path.is_relative_to(workspace) or requested.resolve() != path:
             self.unknown = True
             return None
-        (self.listings if listing else self.inputs).add(path)
+        return path
+
+    def add(self, base: Path, spec: str, workspace: Path, *, listing: bool = False) -> Path | None:
+        path = self.resolve(base, spec, workspace)
+        if path:
+            (self.listings if listing else self.inputs).add(path)
         return path
 
     def read(self, value: SgNode, paths: _Paths, workspace: Path) -> None:
@@ -301,7 +348,7 @@ class _App:
                         return
         self.unknown = True
 
-    def follow(self, workspace: Path, files: Mapping[Path, str], texts: Mapping[str, str]) -> None:
+    def follow(self, workspace: Path, files: Mapping[Path, str], texts: Mapping[str, str], repos: Sequence[Path]) -> None:
         pending = [self.config]
         seen: set[Path] = set()
         defined: set[tuple[Path, str]] = set()
@@ -342,7 +389,7 @@ class _App:
                             if re.fullmatch(r"""require\(\s*['"](?:node:)?path['"]\s*\)""", value.text()):
                                 paths.require(name)
                             elif re.fullmatch(r"""require\(\s*['"](?:node:)?fs['"]\s*\)""", value.text()):
-                                paths.require(name, (_LIST, _FILE))
+                                paths.require(name, _FS_METHODS)
                             elif name.kind() == "identifier":
                                 paths.constants[name.text()] = value
                 if not (src := node.field("source")):
@@ -360,7 +407,7 @@ class _App:
                         continue
                 if spec in ("fs", "node:fs", "fs/promises", "node:fs/promises"):
                     if spec in ("fs", "node:fs") and node.kind() == "import_statement":
-                        paths.imports(node, (_LIST, _FILE))
+                        paths.imports(node, _FS_METHODS)
                     for item in node.find_all(kind="import_specifier"):
                         if (name := item.field("name")) and name.text() in readers:
                             readers.add((item.field("alias") or name).text())
@@ -375,6 +422,25 @@ class _App:
             mutations = mutations or _changes_bindings(root)
             scopes = paths.scoped_calls(root)
             uses_bounded_inputs = False
+            if ".pop" in text and _LIST in paths.functions.values():
+                for node in root.named_children():
+                    fn = node.field("declaration") if node.kind() == "export_statement" else node
+                    if not fn or fn.kind() != "function_declaration" or not (params := fn.field("parameters")) or params.named_children():
+                        continue
+                    if not (body := fn.field("body")) or ".pop" not in body.text():
+                        continue
+                    local = _Paths(paths.cwd, paths.source, paths.functions, paths.constants.copy(), scoped=True)
+                    if not (plan := ui_config_walk.recognize(body, local)):
+                        continue
+                    seeds, walk, proven = plan
+                    for seed in seeds:
+                        folder = self.resolve(self.config.parent, seed, workspace)
+                        if not folder or folder in repos or not any(folder.is_relative_to(r) for r in repos):
+                            self.unknown = True
+                        else:
+                            self.walks.setdefault(folder, set()).add(walk)
+                    uses_bounded_inputs = True
+                    member_reads.update(proven)
             for call in root.find_all(kind="call_expression"):
                 if call in member_reads:
                     continue
@@ -383,6 +449,13 @@ class _App:
                 args = call.field("arguments")
                 name = fn.text() if fn else ""
                 params = args.named_children() if args else []
+                if paths.functions.get(name) == "existsSync" and (guarded := paths.optional_read(call)):
+                    spec, reading = guarded
+                    if target := self.resolve(self.config.parent, spec, workspace):
+                        self.optional.add(target)
+                    member_reads.add(reading)
+                    uses_bounded_inputs = True
+                    continue
                 if source := scope.sorted_listing(call):
                     sorted_lists[source] = call
                     if params and (comparison := params[0].field("body")):
@@ -424,7 +497,7 @@ class _App:
             for obj in root.find_all(kind="new_expression"):
                 if obj not in folder_urls:
                     self.read(obj, paths, workspace)
-        if not called.issubset(defined) or (self.listings and mutations):
+        if not called.issubset(defined) or (mutations and (self.listings or self.walks or self.optional)):
             self.unknown = True
 
     def dependency(self, source: Path, spec: str, workspace: Path, files: Mapping[Path, str], pending: list[Path]) -> Path | None:
@@ -494,6 +567,8 @@ class Inputs:
         required: set[Path] = set()
         listings: set[Path] = set()
         directories: set[Path] = set()
+        optional: set[Path] = set()
+        walks: dict[Path, set[ui_config_walk.Walk]] = {}
         selected = set(captured)
         versions: dict[Path, tuple[int, int, int]] = {}
         for app in self.apps.get(repo, ()):
@@ -502,10 +577,13 @@ class Inputs:
                 continue
             if app.unknown:
                 return None
-            if app.inputs or app.directories or app.listings:
+            if app.inputs or app.directories or app.listings or app.walks or app.optional:
                 required.update(app.inputs | {app.config})
                 directories.update(app.directories)
                 listings.update(app.listings)
+                optional.update(app.optional)
+                for root, rules in app.walks.items():
+                    walks.setdefault(root, set()).update(rules)
                 if any(path in versions and versions[path] != stamp for path, stamp in app.revisions.items()):
                     return None
                 versions.update(app.revisions)
@@ -513,20 +591,55 @@ class Inputs:
             return ""
         membership = hashlib.sha256()
         try:
-            for folder in sorted(directories | listings):
+            absent = optional - versions.keys()
+            if any(_optional_file(path) != versions.get(path) for path in optional):
+                return None
+            required.update(optional - absent)
+            for path in sorted(absent):
+                membership.update(b"\0absent\0" + os.fsencode(path.relative_to(self.workspace)) + b"\0")
+            pending = list(directories | listings | walks.keys())
+            heapq.heapify(pending)
+            scheduled = set(pending)
+            while pending:
+                folder = heapq.heappop(pending)
                 stamp = _identity(folder)
                 if folder.resolve() != folder or versions.setdefault(folder, stamp) != stamp:
                     return None
                 names: list[bytes] = []
+                rules = walks.get(folder, set[ui_config_walk.Walk]())
                 with os.scandir(folder) as entries:
                     for entry in entries:
-                        if entry.is_symlink() or (folder in listings and entry.name == ".git"):
+                        if entry.is_symlink() or ((folder in listings or rules) and entry.name == ".git"):
                             return None
                         if folder in directories and not entry.is_dir():
                             required.add(Path(entry.path))
                         if folder in listings:
                             names.append(os.fsencode(entry.name))
-                if folder in listings:
+                        if not rules:
+                            continue
+                        active = {walk for walk in rules if walk.includes(entry.name)}
+                        if not active:
+                            continue
+                        member = Path(entry.path)
+                        info = entry.stat(follow_symlinks=False)
+                        mode = info.st_mode
+                        observed = info.st_dev, info.st_ino, info.st_ctime_ns
+                        if versions.setdefault(member, observed) != observed:
+                            return None
+                        if stat.S_ISDIR(mode):
+                            names.append(b"D\0" + os.fsencode(entry.name))
+                            descend = {walk for walk in active if walk.recursive}
+                            if descend:
+                                walks.setdefault(member, set()).update(descend)
+                                if member not in scheduled:
+                                    heapq.heappush(pending, member)
+                                    scheduled.add(member)
+                        elif stat.S_ISREG(mode) and info.st_nlink == 1 and entry.name == entry.name.rstrip():
+                            names.append(b"F\0" + os.fsencode(entry.name))
+                            required.add(member)
+                        else:
+                            return None
+                if folder in listings or rules:
                     membership.update(os.fsencode(folder.relative_to(self.workspace)) + b"\0")
                     membership.update(b"\0".join(sorted(names)) + b"\0\0")
             for path in required:
@@ -538,14 +651,14 @@ class Inputs:
                 key = receipts.canonical_repo_key(root, self.workspace)
                 if (tree := fp.repo_trees.get(key)) and receipts.git_tree_sha_for_commit(root, tree) != tree:
                     return None
-            if any(_identity(p) != stamp or p.resolve() != p for p, stamp in versions.items()):
+            if any(_optional_file(p) is not None for p in absent) or any(_identity(p) != stamp or p.resolve() != p for p, stamp in versions.items()):
                 return None
-        except OSError:
+        except OSError, ValueError:
             return None
         others = dict(fp.repo_trees)
         others.pop(receipts.canonical_repo_key(repo, self.workspace), None)
         digest = hashlib.sha256(f"{receipts.tree_subject(others)}:{fp.files_digest}".encode())
-        if listings:
+        if listings or walks or absent:
             digest.update(membership.digest())
         return digest.hexdigest()
 
@@ -611,13 +724,16 @@ def inspect(workspace: Path, repos: Sequence[Path] | None = None, ref: str = "")
                 app = _App(config)
                 apps.setdefault(owner, []).append(app)
                 try:
-                    app.follow(workspace, names, texts)
+                    app.follow(workspace, names, texts, roots)
                     if not ref and apps is found.apps:
-                        for folder in app.listings:
+                        for folder in app.listings | app.walks.keys() | {p.parent for p in app.optional}:
                             if not folder.is_dir():
                                 app.unknown = True
                             else:
                                 app.revisions[folder] = _identity(folder)
+                        for candidate in app.optional:
+                            if stamp := _optional_file(candidate):
+                                app.revisions[candidate] = stamp
                 except OSError, ValueError, ImportError, IndexError, RuntimeError:
                     app.unknown = True
     return found
