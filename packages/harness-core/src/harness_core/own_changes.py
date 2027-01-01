@@ -601,10 +601,88 @@ def since(repo: Path, branch: str, tip: str) -> Since | None:
     return None if newest is None else Since(newest, True, 0)
 
 
+def _reported_lines(repo: Path, tip: str) -> tuple[str, set[str]] | None:
+    from harness_core import migration_view, neighbours, neighbours_identity, neighbours_list, neighbours_place, parity, paths
+    from harness_core.leak.repository import OID
+
+    git = parity.store(repo).resolve()
+    now = time.time()
+    with neighbours.opened(paths.resolve().state) as db:
+        if not db:
+            return None
+        db.execute("BEGIN")
+        known = migration_view.kept(db, "here", "offer", "refused")
+        local = known["here"]["id"]
+        offer = known["offer"]
+        scope = neighbours_list.received_offer(offer["said"], 0)
+        root = offer["ids"][str(git)]
+        proof = offer["proofs"][str(git)]
+        if not local or local != threads.machine() or not neighbours_identity.current(git, proof, root):
+            return None
+        projects = [p for p in scope["projects"] if root in p["repos"]]
+        if len(projects) != 1:
+            return None
+        project = projects[0]
+        name = project["base"].removeprefix("origin/")
+        members = offer["members"][project["id"]]["checkouts"]
+        if name not in ("main", "master") or project["repos"].count(root) != 1 or not any(one["git"] == str(git) for one in members.values()):
+            return None
+        fresh = neighbours_place.FRESH_S
+        query = """SELECT l.id FROM lines l JOIN machines m USING (id) JOIN kept k ON k.name = 'offer'
+                   WHERE l.problem = '' AND ?1 - l.tried BETWEEN 0 AND ?2 AND ?1 - m.heard BETWEEN 0 AND ?2 AND ?1 - k.at BETWEEN 0 AND ?2"""
+        connected = {row[0] for row in db.execute(query, (now, fresh))}.intersection(scope["links"]) - {local}
+        reports = neighbours_list.parts(db, neighbours_list.THREADS) if connected else ()
+    if not reports or identity(repo, tip) != root:
+        return None
+    told: set[str] = set()
+    for machine, _, _, shift, said in reports:
+        if machine not in connected or not (tips := said["lines"].get(root)):
+            continue
+        peer = neighbours_place.project_of(said["offer"], project["repos"])
+        if not peer or peer["repos"] != project["repos"] or peer["base"].removeprefix("origin/") != name:
+            continue
+        refused = known.get("refused", {}).get(machine, {})
+        if said["trouble"] or neighbours_list.THREADS in refused or not 0 <= now - (said["made"] + shift) <= fresh:
+            return None
+        if len(said["unread"]) != len(said["whose"]) or not {"", root}.isdisjoint(said["whose"]) or not {"lines", "offer"}.isdisjoint(said["since"]):
+            return None
+        told.update(tips)
+    if not told or not all(len(oid) == len(root) and OID.fullmatch(oid) for oid in told) or set(here(repo, told)) != told:
+        return None
+    main = parity.read(repo, "rev-parse", "--verify", f"refs/heads/{name}^{{commit}}").decode().strip()
+    return (main, told) if main == proof["tip"] else None
+
+
+def _confirmed_base(repo: Path, tip: str, lines_: Sequence[str], start: str, graph: Mapping[str, Commit], keys: set[str]) -> tuple[str, set[str]] | None:
+    from harness_core import neighbours, parity
+
+    try:
+        if parity.history_cut(repo) or not (report := _reported_lines(repo, tip)):
+            return None
+        main, told = report
+        heads = parity.read(repo, "merge-base", "--independent", *sorted(told.union(lines_))).decode().split()
+        if len(heads) != 1 or heads[0] not in told:
+            return None
+        bases = parity.read(repo, "merge-base", "--all", tip, heads[0], missing=True).decode().split()
+        if len(bases) != 1 or bases[0] not in graph:
+            return None
+        base = bases[0]
+        if parity.read(repo, "merge-base", "--all", base, main, missing=True).decode().split() != [base]:
+            return None
+        while start in graph and start != base:
+            start = next(iter(graph[start].parents), "")
+        covered = _under(graph, base, set()) & graph.keys()
+        if start == base and all(graph[oid].key not in keys for oid in covered):
+            return base, covered
+    except (*neighbours.broken(), LookupError, TypeError, AttributeError):
+        return None
+    return None
+
+
 def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], int]:
     from harness_core import parity
 
-    lines_, _ = published(repo, lines_of(repo), ())
+    lines_, remotes = published(repo, lines_of(repo), ())
     open_ = commits(repo, [tip], lines_)
     if not open_:
         return "", set(), 0
@@ -621,12 +699,16 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], int]:
             base = parent
         at = parent
     published_parents = {parent for one in open_.values() for parent in one.parents if parent not in open_}
-    if base not in open_ or len(published_parents) > 1:
+    revisions = set(open_)
+    if remotes and base in open_ and len(published_parents) > 1 and (confirmed := _confirmed_base(repo, tip, lines_, base, open_, keys)):
+        base, covered = confirmed
+        revisions.difference_update(covered)
+    elif base not in open_ or len(published_parents) > 1:
         raw = parity.read(repo, "merge-base", tip, *lines_, missing=True).decode() if lines_ else ""
         base = raw.split()[0] if raw.split() else ""
     alone = f"refs/remotes/origin/{branch}" not in lines_of(repo)
     first = [when for log in logs for oid, when in log.made.items() if (one := open_.get(oid) or gone.get(oid)) and one.key == open_[tip].key]
-    return base, {*open_}, min(first, default=0) if alone else 0
+    return base, revisions, min(first, default=0) if alone else 0
 
 
 def unread(repo: Path, base: str, tip: str, read: Collection[tuple[str, str]]) -> dict[str, list[str] | None]:
