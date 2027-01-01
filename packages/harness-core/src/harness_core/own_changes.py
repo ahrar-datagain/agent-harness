@@ -1,16 +1,23 @@
 import hashlib
+import json
 import os
 import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
+from itertools import pairwise
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from harness_core import threads
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git, lines
+
+if TYPE_CHECKING:
+    import sqlite3
+
+    from harness_core import readings
 
 type Places = dict[str, dict[str, str]]
 
@@ -601,7 +608,15 @@ def since(repo: Path, branch: str, tip: str) -> Since | None:
     return None if newest is None else Since(newest, True, 0)
 
 
-def _reported_lines(repo: Path, tip: str) -> tuple[str, set[str]] | None:
+class _Report(NamedTuple):
+    main: str
+    told: set[str]
+    root: str
+    project: str
+    local: str
+
+
+def _reported_lines(repo: Path, tip: str) -> _Report | None:
     from harness_core import migration_view, neighbours, neighbours_identity, neighbours_list, neighbours_place, parity, paths
     from harness_core.leak.repository import OID
 
@@ -650,16 +665,233 @@ def _reported_lines(repo: Path, tip: str) -> tuple[str, set[str]] | None:
     if not told or not all(len(oid) == len(root) and OID.fullmatch(oid) for oid in told) or set(here(repo, told)) != told:
         return None
     main = parity.read(repo, "rev-parse", "--verify", f"refs/heads/{name}^{{commit}}").decode().strip()
-    return (main, told) if main == proof["tip"] else None
+    return _Report(main, told, root, project["id"], local) if main == proof["tip"] else None
 
 
-def _confirmed_base(repo: Path, tip: str, lines_: Sequence[str], start: str, graph: Mapping[str, Commit], keys: set[str]) -> tuple[str, set[str]] | None:
+type _Moves = list[tuple[str, str, int, str]]
+
+
+class _Work(NamedTuple):
+    repo: Path
+    branch: str
+    tip: str
+    head: _Moves
+    moves: _Moves
+
+    def started(self, graph: Mapping[str, Commit], base: str, count: int) -> int:
+        if not count or len(self.head) <= count or len(self.moves) <= count or self.head[-count:] != self.moves[-count:]:
+            return 0
+        for log in (self.head, self.moves):
+            if log[0][0].strip("0") or log[-1][1] != self.tip or log[-count - 1][1] != base:
+                return 0
+            if any(a[1] != b[0] or a[2] > b[2] for a, b in pairwise(log)):
+                return 0
+        if any(not why.startswith("commit: ") or graph[after].parents != [before] for before, after, _, why in self.head[-count:]):
+            return 0
+        return self.head[-count][2]
+
+    def assignment(self, report: _Report) -> tuple[threads.Address, threads.Address, int]:
+        from harness_core import desk, review_evidence, t3_runs
+
+        folder = str(self.repo.resolve())
+        [name] = t3_runs.working_in([folder])[folder]
+        own = threads.own_worktree(name)
+        if not own or own[0] != self.repo or (name, report.project, folder) not in review_evidence.writer_projects([name], time.monotonic() + 1):
+            raise ValueError
+        _, captain = desk.begun([name])[name]
+        if not captain or not all(captain) or captain == (report.local, name):
+            raise ValueError
+        return (report.local, name), captain, own[1]
+
+
+class _Prior(NamedTuple):
+    report: _Report
+    low: str
+    covered: set[str]
+    made: dict[str, int]
+    started: int
+
+
+def _finished(db: sqlite3.Connection, repo: Path, prior: _Prior, orders: Mapping[str, readings.Reading], needed: Mapping[str, set[str]]) -> bool:
+    query = """SELECT r.id, h.about, r.lead FROM json_each(?1) k JOIN readings r ON r.id=k.value
+               JOIN reading_hands h ON h.thread=r.thread AND h.tip=r.tip AND h.unit=r.unit AND h.lead=r.lead
+               WHERE NOT r.halted AND h.began=r.began AND h.over>=r.ended AND h.over<?2 AND h.next='' AND h.ends='[]'
+                 AND r.model=(r.target->>'$.providerInstanceId')||'/'||(r.target->>'$.model')
+                 AND h.at>0 AND h.at<=h.about->>'$.said' AND h.about->>'$.said'<=r.at AND r.at<=r.began AND r.began<=r.ended
+                 AND h.about->>'$.project'=?3 AND h.about->>'$.piece.folder'=?4 AND h.about->>'$.piece.repo'=r.repo
+                 AND h.about->>'$.piece.base'=r.base AND h.about->>'$.piece.tip'=r.tip AND json_type(h.about,'$.order.'||r.id)='array'"""
+    seen = set[str]()
+    for key, raw, lead in db.execute(query, (json.dumps(list(orders)), prior.started, prior.report.project, str(repo))):
+        order, about = orders[key], json.loads(raw)
+        if lead != "\t".join(order.lead) or about.get("retired") or about.get("sharing") or about.get("integration"):
+            return False
+        older = about["piece"]["older"]
+        group = needed[key]
+        if not isinstance(older, list) or not group <= {order.tip, *older} or any(prior.made[oid] > order.handed for oid in group):
+            return False
+        seen.add(key)
+    return seen == set(orders)
+
+
+def _approved(db: sqlite3.Connection, work: _Work, prior: _Prior, owner: tuple[threads.Address, threads.Address, int]) -> bool:
+    from harness_core import desk, landing, live, paths, readings, who_hears, who_read
+
+    report, low, covered, made, started = prior
+    writer, captain, born = owner
+    actors = (writer, captain)
+    state, repo = paths.resolve().state, work.repo
+    world = desk.world(state, report.local)
+    [line] = [x for x in world.lines if x.ready and x.tip == work.tip]
+    if (
+        (line.sender, line.lead, line.branch) != (writer, captain, work.branch)
+        or line.original
+        or line.route != desk.FOLLOW
+        or world.trouble
+        or world.dealt(line)
+        or world.newest.get((writer, line.unit)) != line
+        or world.led.get(writer) != captain
+        or who_hears.leads(world, writer) != captain
+        or not 0 < born <= min(made.values()) <= started <= line.said <= world.at
+        or not 0 < world.noted.get(writer, 0) <= started
+        or any(world.now(x) != x or x in world.done | world.queue_held | world.moving for x in actors)
+        or any(
+            world.states[x] not in desk.WORKS | desk.ENDED or world.machines[x[0]] or x[0] in world.unread | world.unseen | world.lost.keys() for x in actors
+        )
+        or any(x.kind == desk.DONT and world.open(x) and (x.unit == line.unit or x.sender in actors or x.lead in actors) for x in world.asks)
+    ):
+        return False
+    known = readings.known(state, world, world.at, covered)
+    words, missing = who_read.heard(state, world.at)
+    if missing or known.stopped(captain, line.unit) or any(tip in covered for _, tip in known.repositories):
+        return False
+    changes = live.between(repo, low, report.main)
+    if changes.keys() != covered or any("cherry picked from commit" in one.text for one in changes.values()):
+        return False
+    votes = landing.Said(world, known, who_read.with_verdicts(words, known), {}).verdicts()
+    answered = known.with_history(words).answered()
+    answers = who_read.answers(state, repo, list(covered), [low], votes, world.at, lets_in=True, answered=answered, cache_patches=False)
+    for oid, change in changes.items():
+        if answers[oid].state != who_read.YES and not (answers[oid].state == who_read.NOBODY and len(change.parents) == 2 and not change.files):
+            return False
+    orders: dict[str, readings.Reading] = {}
+    needed: dict[str, set[str]] = defaultdict(set)
+    resolved = {fix for fix, _ in answered}
+    seen = set[str]()
+    for order in known.readings:
+        if order.tip not in covered:
+            continue
+        if order.tip in seen or order.state not in (readings.GO, readings.FIX) or order.repo != report.root or not 0 < order.ended < started:
+            return False
+        seen.add(order.tip)
+        if order.state == readings.FIX and order.id not in resolved:
+            return False
+        if order.tip not in made:
+            if order.writer == writer:
+                return False
+            continue
+        if (
+            order.writer != writer
+            or order.lead != captain
+            or order.unit == line.unit
+            or order.reader in (writer, captain)
+            or not all(order.reader)
+            or not re.fullmatch(readings.OURS + "[0-9a-f]{8}", order.reader[1])
+            or order.target.get("environmentId", order.reader[0]) != order.reader[0]
+            or not order.began
+            or world.now(order.reader) != order.reader
+            or order.replacement
+            or order.id in orders
+            or known.stopped(captain, order.unit)
+        ):
+            return False
+        orders[order.id] = order
+        needed[order.id].add(order.tip)
+    for order in orders.values():
+        original = orders[order.reader[1].removeprefix(readings.OURS)]
+        if original != order and (
+            original.reader != order.reader or original.unit != order.unit or original.ticket != order.ticket or (original.id, order.id) not in answered
+        ):
+            return False
+    for oid in made:
+        word = answers[oid].words[0]
+        go = orders[word.place.removeprefix("reading ")]
+        if go.state != readings.GO or word.who != go.reader or word.ids[0] != f"{go.base}..{go.tip}":
+            return False
+        old = known.of(oid)
+        if old and old != go and not (old.state == readings.FIX and (old.id, go.id) in answered and old.reader == go.reader and old.unit == go.unit):
+            return False
+        needed[go.id].add(oid)
+    for key, group in needed.items():
+        at = orders[key].tip
+        for _ in group:
+            if at not in group or len(changes[at].parents) != 1:
+                return False
+            [at] = changes[at].parents
+    return _finished(db, repo, prior, orders, needed)
+
+
+def _prior_work(
+    work: _Work,
+    report: _Report,
+    lines_: Sequence[str],
+    graph: Mapping[str, Commit],
+    covered: set[str],
+    matches: set[str],
+    gone: Mapping[str, Commit],
+) -> bool:
+    from harness_core import desk, migration_view, neighbours, parity, paths, readings, who_read
+
+    repo, count = work.repo, len(graph) - len(covered)
+    started = work.started(graph, report.main, count)
+    if not started or any(len(graph[oid].parents) > 2 for oid in covered):
+        return False
+    head = [m for m in work.head[:-count] if m[1] in matches and parity.makes(m[3])]
+    if len(head) != len(matches) or head != [m for m in work.moves[:-count] if m[1] in matches and parity.makes(m[3])]:
+        return False
+    made = {oid: when for before, oid, when, why in head if why.startswith("commit: ") and graph[oid].parents == [before]}
+    keys = Counter(one.key for one in graph.values())
+    keys.update(one.key for one in gone.values())
+    if made.keys() != matches or any(keys[graph[oid].key] != 1 for oid in matches | (graph.keys() - covered)):
+        return False
+    [low] = parity.read(repo, "merge-base", "--all", report.main, *lines_).decode().split()
+    prior = _Prior(report, low, covered, made, started)
+    state = paths.resolve().state
+    with (
+        migration_view.opened(readings.store(state)) as db,
+        migration_view.opened(desk.store(state)) as desk_db,
+        migration_view.opened(who_read.store(state)) as words,
+        neighbours.opened(state) as peers,
+    ):
+        if not db or not desk_db or not words or not peers:
+            return False
+
+        def versions() -> list[int]:
+            return [one.execute("PRAGMA data_version").fetchone()[0] for one in (db, desk_db, words, peers) if one]
+
+        before = versions()
+        owner = work.assignment(report)
+        return (
+            _approved(db, work, prior, owner)
+            and work.assignment(report) == owner
+            and _reported_lines(repo, work.tip) == report
+            and published(repo, lines_of(repo), ())[0] == list(lines_)
+            and parity.read(repo, "rev-parse", "HEAD", "--abbrev-ref", "HEAD").decode().splitlines() == [work.tip, work.branch]
+            and parity.ref_moves(repo, "HEAD") == work.head
+            and parity.ref_moves(repo, f"refs/heads/{work.branch}") == work.moves
+            and before == versions()
+        )
+
+
+def _confirmed_base(
+    work: _Work, lines_: Sequence[str], start: str, graph: Mapping[str, Commit], keys: set[str], gone: Mapping[str, Commit]
+) -> tuple[str, set[str]] | None:
     from harness_core import neighbours, parity
 
+    repo, tip = work.repo, work.tip
     try:
         if parity.history_cut(repo) or not (report := _reported_lines(repo, tip)):
             return None
-        main, told = report
+        main, told = report.main, report.told
         heads = parity.read(repo, "merge-base", "--independent", *sorted(told.union(lines_))).decode().split()
         if len(heads) != 1 or heads[0] not in told:
             return None
@@ -669,10 +901,12 @@ def _confirmed_base(repo: Path, tip: str, lines_: Sequence[str], start: str, gra
         base = bases[0]
         if parity.read(repo, "merge-base", "--all", base, main, missing=True).decode().split() != [base]:
             return None
+        direct = start == base == main == heads[0]
         while start in graph and start != base:
             start = next(iter(graph[start].parents), "")
         covered = _under(graph, base, set()) & graph.keys()
-        if start == base and all(graph[oid].key not in keys for oid in covered):
+        matches = {oid for oid in covered if graph[oid].key in keys}
+        if start == base and (not matches or direct and _prior_work(work, report, lines_, graph, covered, matches, gone)):
             return base, covered
     except (*neighbours.broken(), LookupError, TypeError, AttributeError):
         return None
@@ -686,9 +920,9 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], int]:
     open_ = commits(repo, [tip], lines_)
     if not open_:
         return "", set(), 0
-    logs = [read_log(parity.ref_moves(repo, "HEAD"))]
-    if branch:
-        logs.append(read_log(parity.ref_moves(repo, f"refs/heads/{branch}")))
+    head = parity.ref_moves(repo, "HEAD")
+    moves = parity.ref_moves(repo, f"refs/heads/{branch}") if branch else []
+    logs = [read_log(head), read_log(moves)]
     made = {oid for log in logs for oid in log.made}
     gone = left(repo, made - open_.keys())
     keys = {(open_.get(oid) or gone[oid]).key for oid in made if oid in open_ or oid in gone}
@@ -700,7 +934,8 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], int]:
         at = parent
     published_parents = {parent for one in open_.values() for parent in one.parents if parent not in open_}
     revisions = set(open_)
-    if remotes and base in open_ and len(published_parents) > 1 and (confirmed := _confirmed_base(repo, tip, lines_, base, open_, keys)):
+    work = _Work(repo, branch, tip, head, moves)
+    if remotes and base in open_ and len(published_parents) > 1 and (confirmed := _confirmed_base(work, lines_, base, open_, keys, gone)):
         base, covered = confirmed
         revisions.difference_update(covered)
     elif base not in open_ or len(published_parents) > 1:
