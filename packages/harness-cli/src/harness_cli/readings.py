@@ -201,6 +201,7 @@ def _range_context(
     reads: readings.Known,
     answered: set[tuple[str, str]],
     found: Mapping[str, who_read.Answer],
+    expired: Collection[str] | None = (),
 ) -> dict[str, tuple[who_read.Answer, list[who_read.Word]]]:
     from harness_core import live
 
@@ -215,19 +216,37 @@ def _range_context(
     copies = Counter(w.place for w in votes)
     orders = Counter(r.id for r in (*reads.readings, *reads.retained))
     active = {r.id: r for r in reads.readings}
+    leads = {r.id: r.lead for r in (*reads.readings, *reads.retained)}
+    world = reads.world
+    disputed = {actor for actor, claim in who_hears.disputes(world).items() if not claim.chosen}
+    unavailable = set(world.lost).union(expired or ())
+    aliases = {world.now(actor) for actor in (*world.moves, *world.moved, *disputed) if actor[0] in unavailable or actor in disputed}
+    incomplete = set[who_read.Word]()
     assigned = dict[str, who_read.Word]()
     for w in votes:
-        if not (a := w.order) or a.repo != main[-1] or orders[a.id] != 1 or copies[w.place] != 1 or a.replacement == "invalid":
-            continue
-        if (r := active.get(a.id)) and (
-            (r.writer, r.repo, r.unit, r.reader, r.state, r.at) != (a.writer, a.repo, a.unit, w.who, a.state, a.at)
-            or r.ended - r.when != a.completed - a.at
-            or reads.world.now(r.lead) != reads.world.now(a.lead)
-            or r.model.replace("/", " ", 1) != w.model
-            or w.ids[0] != (f"{r.base}..{r.tip}" if r.base else r.tip)
-        ):
+        if not (a := w.order) or a.repo != main[-1] or copies[w.place] != 1 or a.replacement == "invalid":
             continue
         assigned[a.id] = w
+        if (
+            orders[a.id] != 1
+            or (r := active.get(a.id))
+            and (
+                (r.writer, r.repo, r.unit, r.reader, r.state, r.at) != (a.writer, a.repo, a.unit, w.who, a.state, a.at)
+                or r.ended - r.when != a.completed - a.at
+                or world.now(r.lead) != world.now(a.lead)
+                or r.model.replace("/", " ", 1) != w.model
+                or w.ids[0] != (f"{r.base}..{r.tip}" if r.base else r.tip)
+            )
+        ):
+            incomplete.add(w)
+            continue
+        people = {a.writer, a.lead, w.who, leads[a.id]}
+        people.update({world.now(actor) for actor in people})
+        if any(
+            not all(actor) or actor[0] in unavailable or actor in aliases or actor in disputed or actor in world.moves and world.now(actor) == actor
+            for actor in people
+        ):
+            incomplete.add(w)
     refused = {key: w for key, w in assigned.items() if w in refusals}
     replies = {go for no, go in answered if no in refused}
     ranges = {
@@ -274,7 +293,27 @@ def _range_context(
         if oid in first_join:
             for parent in parents:
                 first_join[parent] = max(first_join.get(parent, -1), first_join[oid])
-    separate = who_read.answers(state, repo, list(found), below, [narrowed.get(w, w) for w in votes], None, answered=answered, cache_patches=False)
+    visible = {(w, first_join[oid]) for oid, one in found.items() if oid in first_join for w in one.words if w.yes}
+    published = set[str]()
+    if incomplete:
+        for key, go in readings.Known(world).with_history(votes).answered() - answered:
+            if key in assigned and assigned.get(go) in incomplete:
+                incomplete.add(assigned[key])
+    for key, go in answered:
+        if key not in assigned:
+            continue
+        if go not in assigned or assigned[go] in incomplete:
+            incomplete.add(assigned[key])
+            continue
+        no, reply = assigned[key].order, assigned[go].order
+        if not no or not reply or assigned[key] in incomplete or (no.writer, no.unit) != (reply.writer, reply.unit):
+            continue
+        if reply.tip not in first_join or (assigned[go], first_join[reply.tip]) not in visible or assigned[key] in narrowed:
+            continue
+        if first_join[reply.tip] == first_join.get(no.tip) and graph.get(reply.tip) == [no.tip]:
+            published.add(reply.tip)
+    subjects = [*found, *sorted(published - found.keys())]
+    separate = who_read.answers(state, repo, subjects, below, [narrowed.get(w, w) for w in votes], None, answered=answered, cache_patches=False)
     context = dict[str, tuple[who_read.Answer, list[who_read.Word]]]()
     ambiguous = {go for no, go in answered if refused.get(no) in narrowed and go not in returns}
     independent = {w for key, w in assigned.items() if key not in ambiguous and w not in narrowed}
@@ -285,10 +324,16 @@ def _range_context(
         overlap = [w for w in one.words if w in bounds and bounds[w][0] <= first_join[oid] < bounds[w][1] and (not w.yes or oid in distance)]
         if not refusals.intersection(overlap) or not set(one.words) <= set(previous.words).union(overlap):
             continue
-        if previous.state == who_read.LOOK and one.state == who_read.LOOK:
+        if previous.state == who_read.LOOK:
             context[oid] = previous._replace(words=[*previous.words, *overlap]), []
         elif previous.state == who_read.YES and (since := previous.since) and since in independent and since.order and since.order.tip in first_join:
-            if not any(w.order and w.order.writer == since.order.writer and w.unit == since.unit for w in overlap):
+            if any(w.order and w.order.writer == since.order.writer and w.unit == since.unit for w in overlap):
+                continue
+            evidence = [*overlap, *previous.words]
+            if expired is None or since in incomplete or incomplete.intersection(evidence):
+                reason = "Some review evidence is unavailable. Check the original approval and the later review."
+                context[oid] = previous._replace(state=who_read.LOOK, how=reason, words=evidence, since=None), []
+            else:
                 context[oid] = previous, overlap
     return context
 
@@ -303,16 +348,26 @@ def _who_read(opts: argparse.Namespace, state: Path, mine: Address, now: float) 
         raise desk.No(exc.code, f"Git doesn't know all of that in {repo}. Stand in the repository, and fetch what is missing.") from None
     if not commits:
         raise desk.No("no_commit", "Nothing lies between these two. The older one stands first: BASE..TIP.")
-    words_, missing = who_read.known(state, now)
+    words_, silent = who_read.heard(state, now)
+    missing = [f"{one.name}: {one.why}" for one in silent]
     reads = readings.known(state, desk.world(state, mine[0]), now, commits)
     votes = who_read.with_verdicts(words_, reads)
     reads = reads.with_history(words_)
     answered = reads.answered()
     found = who_read.answers(state, repo, commits, below, votes, now, answered=answered, cache_patches=False)
     context = dict[str, tuple[who_read.Answer, list[who_read.Word]]]()
-    if not missing and not reads.world.trouble and not reads.world.unread:
-        with suppress(*readings.broken()):
-            context = _range_context(state, repo, below, votes, reads, answered, found)
+    expired: set[str] | None = None
+    if not reads.world.trouble and not reads.world.unread:
+        if not silent:
+            expired = set()
+        elif all(one.machine and one.machine != mine[0] and not one.itself for one in silent):
+            with suppress(*readings.broken()), neighbours.opened(state) as db:
+                if db:
+                    heard = dict(db.execute("SELECT id, heard FROM machines"))
+                    if all(0 < heard.get(one.machine, 0) < now - who_read.LATE_S for one in silent):
+                        expired = {one.machine for one in silent}
+    with suppress(*readings.broken()):
+        context = _range_context(state, repo, below, votes, reads, answered, found, expired)
     here = neighbours.name_here(state) or "this machine"
 
     def told(w: who_read.Word) -> Row:
