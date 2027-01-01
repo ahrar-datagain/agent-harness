@@ -9,7 +9,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from operator import itemgetter
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from harness_core import radar
 from harness_core.errors import HarnessError
@@ -731,7 +731,12 @@ def _resolve_python_routes(
     return entries
 
 
-def _nextjs_url_from_rel(rel_path: str) -> str | None:
+class NextPage(NamedTuple):
+    root: Path
+    url: str
+
+
+def nextjs_page(rel_path: str) -> NextPage | None:
     norm = rel_path.replace("\\", "/")
     parts = norm.split("/")
     app_idx: int | None = None
@@ -750,7 +755,13 @@ def _nextjs_url_from_rel(rel_path: str) -> str | None:
             # A slot is no part of it either: https://nextjs.org/docs/app/api-reference/file-conventions/parallel-routes
             continue
         segments.append(seg)
-    return "/" + "/".join(segments) if segments else "/"
+    root_end = app_idx - 1 if app_idx and parts[app_idx - 1] == "src" else app_idx
+    return NextPage(Path(*parts[:root_end]), "/" + "/".join(segments))
+
+
+def _nextjs_url_from_rel(rel_path: str) -> str | None:
+    page = nextjs_page(rel_path)
+    return page.url if page else None
 
 
 nextjs_url_from_rel = _nextjs_url_from_rel
