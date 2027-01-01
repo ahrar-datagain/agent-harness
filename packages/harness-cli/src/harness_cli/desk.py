@@ -413,6 +413,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float, *, ex
         with suppress(HarnessError, OSError, ValueError):
             commit = parity.read(Path.cwd(), "log", "-1", "--first-parent", "--no-merges", "--format=%s", tip).decode()
     ticket = ticket_of.of_hand(state, mine[1], opts.unit or "", commit, world.keys) if opts.ready else ""
+    original_lead = lead
     ids = desk.say(
         *(state, mine, lead, unit, now),
         text=text,
@@ -476,7 +477,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float, *, ex
         place = unit + desk.NOTE * (given is not None and not naming and not opts.ready)
         line = desk.brings(place, opts.ready, text, desk.short(*mine, place, now), details) if text else ""
         said = [
-            f"{unit} {desk.KINDS[kind]}: {what}{f' · until then: {until}' if until else ''} (harness desk answer {id_})"
+            f"{unit} {desk.KINDS[kind]}: {what}{f' · until then: {until}' if until else ''} "
+            f"(harness desk answer {desk.answer_id(mine, original_lead, kind, id_, now)})"
             for kind, (what, until) in asks.items()
             if (id_ := pending.get(kind))
         ]
@@ -1166,14 +1168,20 @@ def _for_a_person(state: Path, mine: Address, now: float) -> Said:
 
 def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
     world = _world(state, mine)
-    ask = desk.open_ask(world, mine, opts.id)
+    try:
+        text = desk.clean(opts.text, "the answer")
+    except desk.No as exc:
+        if exc.code != "desk_too_long":
+            raise
+        ask = desk.open_ask(world, mine, opts.id)
+        to = world.now(ask.sender)
+        if held := desk.held(world, to):
+            rest = f"The rest waits as well: {ask.unit} {held}"
+        else:
+            rest = f"The rest goes to them in a message: {desk.message(world, to, '...')}"
+        raise desk.No(exc.code, f"{exc.said} {rest}") from exc
+    ask = desk.answer(state, world, mine, opts.id, text, now)
     to = world.now(ask.sender)
-    held = desk.held(world, to)
-    rest = f"The rest goes to them in a message: {desk.message(world, to, '...')}"
-    if held:
-        rest = f"The rest waits as well: {ask.unit} {held}"
-    text = desk.clean(opts.text, "the answer", more=rest)
-    desk.answer(state, world, mine, opts.id, text, now)
     desk.spread(state, now)
     if ask.sender[1].startswith(desk.OF_TICKETS):
         out = "The program that writes the tickets reads it within a minute, and what follows from it happens by itself. There is nothing to send."

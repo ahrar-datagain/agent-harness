@@ -44,17 +44,21 @@ def what(state: Path, names: Sequence[str], here: Path, now: float) -> tuple[dic
     words = {_word(name) for name in names}
     keys = {one for one in words if ticket_of.KEY.fullmatch(one)}
     numbers = {one for one in words if NUMBER.fullmatch(one)}
+    references = {one for one in words if desk.answer_number(one)}
     looks: dict[str, Callable[[], Iterator[Line]]] = {}
-    if keys or numbers:
+    if keys or numbers or references:
         try:
             world = desk.world(state, threads.machine())
         except neighbours.broken() as exc:
             return {name: [] for name in names}, [f"what this machine knows ({type(exc).__name__})"]
-        looks["the known faults"] = lambda: _faults(state, world, keys, numbers)
+        if keys or numbers:
+            looks["the known faults"] = lambda: _faults(state, world, keys, numbers)
+        if numbers:
+            looks["the readings"] = lambda: _readings(state, world, numbers, now)
+        if numbers or references:
+            looks["the desks"] = lambda: _desks(state, world, numbers | references, now)
         if numbers:
             looks |= {
-                "the readings": lambda: _readings(state, world, numbers, now),
-                "the desks": lambda: _desks(state, world, numbers, now),
                 "what is handed out": lambda: _handed(state, world, numbers, now),
                 "the commits": lambda: _commits(state, sorted(numbers), here),
             }
@@ -138,15 +142,66 @@ def _readings(state: Path, world: desk.World, numbers: Set[str], now: float) -> 
 
 def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Iterator[Line]:
     left = {*numbers}
+    wanted = {desk.answer_number(name) or name for name in numbers}
+    unverified: dict[str, str] = {}
     for ask in world.asks:
-        if ask.id not in numbers:
+        short = desk.answer_number(ask.id) or ask.id
+        if short not in wanted:
             continue
-        mark = world.marks.get(ask.id)
-        stands = "it was taken back" if ask.over else "it is open" if world.open(ask) else "it no longer holds"
-        if mark and mark.over >= ask.at:
+        ordinary = ask.kind in (desk.WORD, desk.STUCK)
+        original = ask._replace(id=short) if ordinary and ask.id != short else ask
+        reference = desk.answer_reference(original)
+        matched = {short, reference} & numbers
+        if not matched:
+            continue
+        mark = world.mark(ask.id)
+        open_ = world.open(ask)
+        stands = "it was taken back" if ask.over else "it is open" if open_ else "it no longer holds"
+        answered = mark.over >= ask.at > 0
+        previous = ""
+        unlinked = False
+        if ask.kind == desk.DONT:
+            stopped = world.dropped(ask)
+            answered = mark.over == ask.at > 0 and not (open_ or ask.over or stopped)
+            if stopped and not ask.over and mark.over == ask.at > 0 and mark.said:
+                unlinked = True
+                proof = world.mark(desk.objection(ask.sender, ask.id, ask.at))
+                if proof.seen == proof.over == ask.at and proof.first != ask.at and stopped < proof.first <= now:
+                    stands += " · the matching receipt shows a time after the stop. This does not establish when the receipt or reply was created."
+        elif ordinary:
+            stopped = world.dropped(ask)
+            if stopped:
+                stands += " · work stopped"
+            reply = world.mark(reference)
+            verified = (
+                not ask.called
+                and all(ask.sender)
+                and all(ask.original or ask.lead)
+                and reference != short
+                and ask.id in (short, reference)
+                and reply.seen == reply.over == ask.at > 0
+                and bool(reply.said)
+            )
+            before_withdrawal = not ask.over or 0 < reply.first < ask.over + (ask.when - ask.at)
+            before_stop = not stopped or 0 < reply.first < stopped
+            answered = verified and not (open_ or ask.over or stopped)
+            if answered:
+                mark = reply
+            elif verified and before_withdrawal and before_stop:
+                previous = reply.said
+            else:
+                unlinked = any(candidate.over and candidate.said for candidate in (reply, mark, world.mark(short)))
+        if answered:
             stands = f"the answer: {mark.said}" if mark.said else "it is closed"
-        left.discard(ask.id)
-        yield ask.id, f"{ask.id} is from {ask.unit}, {since(now - ask.when)} ago: {ask.unit} {desk.KINDS.get(ask.kind, ask.kind)}: {ask.text} · {stands}"
+        elif previous:
+            stands += f" · previous answer: {previous}"
+        left.difference_update(matched)
+        for number in matched:
+            yield number, f"{number} is from {ask.unit}, {since(now - ask.when)} ago: {ask.unit} {desk.KINDS.get(ask.kind, ask.kind)}: {ask.text} · {stands}"
+            if unlinked:
+                unverified[number] = short
+    for number, short in unverified.items():
+        yield number, f"A reply was saved under number {short}. Its original request could not be verified, so the text is hidden."
     for line in world.lines:
         for number in {line.short, line.key} & numbers:
             left.discard(number)

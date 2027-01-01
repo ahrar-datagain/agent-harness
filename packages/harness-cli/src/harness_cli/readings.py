@@ -567,7 +567,13 @@ def _answered(state: Path, its: readings.Known, lead: Address, units: Collection
         about = ask.kind == desk.STUCK and ask.text.startswith(readings.STOOD)
         if about and (ask.unit in units or not units):
             said = f"Go on, with new rounds. What you have handed in gets its reader by itself. After a repair hand in the new commit with `harness desk say --ready --unit {shlex.quote(ask.unit)}`."
-            desk.answer(state, its.world, lead, ask.id, said, now)
+            try:
+                desk.answer(state, its.world, lead, desk.answer_reference(ask), said, now)
+            except desk.No as exc:
+                if exc.code != "desk_answer_pending":
+                    raise
+                out.append(exc.said)
+                continue
             if desk.state_of(its.world, its.world.now(ask.sender)) not in desk.WORKS:
                 out.append(desk.answer_comes(its.world, ask, said))
     return out
