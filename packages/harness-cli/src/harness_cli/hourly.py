@@ -288,7 +288,7 @@ def _used(ids: list[str]) -> set[str]:
         return set()
     runs = "orchestration_v2_projection_runs"
     columns: dict[str, str] = {"thread_id": "TEXT", "provider_instance_id": "TEXT"}
-    index = {f"{runs}_thread_instance_idx": tuple(columns)}
-    ask = f"SELECT DISTINCT r.provider_instance_id FROM json_each(?) k CROSS JOIN {runs} r INDEXED BY {runs}_thread_instance_idx ON r.thread_id = k.value"
-    with t3_runs.table_reader({runs: columns}, index, functions=()) as db:
+    index = runs + "_thread_ordinal_idx"
+    ask = f"SELECT DISTINCT r.provider_instance_id FROM json_each(?) k CROSS JOIN {runs} r INDEXED BY {index} ON r.thread_id = k.value"
+    with t3_runs.table_reader({runs: columns}, {index: ("thread_id", "ordinal")}, functions=()) as db:
         return {str(one).split("_")[0] for (one,) in db.execute(ask, (json.dumps(ids),))}
