@@ -436,9 +436,7 @@ def _parties(join: str, qualifier: str = "") -> str:
 _STOP: Final = re.compile(r"(?:please )?(?:stop|halt)(?: (?:all |this |the |your )?(?:current )?(?:work|assignment|task))?(?: now| immediately)?!?")
 _ATTRIBUTION: Final = re.compile(
     r"(?:the )?owner(?:['’]s (?:(?:exact )?words|message|(?:stop )?(?:request|order))|(?: has)?(?: just)? (?:said|says|asked|wrote))?"
-    r"(?:,? verbatim)?(?: at \d{1,2}:\d{2}(?: (?-i:[A-Z]{2,5}))?)?:? "
-    r"""["“](?:can\.? you |could you )?(?:please )?stop(?: now)?[.?!]?["”][.:]? """,
-    re.I,
+    r"""(?:,? verbatim)?:? ["“](?:can\.? you |could you )?(?:please )?stop(?: now)?[.?!]?["”][.:]? """
 )
 _ACTIVITY: Final = r"(?:submissions|starts|retries|edits|releases|checks|reports)"
 _WIND_DOWN: Final = re.compile(
@@ -471,10 +469,10 @@ def _acknowledges(text: object) -> bool:
 def _stop_order(text: object) -> bool:
     if not isinstance(text, str):
         return False
-    body = " ".join(text.split())
+    body = " ".join(text.lower().split())
     if prefix := _ATTRIBUTION.match(body):
         body = body[prefix.end() :]
-    first, *rest = body.lower().removesuffix(".").split(". ")
+    first, *rest = body.removesuffix(".").split(". ")
     return bool(_STOP.fullmatch(first)) and all(_WIND_DOWN.fullmatch(line) for line in rest)
 
 
