@@ -1890,6 +1890,10 @@ def _about(all_: World, who: Address) -> Row:
     }
 
 
+def thread_link(environment: str, thread: str) -> str:
+    return f"{_LINK}{environment}/{thread}"
+
+
 def listing(state: Path, ws: Path | None, now: float) -> Row:
     inside = own_changes.around(ws) if ws else []
     try:
@@ -1920,7 +1924,7 @@ def listing(state: Path, ws: Path | None, now: float) -> Row:
             {
                 **{"environment": who[0], "thread": who[1], **_about(all_, who)},
                 **{key: row[key] for key in ("project", "ticket", "folder", "own")},
-                **{"link": f"{_LINK}{who[0]}/{who[1]}", "changes": mine},
+                **{"link": thread_link(*who), "changes": mine},
                 "migrations": sorted(_migrations(mine)),
             }
         )
@@ -1973,11 +1977,16 @@ def lines_of(found: Row, now: float) -> list[str]:
         out += [f"  {why}" for why in machine["unread"]]
         for row in rows:
             files_ = [path for paths_ in row["changes"].values() for path in paths_]
+            contact = ""
+            if row.get("source") == "windows":
+                contact = f"Windows T3 · {row['project']} ({row['project_id']}) · {row['link']}"
+            elif not row["finished"]:
+                contact = neighbours.send(row["environment"], row["thread"], row["state"])
             said = [
                 neighbours.state_of(row, now),
                 f"{len(files_)} files" if files_ else "",
                 f"migrations {', '.join(row['migrations'])}" if row["migrations"] else "",
-                neighbours.send(row["environment"], row["thread"], row["state"]) if not row["finished"] else "",
+                contact,
             ]
             out.append(f"  * {neighbours.called(row)} · " + " · ".join(filter(None, said)))
     return out

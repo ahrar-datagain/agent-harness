@@ -1,9 +1,15 @@
+import io
 import json
+import os
 import sqlite3
+import sys
 import time
+from contextlib import chdir, closing, redirect_stdout
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
 
-from invented import HOME, SHOP, git, harness, migration, note, put, shop, t3
+from invented import HOME, ROOT, SHOP, git, harness, migration, note, put, shop, t3
 
 from harness_core import (
     desk,
@@ -151,3 +157,39 @@ carrier = harness("11-research", "work", "research", text=json.dumps(request), m
 if carrier:
     decision = places.decide(config, {"tool_name": places.LAUNCH, "tool_input": json.loads(carrier)}, one, time.time())
     note("11-research", json.dumps(decision, sort_keys=True))
+
+
+def windows() -> None:
+    import harness_cli
+    from harness_core import radar_windows
+
+    home = HOME / "computer"
+    data = home / ".t3/userdata"
+    data.mkdir(parents=True)
+    (data / "environment-id").write_text("windows")
+    group = home / "shops"
+    with closing(sqlite3.connect(data / "statev2.sqlite")) as db, db:
+        db.executescript((ROOT / "ways/t3_tables.sql").read_text())
+        for key in ("fruit", "bread"):
+            repo = group / key
+            repo.mkdir(parents=True)
+            git("init", "-qb", "main", at=repo)
+            git("commit", "--allow-empty", "-qm", key, at=repo)
+            put(db, "projection_projects", project_id=key, title="Shop", workspace_root=f"X:/shops/{key}")
+            put(db, "orchestration_v2_projection_threads", thread_id=f"prices-{key}", project_id=key, title="Prices", payload_json="{}")
+
+    mapped = radar_windows._windows
+    command = (sys.executable, "-I", "-S", "-B", "-X", "utf8", "-")
+    with (
+        chdir(group / "fruit"),
+        patch.dict(os.environ, HOME=str(home), T3CODE_HOME=str(home / "wsl")),
+        patch.object(radar_windows, "_windows", lambda path: mapped(Path("/mnt/x") / path.relative_to(home))),
+        patch.object(radar_windows, "_command", return_value=command),
+    ):
+        for words in ("brief", "radar threads", "radar threads --all --json", "radar threads --workspace ../bread"):
+            with redirect_stdout(io.StringIO()) as out:
+                status = harness_cli.main(words.split())
+            note("12-windows", f"$ harness {words}\n{out.getvalue()}[{status}]")
+
+
+windows()
