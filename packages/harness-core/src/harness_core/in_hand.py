@@ -148,7 +148,9 @@ def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Ite
         short = desk.answer_number(ask.id) or ask.id
         if short not in wanted:
             continue
-        reference = desk.answer_reference(ask)
+        ordinary = ask.kind in (desk.WORD, desk.STUCK)
+        original = ask._replace(id=short) if ordinary and ask.id != short else ask
+        reference = desk.answer_reference(original)
         matched = {short, reference} & numbers
         if not matched:
             continue
@@ -166,14 +168,29 @@ def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Ite
                 proof = world.mark(desk.objection(ask.sender, ask.id, ask.at))
                 if proof.seen == proof.over == ask.at and proof.first != ask.at and stopped < proof.first <= now:
                     stands += " · the matching receipt shows a time after the stop. This does not establish when the receipt or reply was created."
-        elif ask.over and desk.ours(ask) and ask.kind in (desk.WORD, desk.STUCK):
-            answered = False
+        elif ordinary:
+            stopped = world.dropped(ask)
+            if stopped:
+                stands += " · work stopped"
             reply = world.mark(reference)
-            closed = ask.over + (ask.when - ask.at)
-            directed = all(ask.original or ask.lead) and all(ask.sender) and not ask.called
-            if directed and reference != ask.id and reply.seen == reply.over == ask.at and 0 < reply.first < closed:
+            verified = (
+                not ask.called
+                and all(ask.sender)
+                and all(ask.original or ask.lead)
+                and reference != short
+                and ask.id in (short, reference)
+                and reply.seen == reply.over == ask.at > 0
+                and bool(reply.said)
+            )
+            before_withdrawal = not ask.over or 0 < reply.first < ask.over + (ask.when - ask.at)
+            before_stop = not stopped or 0 < reply.first < stopped
+            answered = verified and not (open_ or ask.over or stopped)
+            if answered:
+                mark = reply
+            elif verified and before_withdrawal and before_stop:
                 previous = reply.said
-            unlinked = not previous and bool(reply.said or (mark.over == ask.at > 0 and mark.said))
+            else:
+                unlinked = any(candidate.over and candidate.said for candidate in (reply, mark, world.mark(short)))
         if answered:
             stands = f"the answer: {mark.said}" if mark.said else "it is closed"
         elif previous:
