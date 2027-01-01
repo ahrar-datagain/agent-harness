@@ -209,8 +209,12 @@ _STOP_REPLIES: Final = f"""
                         WHERE q.thread_id = k.value AND q.status = 'pending')
        AND NOT EXISTS (SELECT 1 FROM {_MESSAGES} x INDEXED BY {_MESSAGES}_latest_user_idx
                         WHERE x.thread_id = k.value AND x.role = 'user' AND x.updated_at = m.updated_at AND x.message_id <> m.message_id)
-       AND NOT EXISTS (SELECT 1 FROM {_MESSAGES} x INDEXED BY {_MESSAGES}_thread_created_idx
-                        WHERE x.thread_id = k.value AND x.created_at >= m.created_at AND x.message_id NOT IN (m.message_id, a.message_id))
+       AND NOT EXISTS (
+           SELECT 1 FROM {_MESSAGES} x INDEXED BY {_MESSAGES}_thread_created_idx
+            WHERE x.thread_id = k.value AND x.created_at >= m.created_at AND x.message_id NOT IN (m.message_id, a.message_id)
+            GROUP BY x.created_at
+           HAVING count(x.message_id) <> 1 OR x.created_at <= m.updated_at OR x.updated_at >= a.created_at OR x.updated_at < x.created_at
+               OR x.role <> 'assistant' OR x.run_id IS NOT r.run_id OR x.streaming <> 0 OR {_json("x", "text")} IS NULL)
 """
 _RESTS: Final = f"""
     SELECT t.thread_id, {_json("t", "snoozedUntil")},
@@ -495,7 +499,7 @@ def _stop_replies(here: str, candidates: Mapping[str, str], now: float) -> dict[
     }
     indexes = {**_INDEXES, _MESSAGES + "_thread_created_idx": ("thread_id", "created_at", "message_id")}
     try:
-        with t3_runs.table_reader(columns, indexes, functions=("json_extract", "json_valid", "max")) as db:
+        with t3_runs.table_reader(columns, indexes, functions=("count", "json_extract", "json_valid", "max")) as db:
             rows = db.execute(_STOP_REPLIES, (json.dumps([*candidates]),))
             return {row[0]: proof for row in rows if (proof := _stop_reply(here, candidates, now, row))}
     except OSError, sqlite3.Error, HarnessError:
