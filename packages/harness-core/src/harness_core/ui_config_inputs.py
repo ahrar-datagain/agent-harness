@@ -12,7 +12,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness_core import calm_git, parity, radar, reach, receipts, routes, screen, ui_config_source, ui_config_walk
+from harness_core import calm_git, parity, radar, reach, receipts, routes, screen, ui_config_flow, ui_config_source, ui_config_walk
 from harness_core.leak.repository import within
 
 if TYPE_CHECKING:
@@ -428,8 +428,10 @@ class _App:
         seen: set[Path] = set()
         defined: set[tuple[Path, str]] = set()
         called: dict[tuple[Path, str], Origin] = {}
-        builders: set[tuple[Path, str]] = set()
-        spreads: dict[tuple[Path, str], Origin] = {}
+        modules: dict[Path, ui_config_source.Source] = {}
+        contexts: dict[Path, tuple[_Paths, dict[str, str], dict[str, tuple[Path, str]]]] = {}
+        methods = ui_config_walk.Proof()
+        roots: dict[SgNode, tuple[Path, str]] = {}
         validators: dict[Path, ui_config_source.Source] = {}
         consumers: list[tuple[Path, Path, ui_config_source.Source, SgNode]] = []
         mutation: Origin | None = None
@@ -478,8 +480,8 @@ class _App:
                     paths.imports(node)
                     continue
                 if spec in ("crypto", "node:crypto") and node.kind() == "import_statement":
-                    methods = node.find_all(kind="import_specifier")
-                    if methods and all((name := method.field("name")) and name.text() == _HASH for method in methods):
+                    specifiers = node.find_all(kind="import_specifier")
+                    if specifiers and all((name := method.field("name")) and name.text() == _HASH for method in specifiers):
                         paths.imports(node, (_HASH,))
                         continue
                 if spec in ("fs", "node:fs", "fs/promises", "node:fs/promises"):
@@ -496,20 +498,42 @@ class _App:
                             local_name = item.field("alias") or name
                             bindings[local_name.text()] = local_name
                             imports[local_name.text()] = (target, name.text())
-            folder_urls: set[SgNode] = set()
-            proof = ui_config_walk.local_calls(root) if not paths.functions else ui_config_walk.Proof()
-            builders.update((path, name) for name in proof.builders)
-            member_reads = proof.nodes
+            modules[path] = parsed
+            contexts[path] = paths, readers, imports
+            for call in parsed.calls:
+                fn, args = call.field("function"), call.field("arguments")
+                if not fn or fn.text() not in ("require", "import") or not args or not (params := args.named_children()) or params[0].kind() != "string":
+                    continue
+                spec = params[0].text()[1:-1]
+                if spec not in ("fs", "node:fs", "node:path", "path"):
+                    if target := self.dependency(Origin(path, "import", call.range().start.line + 1), spec, workspace, files, pending):
+                        consumers.append((path, target, parsed, call))
             if path == self.config:
                 methods = ui_config_walk.config_methods(parsed, set(imports))
-                member_reads.update(methods.nodes)
-                verified = {name for name in set(methods.spreads.values()) if parsed.builder_calls(bindings[name])}
-                for spread, builder in methods.spreads.items():
-                    origin = Origin(path, "call", spread.range().start.line + 1)
-                    if builder not in verified:
-                        self.fail(origin)
+                calls_by_name: dict[str, set[SgNode]] = {}
+                for site, builder in methods.spreads.items():
+                    calls_by_name.setdefault(builder, set()).add(site)
+                for name, sites in calls_by_name.items():
+                    if not parsed.builder_calls(bindings[name], sites):
+                        self.fail(Origin(path, "call", min(site.range().start.line for site in sites) + 1))
                     else:
-                        spreads.setdefault(imports[builder], origin)
+                        roots.update((site, imports[name]) for site in sites)
+        closed = ui_config_flow.prove(self.config, modules, consumers, roots, methods.mapped)
+        if roots and not closed:
+            for site in roots:
+                self.fail(Origin(self.config, "call", site.range().start.line + 1))
+        for path, parsed in modules.items():
+            root = parsed.root
+            paths, readers, imports = contexts[path]
+            folder_urls: set[SgNode] = set()
+            if path in closed:
+                member_reads = closed[path]
+            else:
+                member_reads = ui_config_walk.local_calls(root).nodes if not paths.functions else set["SgNode"]()
+            if path == self.config:
+                member_reads.update(methods.nodes)
+                if closed:
+                    member_reads.update(mapped for site, mapped in methods.mapped.items() if site in roots)
             sorted_lists: dict[SgNode, SgNode] = {}
             if not mutation and (change := next((node for node in parsed.mutations if node not in member_reads), None)):
                 mutation = Origin(path, "binding", change.range().start.line + 1)
@@ -581,10 +605,7 @@ class _App:
                 if paths.functions.get(name) in _PATH_METHODS or name == "process.cwd" or (fn and scope.joins_listing(fn)):
                     continue
                 if name in ("require", "import") and params and params[0].kind() == "string":
-                    spec = params[0].text()[1:-1]
-                    if spec not in ("fs", "node:fs", "node:path", "path"):
-                        if target := self.dependency(Origin(path, "import", line), spec, workspace, files, pending):
-                            consumers.append((path, target, parsed, call))
+                    continue
                 elif params and (name in readers or paths.functions.get(name) == _FILE or _READ.fullmatch(name)):
                     bounded |= scope.scoped
                     operation = readers.get(name, "readFile" if name.endswith(".readFile") else _FILE)
@@ -605,9 +626,6 @@ class _App:
                     self.read(obj, paths, workspace, Origin(path, "constructor", obj.range().start.line + 1))
         for key, origin in called.items():
             if key not in defined:
-                self.fail(origin)
-        for key, origin in spreads.items():
-            if key not in builders:
                 self.fail(origin)
         for importer, target, source, statement in consumers:
             if target in validators and not source.accepts_validators(statement, validators[target].validators):

@@ -5,6 +5,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
 from harness_core import ui_config_source
+from harness_core.ui_config_source import Unproven as _Unproven
+from harness_core.ui_config_source import constant as _const
+from harness_core.ui_config_source import expect as _expect
+from harness_core.ui_config_source import iteration as _each
+from harness_core.ui_config_source import only_child as _one
+from harness_core.ui_config_source import parameters as _parameters
+from harness_core.ui_config_source import required_field as _field
 
 if TYPE_CHECKING:
     from ast_grep_py import SgNode
@@ -35,28 +42,6 @@ class Walk:
         return True
 
 
-class _Unproven(Exception):
-    pass
-
-
-def _expect(condition: bool) -> None:
-    if not condition:
-        raise _Unproven
-
-
-def _field(node: SgNode, key: str) -> SgNode:
-    value = node.field(key)
-    if value is None:
-        raise _Unproven
-    return value
-
-
-def _one(node: SgNode) -> SgNode:
-    children = node.named_children()
-    _expect(len(children) == 1)
-    return children[0]
-
-
 def _expression(node: SgNode) -> SgNode:
     while node.kind() in ("statement_block", "expression_statement", "parenthesized_expression", "non_null_expression"):
         node = _one(node)
@@ -71,21 +56,6 @@ def _call(node: SgNode, method: str, scope: Scope | None = None) -> list[SgNode]
     return _field(call, "arguments").named_children()
 
 
-def _const(node: SgNode) -> tuple[str, SgNode]:
-    _expect(node.kind() == "lexical_declaration" and node.children()[0].kind() == "const")
-    var = _one(node)
-    name = _field(var, "name")
-    _expect(name.kind() == "identifier")
-    return name.text(), _field(var, "value")
-
-
-def _each(node: SgNode) -> tuple[str, SgNode, SgNode]:
-    _expect(node.kind() == "for_in_statement" and _field(node, "kind").text() == "const" and _field(node, "operator").text() == "of")
-    name = _field(node, "left")
-    _expect(name.kind() == "identifier")
-    return name.text(), _field(node, "right"), _field(node, "body")
-
-
 @dataclass(frozen=True)
 class _Factory:
     arity: int
@@ -98,25 +68,14 @@ type _Scope = ChainMap[str, str | _Factory]
 @dataclass
 class Proof:
     nodes: set[SgNode] = field(default_factory=set["SgNode"])
-    builders: set[str] = field(default_factory=set[str])
+    pushes: set[SgNode] = field(default_factory=set["SgNode"])
+    mapped: dict[SgNode, SgNode] = field(default_factory=dict["SgNode", "SgNode"])
     spreads: dict[SgNode, str] = field(default_factory=dict["SgNode", str])
 
 
 def _bind(scope: _Scope, name: str, kind: str | _Factory) -> None:
     _expect(name not in scope and name not in ("Set", "Object", "JSON", "process", "require", "__dirname", "URL", "Number"))
     scope[name] = kind
-
-
-def _parameters(fn: SgNode) -> list[SgNode]:
-    if param := fn.field("parameter"):
-        return [param]
-    names: list[SgNode] = []
-    for arg in _field(fn, "parameters").named_children():
-        if arg.kind() == "required_parameter":
-            _expect(not arg.field("value"))
-            arg = _field(arg, "pattern")
-        names.append(arg)
-    return names
 
 
 def _factory(fn: SgNode, scope: _Scope, proof: Proof, arity: int | None = None) -> _Factory:
@@ -273,7 +232,8 @@ def _action(call: SgNode, scope: _Scope, proof: Proof, *, check: bool = False) -
         if scope.get(method.text()) == "import":
             args = _field(source, "arguments")
             _expect(args.kind() == "arguments" and not args.named_children())
-            proof.spreads[call] = method.text()
+            proof.spreads[source] = method.text()
+            proof.pushes.add(call)
         else:
             _expect(_projection(source, scope, proof) == "array")
     else:
@@ -343,9 +303,7 @@ def local_calls(root: SgNode) -> Proof:
                     _bind(scope, name, _factory(node, scope, proof))
                     continue
                 _bind(scope, name, "function")
-                result = _local_data(_field(node, "body").named_children(), scope.new_child(), proof)
-                if exported and result in ("output", "array") and node.children()[0].kind() != "async" and statement.children()[1] == node:
-                    proof.builders.add(name)
+                _local_data(_field(node, "body").named_children(), scope.new_child(), proof)
             else:
                 name, value = _const(node)
                 _expect(_expression(value).kind() != "identifier")
@@ -364,6 +322,11 @@ def _returned_spreads(statement: SgNode, imports: set[str], proof: Proof) -> Non
         method = _field(call, "function")
         if method.kind() == "identifier" and method.text() in imports:
             proof.spreads[call] = method.text()
+        elif method.kind() == "member_expression" and _field(method, "property").text() == "map":
+            receiver = _field(method, "object")
+            if receiver.kind() == "call_expression" and (fn := receiver.field("function")) and fn.kind() == "identifier" and fn.text() in imports:
+                proof.spreads[receiver] = fn.text()
+                proof.mapped[receiver] = call
 
 
 def config_methods(source: ui_config_source.Source, imports: set[str]) -> Proof:
@@ -373,9 +336,7 @@ def config_methods(source: ui_config_source.Source, imports: set[str]) -> Proof:
         value = statement.field("value")
         if statement.kind() != "export_statement" or not value:
             continue
-        if value.kind() == "identifier" and len(source.uses[value.text()]) != 2:
-            continue
-        value = source.value(value)
+        value = source.config_value(value)
         if value.kind() != "object":
             continue
         for method in value.named_children():
@@ -388,7 +349,7 @@ def config_methods(source: ui_config_source.Source, imports: set[str]) -> Proof:
                 params = _parameters(method)
                 body = _field(method, "body").named_children()
                 scope = imported.new_child()
-                if body:
+                if body and not params:
                     _returned_spreads(body[-1], imports, proof)
                 if params:
                     _expect(len(params) == 1 and params[0].kind() == "identifier" and bool(body))
@@ -407,7 +368,7 @@ def config_methods(source: ui_config_source.Source, imports: set[str]) -> Proof:
                     proof.nodes.update(n for n in part.nodes if n.kind() == "assignment_expression")
                 else:
                     _local_data(body, scope, part)
-                    proof.nodes.update(part.spreads)
+                    proof.nodes.update(part.pushes)
                     proof.spreads.update(part.spreads)
             except _Unproven:
                 continue
