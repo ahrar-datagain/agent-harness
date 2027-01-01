@@ -125,6 +125,45 @@ def _existing(state: Path, world: desk.World, a: Attempt, line: Mapping[str, str
     return a
 
 
+def _new_tips(state: Path, world: desk.World, mine: Address, db: sqlite3.Connection, tips: set[str]) -> None:
+    if not tips:
+        return
+    _require(not any(x.sender == mine and x.ready and x.tip in tips for x in world.lines))
+    used = """WITH tips AS (SELECT value FROM json_each(?1))
+              SELECT 1 FROM readings WHERE thread=?2 AND tip IN tips
+              UNION ALL SELECT 1 FROM reading_shares WHERE thread=?2 AND tip IN tips
+              UNION ALL SELECT 1 FROM reading_starts s LEFT JOIN readings r ON r.id=s.reading
+                        WHERE s.tip IN tips AND (r.thread IS NULL OR r.thread=?2)
+              LIMIT 1"""
+    _require(not db.execute(used, (json.dumps(sorted(tips)), mine[1])).fetchone())
+    with migration_view.opened(desk.store(state)) as board_db:
+        if board_db and board_db.execute("SELECT 1 FROM sqlite_schema WHERE name='desk_handed'").fetchone():
+            query = "SELECT 1 FROM desk_handed WHERE thread=? AND tip IN (SELECT value FROM json_each(?)) LIMIT 1"
+            _require(not board_db.execute(query, (mine[1], json.dumps([tip[: board.SHORT] for tip in tips]))).fetchone())
+
+
+def preflight(state: Path, world: desk.World, mine: Address, units: Mapping[str, str]) -> set[str]:
+    owner = _process()
+    prefix = "ready:" + _stamp(mine) + ":"
+    with readings.writing(state) as db:
+        wanted = json.dumps(units)
+        sql = """SELECT tip, unit, json_type(about,'$.ready') FROM reading_hands
+                 WHERE thread=? AND tip IN (SELECT key FROM json_each(?))"""
+        fresh = set(units)
+        for tip, unit, receipt in db.execute(sql, (mine[1], wanted)):
+            _require(receipt == "array" and units[tip] == unit)
+            fresh.remove(tip)
+        outstanding = """SELECT name, said FROM kept WHERE name GLOB ?1
+                         AND (name IN (SELECT ?2 || key FROM json_each(?3))
+                              OR said ->> '$.unit' IN (SELECT value FROM json_each(?3)))"""
+        for key, raw in db.execute(outstanding, (prefix + "*", prefix, wanted)):
+            tip, row = key.removeprefix(prefix), json.loads(raw)
+            _require(tip in fresh and row.get("unit") == units[tip] and row.get("prepared") and _gone(row["owner"], owner))
+            fresh.remove(tip)
+        _new_tips(state, world, mine, db, fresh)
+        return fresh
+
+
 def begin(
     state: Path, world: desk.World, mine: Address, lead: Address, unit: str, now: float, line: Mapping[str, str], shown: board.Shown, ordinary: bool
 ) -> tuple[Attempt, bool] | None:
@@ -139,12 +178,12 @@ def begin(
             original = a._replace(at=prior["at"])
             _require(prior["request"] == _stamp([original, prior["owner"]]) and 0 < now - original.at < desk.KEPT_S)
             return original, False
-        if hand and "ready" in json.loads(hand[3]):
+        if hand:
+            _require("ready" in json.loads(hand[3]))
             return _existing(state, world, a, line, shown, hand), True
-        if hand or not ordinary or world.led.get(mine) != lead or not a.assigned:
+        _new_tips(state, world, mine, db, {a.tip})
+        if not ordinary or world.led.get(mine) != lead or not a.assigned:
             return None
-        last = world.newest.get((mine, unit))
-        _require(not last or last.tip != a.tip or not last.ready)
         prefix = a.name.removesuffix(a.tip)
         _require(not db.execute("SELECT 1 FROM kept WHERE name GLOB ? AND said ->> '$.unit'=?", (prefix + "*", unit)).fetchone())
         neighbours_list.keep(db, now, **{a.name: dict(request=_stamp([a, owner]), unit=unit, at=now, owner=owner, payload=request, assigned=a.assigned)})
