@@ -428,26 +428,33 @@ class Ends(NamedTuple):
     told: dict[tuple[str, Address], float]
 
 
+def _parties(join: str, qualifier: str = "") -> str:
+    between = f" {join} {qualifier}"
+    return rf"{qualifier}(?:writers?(?:{between}reviewers?)?|reviewers?(?:{between}writers?)?|agents?)"
+
+
 _STOP: Final = re.compile(r"(?:please )?(?:stop|halt)(?: (?:all |this |the |your )?(?:current )?(?:work|assignment|task))?(?: now| immediately)?!?")
 _ATTRIBUTION: Final = re.compile(
-    r"(?:the )?owner(?:['’]s)?(?: (?:just|has|said|says|asked|wrote|verbatim|exact|request|words|message|stop|order|at|\d+:\d+(?: [a-z]+)?)\b|[, :])*+"
-    r"""["“](?:can\.? you |could you )?(?:please )?stop(?: now)?[.?!]?["”][.:]? """
+    r"(?:the )?owner(?:['’]s (?:(?:exact )?words|message|(?:stop )?(?:request|order))|(?: has)?(?: just)? (?:said|says|asked|wrote))?"
+    r"(?:,? verbatim)?(?: at \d{1,2}:\d{2}(?: (?-i:[A-Z]{2,5}))?)?:? "
+    r"""["“](?:can\.? you |could you )?(?:please )?stop(?: now)?[.?!]?["”][.:]? """,
+    re.I,
 )
 _ACTIVITY: Final = r"(?:submissions|starts|retries|edits|releases|checks|reports)"
 _WIND_DOWN: Final = re.compile(
-    r"(?:immediately )?(?:pass|relay|send) (?:the |this )?stop to (?:all |active |your |the )*(?:writers?|reviewers?|agents?)"
-    r"(?: and (?:reviewers?|writers?))?(?: on this assignment)?"
-    r"|stop (?:your |own |all )*(?:checks|monitoring)(?: and monitoring)?"
+    r"(?:immediately )?(?:pass|relay|send) (?:the |this )?stop to (?:all )?(?:your |the )?(?:active )?"
+    rf"{_parties('and')}(?: on this assignment)?"
+    r"|stop (?:your (?:own )?|all )?(?:checks(?: and monitoring)?|monitoring)"
     rf"|no (?:new )?{_ACTIVITY}(?:,? (?:or |and )?{_ACTIVITY})*"
     r"|preserve (?:all )?existing work(?: and leave shared services alone)?|leave shared services alone"
     r"|no (?:further|more) reports?(?: (?:are )?(?:needed|required))?"
 )
-_PARTY: Final = r"(?:(?:both|all) )?(?:(?:the|my|both) )?(?:writers?|reviewers?|agents?)"
+_PARTIES: Final = _parties("and", r"(?:both |all )?(?:the |my )?")
 _PRESERVED: Final = r"(?:existing work(?: and shared services)?|shared services) (?:is |are |was |were |remain |remains )?(?:preserved|untouched|unchanged)"
 _ACK: Final = re.compile(r"\s*(?:i\s+(?:have\s+)?)?stopped(?:\.(?=\s|$)|(?=\s*$))", re.I)
 _CONFIRMED: Final = re.compile(
-    rf"{_PARTY}(?: and {_PARTY})? (?:is |was |are |were |had |have )?(?:already )?(?:finished|inactive|done|stopped|no longer active)"
-    rf"|no {_PARTY}(?: or {_PARTY})? (?:are|were) active"
+    rf"{_PARTIES} (?:is |was |are |were |had |have )?(?:already )?(?:finished|inactive|done|stopped|no longer active)"
+    rf"|no {_parties('or')} (?:are|were) active"
     rf"|{_PRESERVED}(?: and {_PRESERVED})?"
     r"|i (?:have )?preserved existing work(?: and left shared services (?:alone|untouched))?"
     r"|i (?:have )?left (?:existing work and )?shared services (?:alone|untouched|unchanged)"
@@ -464,10 +471,10 @@ def _acknowledges(text: object) -> bool:
 def _stop_order(text: object) -> bool:
     if not isinstance(text, str):
         return False
-    body = " ".join(text.lower().split())
+    body = " ".join(text.split())
     if prefix := _ATTRIBUTION.match(body):
         body = body[prefix.end() :]
-    first, *rest = body.removesuffix(".").split(". ")
+    first, *rest = body.lower().removesuffix(".").split(". ")
     return bool(_STOP.fullmatch(first)) and all(_WIND_DOWN.fullmatch(line) for line in rest)
 
 
