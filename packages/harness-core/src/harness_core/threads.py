@@ -190,6 +190,28 @@ _LEFT: Final = f"""
              WHERE m.thread_id = t.thread_id AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT 1)
       FROM json_each(?1) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
 """
+_STOP_REPLIES: Final = f"""
+    SELECT k.value, r.requested_at, r.completed_at, m.created_at, m.updated_at, a.created_at, a.updated_at,
+           {_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")}, {_json("m", "linkedSender.environmentId")},
+           {_json("m", "text")}, {_json("a", "text")}
+      FROM json_each(?) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
+        ON r.thread_id = k.value AND r.ordinal = (SELECT max(x.ordinal) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = k.value)
+      CROSS JOIN {_MESSAGES} m ON m.message_id = (
+          SELECT x.message_id FROM {_MESSAGES} x INDEXED BY {_MESSAGES}_latest_user_idx
+           WHERE x.thread_id = k.value AND x.role = 'user' ORDER BY x.updated_at DESC LIMIT 1)
+      CROSS JOIN {_MESSAGES} a ON a.message_id = (
+          SELECT x.message_id FROM {_MESSAGES} x INDEXED BY {_MESSAGES}_thread_created_idx
+           WHERE x.thread_id = k.value ORDER BY x.created_at DESC LIMIT 1)
+     WHERE r.status = 'completed' AND r.run_id <> '' AND m.run_id = r.run_id AND a.run_id = r.run_id
+       AND m.streaming = 0 AND a.streaming = 0 AND a.role = 'assistant' AND {_json("m", "createdBy")} = 'agent'
+       AND {_json("m", "notification")} IS NULL AND {_json("m", "delegatedCompletion")} IS NULL
+       AND NOT EXISTS (SELECT 1 FROM {_REQUESTS} q INDEXED BY {_REQUESTS}_thread_status_idx
+                        WHERE q.thread_id = k.value AND q.status = 'pending')
+       AND NOT EXISTS (SELECT 1 FROM {_MESSAGES} x INDEXED BY {_MESSAGES}_latest_user_idx
+                        WHERE x.thread_id = k.value AND x.role = 'user' AND x.updated_at = m.updated_at AND x.message_id <> m.message_id)
+       AND NOT EXISTS (SELECT 1 FROM {_MESSAGES} x INDEXED BY {_MESSAGES}_thread_created_idx
+                        WHERE x.thread_id = k.value AND x.created_at >= m.created_at AND x.message_id NOT IN (m.message_id, a.message_id))
+"""
 _RESTS: Final = f"""
     SELECT t.thread_id, {_json("t", "snoozedUntil")},
            (SELECT {_json("i", "updatedAt", "message", "stoppedBy.environmentId", "stoppedBy.threadId")}
@@ -390,10 +412,94 @@ def _wrote(here: str, rows: Collection[tuple[Any, ...]]) -> dict[tuple[str, Addr
     return heard
 
 
+class StopReply(NamedTuple):
+    sender: Address
+    order: float
+    ended: float
+
+
 class Ends(NamedTuple):
-    rests: dict[str, tuple[bool, str]]
+    rests: dict[str, tuple[bool, str | StopReply]]
     heard: dict[tuple[str, Address], float]
     told: dict[tuple[str, Address], float]
+
+
+_STOP: Final = re.compile(r"(?:please )?(?:stop|halt)(?: (?:all |this |the |your )?(?:current )?(?:work|assignment|task))?(?: now| immediately)?!?")
+_ATTRIBUTION: Final = re.compile(
+    r"(?:the )?owner(?:['’]s)?(?: (?:just|has|said|says|asked|wrote|verbatim|exact|request|words|message|stop|order|at|\d+:\d+(?: [a-z]+)?)\b|[, :])*+"
+    r"""["“](?:can\.? you |could you )?(?:please )?stop(?: now)?[.?!]?["”][.:]? """
+)
+_ACTIVITY: Final = r"(?:submissions|starts|retries|edits|releases|checks|reports)"
+_WIND_DOWN: Final = re.compile(
+    r"(?:immediately )?(?:pass|relay|send) (?:the |this )?stop to (?:all |active |your |the )*(?:writers?|reviewers?|agents?)"
+    r"(?: and (?:reviewers?|writers?))?(?: on this assignment)?"
+    r"|stop (?:your |own |all )*(?:checks|monitoring)(?: and monitoring)?"
+    rf"|no (?:new )?{_ACTIVITY}(?:,? (?:or |and )?{_ACTIVITY})*"
+    r"|preserve (?:all )?existing work(?: and leave shared services alone)?|leave shared services alone"
+    r"|no (?:further|more) reports?(?: (?:are )?(?:needed|required))?"
+)
+_PARTY: Final = r"(?:(?:both|all) )?(?:(?:the|my|both) )?(?:writers?|reviewers?|agents?)"
+_PRESERVED: Final = r"(?:existing work(?: and shared services)?|shared services) (?:is |are |was |were |remain |remains )?(?:preserved|untouched|unchanged)"
+_ACK: Final = re.compile(r"\s*(?:i\s+(?:have\s+)?)?stopped(?:\.(?=\s|$)|(?=\s*$))", re.I)
+_CONFIRMED: Final = re.compile(
+    rf"{_PARTY}(?: and {_PARTY})? (?:is |was |are |were |had |have )?(?:already )?(?:finished|inactive|done|stopped|no longer active)"
+    rf"|no {_PARTY}(?: or {_PARTY})? (?:are|were) active"
+    rf"|{_PRESERVED}(?: and {_PRESERVED})?"
+    r"|i (?:have )?preserved existing work(?: and left shared services (?:alone|untouched))?"
+    r"|i (?:have )?left (?:existing work and )?shared services (?:alone|untouched|unchanged)"
+)
+
+
+def _acknowledges(text: object) -> bool:
+    if not isinstance(text, str) or not (ack := _ACK.match(text)):
+        return False
+    rest = " ".join(text[ack.end() :].lower().split())
+    return not rest or all(_CONFIRMED.fullmatch(line) for line in rest.removesuffix(".").split(". "))
+
+
+def _stop_order(text: object) -> bool:
+    if not isinstance(text, str):
+        return False
+    body = " ".join(text.lower().split())
+    if prefix := _ATTRIBUTION.match(body):
+        body = body[prefix.end() :]
+    first, *rest = body.removesuffix(".").split(". ")
+    return bool(_STOP.fullmatch(first)) and all(_WIND_DOWN.fullmatch(line) for line in rest)
+
+
+def _stop_reply(here: str, candidates: Mapping[str, str], now: float, row: tuple[Any, ...]) -> StopReply | None:
+    name, start, end, created, updated, first, last, local, linked, machine_, order, reply = row
+    if reply != candidates[name] or not _stop_order(order):
+        return None
+    when, ended = _seconds(updated), _seconds(end)
+    if not (0 < _seconds(start) <= _seconds(created) <= when < _seconds(first) <= _seconds(last) <= ended <= now):
+        return None
+    if local and linked is None and machine_ is None:
+        sender = here, local
+    elif local is None and linked and machine_:
+        sender = machine_, linked
+    else:
+        return None
+    if sender == (here, name) or not all(isinstance(part, str) and "\t" not in part for part in sender):
+        return None
+    return StopReply(sender, when, ended)
+
+
+def _stop_replies(here: str, candidates: Mapping[str, str], now: float) -> dict[str, StopReply]:
+    if not candidates:
+        return {}
+    columns = {
+        _RUNS: {**_COLUMNS[_RUNS], "run_id": "TEXT"},
+        _MESSAGES: {**_END_COLUMNS[_MESSAGES], "run_id": "TEXT", "streaming": "INTEGER"},
+        _REQUESTS: _COLUMNS[_REQUESTS],
+    }
+    indexes = {**_INDEXES, _MESSAGES + "_thread_created_idx": ("thread_id", "created_at", "message_id")}
+    try:
+        with t3_runs.table_reader(columns, indexes, functions=("json_extract", "json_valid", "max")) as db:
+            rows = db.execute(_STOP_REPLIES, (json.dumps([*candidates]),))
+            return {row[0]: proof for row in rows if (proof := _stop_reply(here, candidates, now, row))}
+    except OSError, sqlite3.Error, HarnessError:
+        return {}
 
 
 def _scheduled(names: str, now: float) -> set[str]:
@@ -426,8 +532,12 @@ def ends(here: str, rests: Collection[str], open_: Collection[str], now: float) 
         wrote = db.execute(_HEARD, (names, since)).fetchall()
         reported = db.execute(_REPORTED, (json.dumps([*open_]), since, here)).fetchall()
     scheduled = _scheduled(names, now) if left else set[str]()
-    words: dict[str, tuple[bool, str]] = {}
+    replies = _stop_replies(here, {name: text for name, wakes, text in left if not wakes and name not in scheduled and _acknowledges(text)}, now)
+    words: dict[str, tuple[bool, str | StopReply]] = {}
     for name, wakes, text in left:
+        if name in replies:
+            words[name] = False, replies[name]
+            continue
         said = str(text or "")[:2000]
         plain = re.sub(r"[*#`|]+|\[([^\]]*)\]\([^)]*\)", r"\1", said)
         words[name] = bool(wakes) or name in scheduled, "" if credential_text.find(said) else one_line(plain, 240)

@@ -325,6 +325,7 @@ class World:
     continued: dict[Address, tuple[Address, float]] = field(default_factory=dict[Address, tuple[Address, float]])
     reported: list[tuple[float, Address, Address, float]] = field(default_factory=list[tuple[float, Address, Address, float]])
     still: dict[Address, tuple[bool, str]] = field(default_factory=dict[Address, tuple[bool, str]])
+    stop_replies: dict[Address, tuple[Address, float]] = field(default_factory=dict[Address, tuple[Address, float]])
     origins: dict[Address, tuple[str, Collection[str]]] = field(default_factory=dict[Address, tuple[str, Collection[str]]])
     handed_in: dict[Address, set[str]] = field(default_factory=dict[Address, set[str]])
     roots: dict[str, Collection[str]] = field(default_factory=dict[str, Collection[str]])
@@ -972,6 +973,8 @@ def _rests(world: World) -> None:
     orders: dict[tuple[Address, Address], tuple[float, float]] = defaultdict(lambda: (0, 0))
     said: dict[tuple[Address, Address], float] = defaultdict(float)
     for when, sender, to, at in world.spoke:
+        if world.stop_replies.get(to) == (sender, at) and not world.machines.get(to[0]):
+            continue
         both = now_(sender), now_(to)
         orders[both] = max(orders[both], (when, at))
     own = [(x.said, x.sender, x.lead) for x in world.lines]
@@ -1076,7 +1079,16 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         where = "here" if machine == found.here else "on another machine"
         found.blind.append(f"It can't be seen {where} right now which threads have stopped: {why}.")
     _stops(found, machine, said.get("desk", {}), shift)
-    found.still |= {(machine, id_): (bool(wakes), last) for id_, (wakes, last) in said.get("still", {}).items()}
+    fresh = "still" not in said.get("since", {}) and "could not read how threads rest" not in said["unread"]
+    for id_, (wakes, last) in said.get("still", {}).items():
+        found.still[machine, id_] = bool(wakes), last
+        row = said["threads"].get(id_, {})
+        if not fresh or wakes or row.get("state") != "completed" or not (reply := row.get("stop_reply")):
+            continue
+        (where, sender), order, ended = reply
+        pair = "\t".join((id_, where, sender))
+        if 0 < order < ended == row.get("ended") <= said["made"] and order == said["heard"].get(pair) and order != said.get("told", {}).get(pair):
+            found.stop_replies[machine, id_] = (where, sender), order
     if machine == found.here:
         for pair, when in said.get("told", {}).items():
             parent, where, launched = pair.split("\t", 2)

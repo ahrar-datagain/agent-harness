@@ -61,6 +61,7 @@ NEW: Final = (
     "the original assignment behind each retained review verdict",
     "the format issued with each review order",
     "one reproduction on the earlier version for new short review orders",
+    "which order a resting thread acknowledged as a stop",
 )
 DOOR: Final = 17 + len(NEW)
 HANDED: Final = "handed"
@@ -218,6 +219,7 @@ def _thread(said: Row) -> Row:
         **({"no_start": True} if said.get("no_start") is True else {}),
         **({"asked": _time(said["asked"])} if said.get("asked") else {}),
         **({"ended": _time(said["ended"])} if said.get("ended") else {}),
+        **({"stop_reply": _stop_reply(said["stop_reply"])} if "stop_reply" in said else {}),
         **({"typed": _time(said["typed"])} if said.get("typed") else {}),
         **({"created": _time(said["created"])} if said.get("created") else {}),
         **({"helper": True} if said.get("helper") is True else {}),
@@ -237,9 +239,21 @@ def _rested_info(said: Any) -> list[Any]:
     return [_texts(160)(title), _time(began)]
 
 
-def _still(said: Any) -> list[Any]:
-    wakes, words = said
-    return [int(bool(wakes)), _texts(240)(words)]
+def _stop_reply(said: Any) -> list[Any]:
+    (machine, sender), order, ended = said
+    return [[_id(machine), _id(sender)], _time(order), _time(ended)]
+
+
+def _threads_and_still(said: Row) -> tuple[Row, Row]:
+    rows = _table(said["threads"], _id, _thread)
+    still: Row = {}
+    for name, (wakes, words) in said.get("still", {}).items():
+        if isinstance(words, threads.StopReply):
+            if not wakes and words.ended == rows.get(name, {}).get("ended"):
+                rows[name]["stop_reply"] = _stop_reply(words)
+            words = "Stopped."
+        still[_id(name)] = [int(bool(wakes)), _texts(240)(words)]
+    return rows, still
 
 
 def _ref(said: object) -> str:
@@ -789,14 +803,15 @@ def plain(name: str, said: Row) -> Row:
             if tickets.get("unavailable") and warning not in unread:
                 unread.insert(0, warning)
                 whose.insert(0, "tickets")
+            rows, still = _threads_and_still(said)
             return {
-                "threads": _table(said["threads"], _id, _thread),
+                "threads": rows,
                 "moved": _table(said["moved"], _id, _addresses),
                 "rested": _table(said.get("rested", {}), _id, _rested),
                 "rested_info": _table(said.get("rested_info", {}), _id, _rested_info),
                 "moving": _ids(said.get("moving", [])),
                 "heard": _table(said["heard"], _addresses, _time),
-                "still": _table(said.get("still", {}), _id, _still),
+                "still": still,
                 "told": _table(said.get("told", {}), _addresses, _time),
                 "lines": _table(said["lines"], _id, _ids),
                 "unread": unread,
