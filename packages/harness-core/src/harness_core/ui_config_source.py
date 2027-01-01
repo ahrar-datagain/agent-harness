@@ -46,9 +46,22 @@ def _shadows_global(name: str, parent: SgNode, node: SgNode) -> bool:
 
 
 def _unwrapped(node: SgNode) -> SgNode:
-    while node.kind() == "parenthesized_expression" and len(node.named_children()) == 1:
-        node = node.named_children()[0]
+    while node.kind() in ("parenthesized_expression", "as_expression"):
+        parts = node.named_children()
+        if not parts or node.kind() == "parenthesized_expression" and len(parts) != 1:
+            break
+        node = parts[0]
     return node
+
+
+def _receiver_method(node: SgNode) -> str:
+    parent = node.parent()
+    while parent and parent.kind() in ("parenthesized_expression", "as_expression"):
+        node, parent = parent, parent.parent()
+    if not parent or parent.kind() != "member_expression" or parent.field("object") != node:
+        return ""
+    method, call = parent.field("property"), parent.parent()
+    return method.text() if method and call and call.kind() == "call_expression" and call.field("function") == parent else ""
 
 
 def string_input(value: SgNode) -> bool:
@@ -93,10 +106,11 @@ class Source:
     root: SgNode
     calls: list[SgNode] = field(default_factory=list["SgNode"])
     constructors: list[SgNode] = field(default_factory=list["SgNode"])
-    mutation: SgNode | None = None
+    mutations: list[SgNode] = field(default_factory=list["SgNode"])
     shadow: SgNode | None = None
     constants: dict[str, SgNode] = field(default_factory=dict[str, "SgNode"])
     ambiguous: set[str] = field(default_factory=set[str])
+    used_outside_tuple: set[str] = field(default_factory=set[str])
     used_outside_test: set[str] = field(default_factory=set[str])
 
     def identifier(self, node: SgNode) -> None:
@@ -112,16 +126,20 @@ class Source:
                 declaration
                 and declaration.children()[0].kind() == "const"
                 and (scope := declaration.parent())
-                and scope.kind() in ("program", "statement_block")
+                and scope.kind() in ("program", "statement_block", "export_statement")
             ):
                 if name not in self.constants:
                     self.constants[name] = parent
                     return
             self.ambiguous.add(name)
             return
-        if parent.kind() == "member_expression" and (prop := parent.field("property")) and prop.text() == "test":
-            if (call := parent.parent()) and call.kind() == "call_expression" and call.field("function") == parent:
-                return
+        if parent.kind() == "type_query":
+            return
+        method = _receiver_method(node)
+        if method not in ("includes", "join"):
+            self.used_outside_tuple.add(name)
+        if method == "test":
+            return
         self.used_outside_test.add(name)
         if parent.kind() not in (
             "member_expression",
@@ -129,6 +147,7 @@ class Source:
             "binary_expression",
             "unary_expression",
             "parenthesized_expression",
+            "as_expression",
             "template_substitution",
             "return_statement",
             "ternary_expression",
@@ -144,15 +163,21 @@ class Source:
         if node.kind() != "identifier" or (name := node.text()) in self.ambiguous or not (var := self.constants.get(name)):
             return node
         declaration, value = var.parent(), var.field("value")
-        if not declaration or not value or declaration.parent() not in node.ancestors() or var.range().end.index > node.range().start.index:
+        scope = declaration.parent() if declaration else None
+        if scope and scope.kind() == "export_statement":
+            scope = scope.parent()
+        if not value or scope not in node.ancestors() or var.range().end.index > node.range().start.index:
             return node
         value = _unwrapped(value)
         if value.kind() == "regex" and name in self.used_outside_test:
+            return node
+        if value.kind() == "array" and name in self.used_outside_tuple:
             return node
         return value
 
     @cached_property
     def validation(self) -> set[SgNode]:
+        tuples: dict[SgNode, bool] = {}
         strings: set[SgNode] = set()
         tests: set[SgNode] = set()
         for call in reversed(self.calls):
@@ -165,6 +190,19 @@ class Source:
             params = [p for p in args.named_children() if p.kind() != "comment"]
             if method.text() == "test" and len(params) == 1 and self.value(obj).kind() == "regex" and string_input(self.value(params[0])):
                 tests.add(call)
+            elif method.text() in ("includes", "join") and len(params) == 1:
+                items = self.value(obj)
+                if items.kind() != "array":
+                    continue
+                if items not in tuples:
+                    parts = items.named_children()
+                    tuples[items] = bool(parts) and all(part.kind() == "string" for part in parts) and all(c.kind() != "," for c in items.children()[1:-1:2])
+                if not tuples[items]:
+                    continue
+                if method.text() == "includes" and string_input(self.value(params[0])):
+                    tests.add(call)
+                elif method.text() == "join" and params[0].kind() == "string":
+                    strings.add(call)
             elif method.text() == "slice" and len(params) in (1, 2) and all(p.kind() == "number" for p in params) and string_input(self.value(obj)):
                 strings.add(call)
             elif fn.text() == "JSON.stringify" and len(params) == 1 and (params[0] in strings or string_input(self.value(params[0]))):
@@ -224,8 +262,8 @@ def parse(path: Path, text: str) -> Source | Problem:
             source.identifier(node)
             if escaped:
                 uses.setdefault(node.text(), []).append(node)
-        elif not source.mutation and _changes_binding(node):
-            source.mutation = node
+        elif _changes_binding(node):
+            source.mutations.append(node)
         children = node.children()
         if escaped and not children and kind not in ("comment", "regex_pattern") and "\\" in node.text():
             if kind != "escape_sequence" or not (literal := node.parent()) or literal.kind() not in ("string", "template_string"):

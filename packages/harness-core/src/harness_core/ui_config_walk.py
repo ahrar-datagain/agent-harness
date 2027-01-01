@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections import deque
-from dataclasses import dataclass
+from collections import ChainMap, deque
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
@@ -84,116 +84,280 @@ def _each(node: SgNode) -> tuple[str, SgNode, SgNode]:
     return name.text(), _field(node, "right"), _field(node, "body")
 
 
-def _bind(scope: dict[str, str], name: str, kind: str) -> None:
-    _expect(name not in scope and name not in ("Set", "Object", "JSON", "process", "require", "__dirname", "URL"))
+@dataclass(frozen=True)
+class _Factory:
+    arity: int
+    result: str
+
+
+type _Scope = ChainMap[str, str | _Factory]
+
+
+@dataclass
+class Proof:
+    nodes: set[SgNode] = field(default_factory=set["SgNode"])
+    builders: set[str] = field(default_factory=set[str])
+    spreads: dict[SgNode, str] = field(default_factory=dict["SgNode", str])
+
+
+def _bind(scope: _Scope, name: str, kind: str | _Factory) -> None:
+    _expect(name not in scope and name not in ("Set", "Object", "JSON", "process", "require", "__dirname", "URL", "Number"))
     scope[name] = kind
 
 
-def _projection(node: SgNode, scope: dict[str, str], proven: set[SgNode]) -> str:
+def _parameters(fn: SgNode) -> list[SgNode]:
+    if param := fn.field("parameter"):
+        return [param]
+    names: list[SgNode] = []
+    for arg in _field(fn, "parameters").named_children():
+        if arg.kind() == "required_parameter":
+            _expect(not arg.field("value"))
+            arg = _field(arg, "pattern")
+        names.append(arg)
+    return names
+
+
+def _arrow(fn: SgNode, scope: _Scope, proof: Proof, arity: int | None = None) -> _Factory:
+    _expect(fn.kind() == "arrow_function" and fn.children()[0].kind() != "async")
+    params = _parameters(fn)
+    _expect(arity is None or len(params) == arity)
+    nested = scope.new_child()
+    for param in params:
+        names = param.named_children() if arity == 1 and param.kind() == "array_pattern" else [param]
+        for name in names:
+            _expect(name.kind() == "identifier")
+            _bind(nested, name.text(), "value")
+    body = _field(fn, "body")
+    if body.kind() == "statement_block":
+        ret = _one(body)
+        _expect(ret.kind() == "return_statement")
+        body = _one(ret)
+    return _Factory(len(params), _projection(body, nested, proof))
+
+
+def _projection(node: SgNode, scope: _Scope, proof: Proof) -> str:
     node = _expression(node)
     kind = node.kind()
     if kind in ("string", "number", "true", "false", "null"):
         return "value"
     if kind in ("identifier", "shorthand_property_identifier"):
-        _expect(node.text() in scope and scope[node.text()] not in ("set", "function"))
-        return scope[node.text()]
+        value = scope.get(node.text())
+        if not isinstance(value, str) or value in ("set", "function", "import", "argument"):
+            raise _Unproven
+        return value
     if kind == "member_expression":
         _expect(_field(node, "property").kind() == "property_identifier")
-        _projection(_field(node, "object"), scope, proven)
+        _projection(_field(node, "object"), scope, proof)
+        return "value"
+    if kind == "subscript_expression":
+        _expect(_field(node, "index").text() == "0" and _projection(_field(node, "object"), scope, proof) == "array")
+        return "value"
+    if kind == "unary_expression":
+        _expect(_field(node, "operator").text() == "!")
+        _projection(_field(node, "argument"), scope, proof)
         return "value"
     if kind == "binary_expression":
-        _expect(_field(node, "operator").text() in ("??", "||"))
-        _projection(_field(node, "left"), scope, proven)
-        _projection(_field(node, "right"), scope, proven)
+        _expect(_field(node, "operator").text() in ("??", "||", "!==", "===", "-"))
+        _projection(_field(node, "left"), scope, proof)
+        _projection(_field(node, "right"), scope, proof)
         return "value"
     if kind in ("object", "array"):
         for item in node.named_children():
             if kind == "object" and item.kind() != "shorthand_property_identifier":
                 _expect(item.kind() == "pair" and _field(item, "key").kind() in ("property_identifier", "string"))
                 item = _field(item, "value")
-            _projection(item, scope, proven)
+            if item.kind() == "spread_element":
+                source = _one(item)
+                if source.kind() == "new_expression":
+                    _expect(_field(source, "constructor").text() == "Set")
+                    proof.nodes.add(source)
+                    source = _one(_field(source, "arguments"))
+                _expect(_projection(source, scope, proof) == "array")
+            else:
+                _projection(item, scope, proof)
         return kind
     _expect(kind == "call_expression")
-    proven.add(node)
+    result = _project_call(node, scope, proof)
+    proof.nodes.add(node)
+    return result
+
+
+def _project_call(node: SgNode, scope: _Scope, proof: Proof) -> str:
     fn = _field(node, "function")
-    arg = _one(_field(node, "arguments"))
-    if fn.text() in ("Object.entries", "Object.keys", "Object.values"):
-        _projection(arg, scope, proven)
+    args = _field(node, "arguments")
+    _expect(args.kind() == "arguments")
+    params = args.named_children()
+    if fn.text() in ("Object.entries", "Object.keys", "Object.values", "Number"):
+        _projection(_one(args), scope, proof)
+        return "value" if fn.text() == "Number" else "array"
+    if fn.kind() == "identifier":
+        factory = scope.get(fn.text())
+        if not isinstance(factory, _Factory) or len(params) != factory.arity:
+            raise _Unproven
+        for param in params:
+            _projection(param, scope, proof)
+        return factory.result
+    method = _field(fn, "property").text()
+    source = _projection(_field(fn, "object"), scope, proof)
+    if method == "split":
+        _expect(source == "value" and _one(args).kind() in ("string", "regex"))
         return "array"
-    _expect(_field(fn, "property").text() in ("map", "flatMap") and _projection(_field(fn, "object"), scope, proven) == "array")
-    _expect(arg.kind() == "arrow_function")
-    param = arg.field("parameter") or _one(_field(arg, "parameters"))
-    if param.kind() == "required_parameter":
-        _expect(not param.field("value"))
-        param = _field(param, "pattern")
-    names = param.named_children() if param.kind() == "array_pattern" else [param]
-    nested = scope.copy()
-    for name in names:
-        _expect(name.kind() == "identifier")
-        _bind(nested, name.text(), "value")
-    body = _field(arg, "body")
-    if body.kind() == "statement_block":
-        ret = _one(body)
-        _expect(ret.kind() == "return_statement")
-        body = _one(ret)
-    _projection(body, nested, proven)
+    if method == "sort":
+        _expect(source == "output")
+        _arrow(_one(args), scope, proof, 2)
+        return "array"
+    _expect(source == "array")
+    if method == "slice":
+        _expect(len(params) in (1, 2) and all(p.kind() == "number" for p in params))
+    elif method == "join":
+        _expect(_one(args).kind() == "string")
+        return "value"
+    else:
+        _expect(method in ("map", "flatMap", "filter"))
+        _arrow(_one(args), scope, proof, 1)
     return "array"
 
 
-def _local_data(statements: list[SgNode], scope: dict[str, str], proven: set[SgNode], *, module: bool = False) -> None:
+def _write(node: SgNode, scope: _Scope, proof: Proof) -> None:
+    target = _field(node, "left")
+    _expect(target.kind() == "member_expression")
+    direct = _field(target, "object")
+    while target.kind() == "member_expression":
+        name = _field(target, "property")
+        _expect(name.kind() == "property_identifier" and name.text() not in ("__proto__", "prototype", "constructor"))
+        target = _field(target, "object")
+    _expect(target.kind() == "identifier")
+    owner = scope.get(target.text())
+    _expect(owner == "argument" or owner == "record" and target == direct)
+    right = _field(node, "right")
+    if owner == "argument":
+        _expect(right.kind() in ("string", "number", "true", "false", "null", "array", "object"))
+    _projection(right, scope, proof)
+    proof.nodes.add(node)
+
+
+def _action(call: SgNode, scope: _Scope, proof: Proof, *, check: bool = False) -> None:
+    _expect(call.kind() == "call_expression")
+    fn = _field(call, "function")
+    target, action = _field(fn, "object"), _field(fn, "property").text()
+    actions = {"has": "set"} if check else {"add": "set", "push": "output"}
+    _expect(target.kind() == "identifier" and action in actions and scope.get(target.text()) == actions[action])
+    arg = _one(_field(call, "arguments"))
+    if arg.kind() == "spread_element":
+        source = _one(arg)
+        method = _field(source, "function")
+        _expect(action == "push" and method.kind() == "identifier" and scope.get(method.text()) == "import")
+        args = _field(source, "arguments")
+        _expect(source.kind() == "call_expression" and args.kind() == "arguments" and not args.named_children())
+        proof.spreads[call] = method.text()
+    else:
+        _projection(arg, scope, proof)
+    proof.nodes.add(call)
+
+
+def _local_data(statements: list[SgNode], scope: _Scope, proof: Proof) -> str:
+    result = ""
     for node in statements:
         if node.kind() in ("comment", "type_alias_declaration", "interface_declaration"):
             continue
-        if module and node.kind() == "export_statement":
-            node = _field(node, "declaration")
-        if module and node.kind() == "function_declaration":
-            _expect(not _field(node, "parameters").named_children())
-            _bind(scope, _field(node, "name").text(), "function")
-            _local_data(_field(node, "body").named_children(), scope.copy(), proven)
-        elif node.kind() == "lexical_declaration":
+        _expect(not result)
+        if node.kind() == "lexical_declaration":
             name, value = _const(node)
-            if not module and value.kind() == "new_expression":
+            if value.kind() == "new_expression":
                 _expect(_field(value, "constructor").text() == "Set" and not _field(value, "arguments").named_children())
-                proven.add(value)
+                proof.nodes.add(value)
                 _bind(scope, name, "set")
-            elif not module and value.kind() == "array" and not value.named_children():
+            elif value.kind() == "array" and not value.named_children():
                 _bind(scope, name, "output")
             else:
-                _expect(value.kind() != "identifier")
-                _bind(scope, name, _projection(value, scope, proven))
-        elif not module and node.kind() == "for_in_statement":
+                _expect(_expression(value).kind() != "identifier")
+                kind = _projection(value, scope, proof)
+                _bind(scope, name, "record" if value.kind() == "object" else kind)
+        elif node.kind() == "for_in_statement":
             item, source, body = _each(node)
-            _expect(_projection(source, scope, proven) == "array" and body.kind() == "statement_block")
-            local = scope.copy()
+            _expect(_projection(source, scope, proof) == "array")
+            local = scope.new_child()
             _bind(local, item, "value")
-            _local_data(body.named_children(), local, proven)
-        elif not module and node.kind() == "return_statement":
-            _projection(_one(node), scope, proven)
-        else:
-            _expect(not module)
-            if node.kind() == "if_statement":
-                _expect(not node.field("alternative") and _expression(_field(node, "consequence")).kind() == "continue_statement")
-                call = _expression(_field(node, "condition"))
-                actions = {"has": "set"}
+            _expect(not _local_data(body.named_children() if body.kind() == "statement_block" else [body], local, proof))
+        elif node.kind() == "return_statement":
+            result = _projection(_one(node), scope, proof)
+        elif node.kind() == "if_statement":
+            _expect(not node.field("alternative"))
+            condition = _expression(_field(node, "condition"))
+            body = _expression(_field(node, "consequence"))
+            if body.kind() == "continue_statement":
+                _action(condition, scope, proof, check=True)
             else:
-                _expect(node.kind() == "expression_statement")
-                call = _expression(node)
-                actions = {"add": "set", "push": "output"}
-            _expect(call.kind() == "call_expression")
-            proven.add(call)
-            fn = _field(call, "function")
-            target, action = _field(fn, "object"), _field(fn, "property").text()
-            _expect(target.kind() == "identifier" and action in actions and scope.get(target.text()) == actions[action])
-            _projection(_one(_field(call, "arguments")), scope, proven)
+                _expect(body.kind() == "assignment_expression")
+                _projection(condition, scope, proof)
+                _write(body, scope, proof)
+        else:
+            _expect(node.kind() == "expression_statement")
+            call = _expression(node)
+            if call.kind() == "assignment_expression":
+                _write(call, scope, proof)
+            else:
+                _action(call, scope, proof)
+    return result
 
 
-def local_calls(root: SgNode) -> set[SgNode]:
-    proven: set[SgNode] = set()
+def local_calls(root: SgNode) -> Proof:
+    proof = Proof()
+    scope: _Scope = ChainMap()
     try:
-        _local_data(root.named_children(), {}, proven, module=True)
-        return proven
+        for statement in root.named_children():
+            exported = statement.kind() == "export_statement"
+            node = _field(statement, "declaration") if exported else statement
+            if node.kind() in ("comment", "type_alias_declaration", "interface_declaration"):
+                continue
+            if node.kind() == "function_declaration":
+                _expect(not _parameters(node))
+                name = _field(node, "name").text()
+                _bind(scope, name, "function")
+                result = _local_data(_field(node, "body").named_children(), scope.new_child(), proof)
+                if exported and result in ("output", "array") and node.children()[0].kind() != "async" and statement.children()[1] == node:
+                    proof.builders.add(name)
+            else:
+                name, value = _const(node)
+                _expect(_expression(value).kind() != "identifier")
+                _bind(scope, name, _arrow(value, scope, proof) if value.kind() == "arrow_function" else _projection(value, scope, proof))
+        return proof
     except _Unproven:
-        return set()
+        return Proof()
+
+
+def config_methods(root: SgNode, imports: set[str]) -> Proof:
+    proof = Proof()
+    imported: _Scope = ChainMap({name: "import" for name in imports})
+    for statement in root.named_children():
+        value = statement.field("value")
+        if statement.kind() != "export_statement" or not value or value.kind() != "object":
+            continue
+        for method in value.named_children():
+            if method.kind() != "method_definition":
+                continue
+            part = Proof()
+            try:
+                params = _parameters(method)
+                body = _field(method, "body").named_children()
+                scope = imported.new_child()
+                if params:
+                    _expect(len(params) == 1 and params[0].kind() == "identifier" and bool(body))
+                    name = params[0].text()
+                    _bind(scope, name, "argument")
+                    _expect(body[-1].kind() == "return_statement" and _one(body[-1]).text() == name)
+                    for step in body[:-1]:
+                        write = _expression(step)
+                        _expect(write.kind() == "assignment_expression")
+                        _write(write, scope, part)
+                    proof.nodes.update(n for n in part.nodes if n.kind() == "assignment_expression")
+                else:
+                    _local_data(body, scope, part)
+                    proof.nodes.update(part.spreads)
+                    proof.spreads.update(part.spreads)
+            except _Unproven:
+                continue
+    return proof
 
 
 def _skip(node: SgNode, name: str) -> list[tuple[str, str]]:
