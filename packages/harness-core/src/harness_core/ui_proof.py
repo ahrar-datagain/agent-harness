@@ -1047,7 +1047,7 @@ def attach_visual_proof(
                 "reason": "missing_unstable_or_unbounded_input",
                 "side": "current",
                 "operation": problem.operation if problem else "file",
-                **({"line": problem.line} if problem else {}),
+                **({"line": problem.line} if problem and problem.line else {}),
                 "next": "harness_ui_routes",
                 "fix": "resolve_current_inputs_before_attaching",
             },

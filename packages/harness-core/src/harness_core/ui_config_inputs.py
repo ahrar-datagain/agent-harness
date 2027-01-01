@@ -12,7 +12,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness_core import calm_git, parity, radar, reach, receipts, routes, screen, ui_config_walk, ui_exports
+from harness_core import calm_git, parity, radar, reach, receipts, routes, screen, ui_config_source, ui_config_walk
 from harness_core.leak.repository import within
 
 if TYPE_CHECKING:
@@ -50,31 +50,6 @@ def _module_scope(node: SgNode) -> bool:
     return not any(p.kind() in scopes for p in node.ancestors())
 
 
-def _changes_bindings(root: SgNode) -> SgNode | None:
-    for node in root.find_all(any=[{"kind": k} for k in ("augmented_assignment_expression", "update_expression", "assignment_expression", "for_in_statement")]):
-        if node.kind() == "for_in_statement" and node.field("kind"):
-            continue
-        if node.kind() != "assignment_expression" or not (left := node.field("left")) or left.text() != "module.exports":
-            return node
-    return None
-
-
-def _shadows_path_globals(root: SgNode) -> SgNode | None:
-    for node in root.find_all(any=[{"kind": k} for k in ("identifier", "shorthand_property_identifier_pattern", "type_identifier")]):
-        parent = node.parent()
-        if node.kind() == "type_identifier" and (not parent or parent.kind() not in ("class_declaration", "abstract_class_declaration", "class")):
-            continue
-        if node.text() in ("Object", "JSON"):
-            if not parent or parent.kind() != "member_expression" or parent.field("object") != node:
-                return node
-        if node.text() in ("URL", "process", "__dirname", "require"):
-            if parent and parent.field("value") == node and parent.kind() == "variable_declarator":
-                continue
-            if not parent or parent.kind() not in ("new_expression", "member_expression", "arguments", "call_expression"):
-                return node
-    return None
-
-
 def _returned_expression(call: SgNode) -> bool:
     for parent in call.ancestors():
         if parent.kind() in ("arrow_function", "method_definition"):
@@ -85,19 +60,6 @@ def _returned_expression(call: SgNode) -> bool:
         if parent.kind() not in ("return_statement", "member_expression", "call_expression", "arguments", "parenthesized_expression"):
             break
     return False
-
-
-def _string_input(value: SgNode) -> bool:
-    while value.kind() == "parenthesized_expression" and len(value.named_children()) == 1:
-        value = value.named_children()[0]
-    if value.kind() == "string":
-        return True
-    if value.kind() == "binary_expression":
-        left, right, op = value.field("left"), value.field("right"), value.field("operator")
-        if not (left and right and right.kind() == "string" and op and op.text() in ("||", "??")):
-            return False
-        value = left
-    return value.kind() == "member_expression" and bool(re.fullmatch(r"process\.env\.[a-zA-Z_$][\w$]*", value.text()))
 
 
 @dataclass
@@ -178,7 +140,11 @@ class _Paths:
     def data_call(self, call: SgNode, fn: SgNode, params: list[SgNode]) -> bool:
         if not params and (method := fn.field("property")) and method.text() in ("toUpperCase", "toLowerCase"):
             obj = fn.field("object")
-            return bool(obj and (self.scoped or _module_scope(call) or _returned_expression(call)) and _string_input(self.constants.get(obj.text(), obj)))
+            return bool(
+                obj
+                and (self.scoped or _module_scope(call) or _returned_expression(call))
+                and ui_config_source.string_input(self.constants.get(obj.text(), obj))
+            )
         if fn.text() not in ("Object.values", "Object.entries", "Object.keys") or len(params) != 1 or not (self.scoped or _module_scope(call)):
             return False
         value = params[0]
@@ -225,7 +191,7 @@ class _Paths:
             elif prop.text() == "update":
                 value = self.constants.get(params[0].text(), params[0])
                 read = value.field("function")
-                if not _string_input(value) and not (read and self.functions.get(read.text()) == _FILE):
+                if not ui_config_source.string_input(value) and not (read and self.functions.get(read.text()) == _FILE):
                     return False
             else:
                 return False
@@ -319,7 +285,7 @@ class _Paths:
     def values(self, node: SgNode, seen: frozenset[str] = frozenset()) -> set[str]:
         kind, text = node.kind(), node.text()
         if kind == "string" or kind == "template_string" and "$" not in text:
-            return {text[1:-1]}
+            return set() if "\\" in text else {text[1:-1]}
         if text in ("__dirname", "import.meta.dirname"):
             return {str(self.source.parent)}
         if text == "process.cwd()":
@@ -359,7 +325,7 @@ class Origin:
         return screen.name(self.source.relative_to(workspace))
 
     def describe(self, workspace: Path, *, prior: bool = False, revision: bool = False) -> str:
-        where = f"{self.filename(workspace)}:{self.line}"
+        where = self.filename(workspace) + (f":{self.line}" if self.line else "")
         if prior:
             return (
                 f"Prior configuration at {where} ({self.operation}) could have affected these pages. "
@@ -368,6 +334,11 @@ class Origin:
         fix = {
             "import": "Use a relative import that resolves to one readable workspace file.",
             "source": "Restore a readable, parseable local module without links.",
+            "parser": "Restore the configuration parser and rerun the route check.",
+            "syntax": "Correct the syntax at the reported location and rerun the route check.",
+            "encoding": "Use readable UTF-8 without NUL or replacement characters.",
+            "size": f"Keep each configuration module within {reach.LARGEST:,} bytes.",
+            "escape": "Use a directly traceable literal or identifier for this input.",
             "binding": "Use distinct, immutable bindings for the built-ins and input paths.",
             "readdirSync": "Use a fixed local directory and a direct, bounded walk without links.",
             "readFileSync": "Read a fixed, regular workspace file without links, including inside guards.",
@@ -376,6 +347,10 @@ class Origin:
         }.get(self.operation, "Replace the unverified call with a direct local operation whose file inputs can be traced.")
         subject = "Selected revision" if revision else "Current configuration"
         return f"{subject} at {where} ({self.operation}) has unverified inputs. {fix}"
+
+
+type _Loaded = tuple[ui_config_source.Source | ui_config_source.Problem, tuple[int, int, int] | None]
+type _Load = Callable[[Path, str], _Loaded]
 
 
 @dataclass
@@ -446,7 +421,7 @@ class _App:
                         return
         self.fail(origin)
 
-    def follow(self, workspace: Path, files: Mapping[Path, str], texts: Mapping[str, str], repos: Sequence[Path]) -> None:
+    def follow(self, workspace: Path, files: Mapping[Path, str], load: _Load, repos: Sequence[Path]) -> None:
         pending = deque([self.config])
         seen: set[Path] = set()
         defined: set[tuple[Path, str]] = set()
@@ -462,19 +437,13 @@ class _App:
             if oid is None or path.resolve() != path:
                 self.fail(Origin(path, "source"))
                 continue
-            if oid:
-                text = texts.get(oid, "")
-            elif path.is_file() and (info := path.stat()).st_size <= reach.LARGEST:
-                self.revisions[path] = info.st_dev, info.st_ino, info.st_ctime_ns
-                text = path.read_bytes().decode()
-            else:
-                text = ""
-            root = ui_exports.parse_script(path.name, text) if text else None
-            if not root:
-                self.fail(Origin(path, "source"))
+            parsed, stamp = load(path, oid)
+            if isinstance(parsed, ui_config_source.Problem):
+                self.fail(Origin(path, *parsed))
                 continue
-            if unsupported := root.find(any=[{"kind": "with_statement"}, {"kind": "decorator"}]):
-                self.fail(Origin(path, "source", unsupported.range().start.line + 1))
+            if stamp:
+                self.revisions[path] = stamp
+            root = parsed.root
             paths = _Paths(self.config.parent, path)
             readers = {_FILE: _FILE, "readFile": "readFile"}
             imports: dict[str, tuple[Path, str]] = {}
@@ -518,11 +487,12 @@ class _App:
             folder_urls: set[SgNode] = set()
             member_reads: set[SgNode] = ui_config_walk.local_calls(root) if not paths.functions else set()
             sorted_lists: dict[SgNode, SgNode] = {}
-            if not mutation and (change := _changes_bindings(root)):
+            if not mutation and (change := parsed.mutation):
                 mutation = Origin(path, "binding", change.range().start.line + 1)
             scopes = paths.scoped_calls(root)
+            member_reads.update(parsed.validation)
             bounded = bool(member_reads)
-            if ".pop" in text and _LIST in paths.functions.values():
+            if _LIST in paths.functions.values():
                 for node in root.named_children():
                     fn = node.field("declaration") if node.kind() == "export_statement" else node
                     if not fn or fn.kind() != "function_declaration" or not (params := fn.field("parameters")) or params.named_children():
@@ -542,7 +512,7 @@ class _App:
                             self.walks.setdefault(folder, set()).add(walk)
                     bounded = True
                     member_reads.update(proven)
-            for call in root.find_all(kind="call_expression"):
+            for call in parsed.calls:
                 if call in member_reads:
                     continue
                 scope = scopes.get(call, paths)
@@ -603,9 +573,9 @@ class _App:
                     )
                     called.setdefault(imports.get(name, (path, name)), Origin(path, operation, line))
             uses_bounded_inputs |= bounded
-            if bounded and (shadow := _shadows_path_globals(root)):
+            if bounded and (shadow := parsed.shadow):
                 self.fail(Origin(path, "binding", shadow.range().start.line + 1))
-            for obj in root.find_all(kind="new_expression"):
+            for obj in parsed.constructors:
                 if obj not in folder_urls and obj not in member_reads:
                     self.read(obj, paths, workspace, Origin(path, "constructor", obj.range().start.line + 1))
         for key, origin in called.items():
@@ -814,6 +784,24 @@ def inspect(workspace: Path, repos: Sequence[Path] | None = None, ref: str = "")
     before: dict[Path, str] = {}
     current: dict[Path, str] = {}
     texts: dict[str, str] = {}
+
+    @cache
+    def load(path: Path, oid: str) -> _Loaded:
+        if oid == "size":
+            return ui_config_source.Problem("size"), None
+        if oid:
+            return ui_config_source.parse(path, texts.get(oid, "")), None
+        try:
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                return ui_config_source.Problem("source"), None
+            if info.st_size > reach.LARGEST:
+                return ui_config_source.Problem("size"), None
+            text = path.read_bytes().decode(errors="replace")
+        except OSError:
+            return ui_config_source.Problem("source"), None
+        return ui_config_source.parse(path, text), (info.st_dev, info.st_ino, info.st_ctime_ns)
+
     roots = list(repos) if repos is not None else radar.discover_repos(workspace)
     with within(12):
         trees = {repo: receipts.git_tree_sha_for_commit(repo, ref or "HEAD") for repo in roots}
@@ -835,20 +823,22 @@ def inspect(workspace: Path, repos: Sequence[Path] | None = None, ref: str = "")
                 name = os.fsdecode(raw)
                 mode, _, blob, size = head.split()
                 path = repo / name
-                oid = blob.decode() if mode.startswith(b"100") and int(size) <= reach.LARGEST else "unreadable"
+                oid = blob.decode() if mode.startswith(b"100") else "unreadable"
+                if oid != "unreadable" and int(size) > reach.LARGEST:
+                    oid = "size"
                 if not ref:
                     before[path] = oid if name in dirty else ""
                 if name not in dirty:
                     found.page(repo, name)
                     current[path] = oid if ref else ""
-                if (ref or name in dirty) and path.suffix in _CODE and oid != "unreadable":
+                if (ref or name in dirty) and path.suffix in _CODE and oid not in ("unreadable", "size"):
                     needed.add(oid)
             for name in dirty:
                 path = repo / name
                 found.dirty.add(path.relative_to(workspace).as_posix())
                 if path.is_file():
                     current[path] = ""
-                    if path in before and before[path] != "unreadable" and not path.is_symlink():
+                    if path in before and before[path] not in ("unreadable", "size") and not path.is_symlink():
                         found.modified.add(path)
                     found.page(repo, name)
             texts.update(reach.texts(repo, [(oid, oid) for oid in needed]))
@@ -861,7 +851,7 @@ def inspect(workspace: Path, repos: Sequence[Path] | None = None, ref: str = "")
                 apps.setdefault(owner, []).append(app)
                 origin = Origin(config, "source")
                 try:
-                    app.follow(workspace, names, texts, roots)
+                    app.follow(workspace, names, load, roots)
                     if not ref and apps is found.apps:
                         for folder in app.listings | app.walks.keys():
                             origin = app.origins[folder]
