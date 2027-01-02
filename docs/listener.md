@@ -20,6 +20,7 @@ dependency findings. Exit 0 clean, 1 findings, 2 incomplete.
 
 ## Public resets
 
-Only the grant host polls reset-tracker.com, at most every five minutes. Peers read its offer.
-A report can prompt one usage check and grants no room. See `public_reset` in
-`harness roster --json`. Heavy use before the next reading can leave a reset marked "announced".
+Only the grant host polls reset-tracker.com, at most every five minutes.
+Helpers without a keeper read one linked publisher's report.
+It can prompt one usage check but grants no room.
+Heavy use can leave `public_reset` marked "announced" in `harness roster --json`.
