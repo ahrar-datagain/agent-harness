@@ -90,6 +90,7 @@ _YES: Final = re.compile(r"\W*(yes|ok|okay|go)\b", re.IGNORECASE)
 _NO: Final = re.compile(r"\W*(no|not|stop|wait)\b", re.IGNORECASE)
 _SAY_YES, _SAY_NO = "Yes, it may go live", "No, leave it as it is"
 _REFUSED: Final = "A reader has said no while it was looked at: "
+_HELD: Final = "Release on hold: "
 _WENT: Final = ("Went back", "COULD NOT GO BACK")
 _STEP: Final = re.compile(r"^([\w@.+-]+: )?STEP ")
 _NOT_GONE: Final = "Nobody could go one of its main ways, so nobody has seen it work"
@@ -127,6 +128,11 @@ class Unseen(HarnessError):
     def __init__(self, code: str, said: str) -> None:
         super().__init__(code)
         self.said = said
+
+
+class Held(Unseen):
+    def __init__(self, why: str) -> None:
+        super().__init__("live_held", _HELD + why)
 
 
 @dataclass
@@ -607,6 +613,58 @@ def _line(root: Path, how: Plan) -> str:
     return _commit(root, how.line or f"refs/remotes/{who_has.published(root)}")
 
 
+def _local_line(how: Plan) -> bool:
+    return bool(how.line and not how.line.startswith(REMOTE) and not how.staging and not how.via)
+
+
+def automatic_base(root: Path) -> str:
+    if os.environ.get("HARNESS_LIVE_JOB"):
+        return ""
+    if base := os.environ.get("HARNESS_LIVE_AUTO"):
+        return base
+    return os.environ.get("LIVE", "") if os.environ.get("HARNESS_LIVE_BATCH") and _local_line(plan(root)) else ""
+
+
+def _held(its: landing.Said, commits: Collection[str]) -> dict[str, str]:
+    world = its.world
+    if world.trouble:
+        return dict.fromkeys(commits, world.trouble)
+    units = {a.unit for a in world.asks if a.kind == desk.DONT and world.open(a)}
+    held = dict[str, str]()
+
+    def check(tip: str, unit: str, *sources: Address) -> None:
+        if tip not in commits:
+            return
+        if unit in units:
+            held[tip] = f"{unit} has an open objection."
+        for source in sources:
+            machine = world.now(source)[0]
+            if machine not in ("", desk.PART) and (world.machines.get(machine, "unknown") or machine in world.unread or machine in its.silent):
+                held.setdefault(tip, f"The desk for {unit} is out of date.")
+
+    for line in world.lines:
+        if line.ready:
+            check(line.tip, line.unit, line.sender, line.lead)
+    for word in its.words:
+        sources = (word.order.writer, word.order.lead) if word.order else (word.who,)
+        for key in word.ids:
+            check(key.rpartition("..")[2], word.unit, *sources)
+    return held
+
+
+def check_objections(config: paths.HarnessPaths, root: Path, old: str, new: str) -> None:
+    from harness_core import landing
+
+    try:
+        commits = set(calm_git.look(root, "rev-list", f"{old}..{new}", "--").decode().split())
+        its = landing.said(config.state, time.time(), commits)
+        held = _held(its, commits)
+    except readings.broken() as exc:
+        raise Held("the desk could not be checked.") from exc
+    if held:
+        raise Held(next(iter(held.values())))
+
+
 def _mended(bad: Run, since: Mapping[str, _Commit], all_: Collection[str]) -> bool:
     from harness_core import older_git
 
@@ -634,7 +692,8 @@ def ready(
     if not _in(root, old, tip):
         return Ready(waits=(f"What is live, {old[:9]}, isn't on the main line, so a new version would take something back.",))
     since = between(root, old, tip)
-    said, missing = _said(config, root, old, since, now, tip, how, facts)
+    said, its = _said(config, root, old, since, now, tip, how, facts)
+    held = _held(its, since) if not by_hand and _local_line(how) and not coordinated(root) else {}
     if guard and (by_hand or guard not in said or said[guard].state != who_read.YES or not said[guard].words):
         raise Unseen("live_guard", "The exact guard change needs a positive independent reading.")
     taken = by_hand or how.read == LANDED
@@ -642,12 +701,14 @@ def ready(
     for id_, one in since.items():
         state = said[id_].state if id_ in said else who_read.NOBODY
         name = f"{id_[:9]} {threads.one_line(one.title, 70)}"
-        if state == who_read.NO:
+        if id_ in held:
+            waits[f"{name}: {_HELD}{held[id_]}"] = None
+        elif state == who_read.NO:
             waits[f"{name}: a reader has said no."] = None
         elif state == who_read.LOOK and not by_hand:
             waits[f"{name}: a reader has said no, and another one yes. `harness live go` sends it all the same."] = None
         elif state == who_read.NOBODY and not taken and not needs_nobody(how, one):
-            waits[f"{name}: no reader yet." + (" Another machine has not been heard for a while." if missing else "")] = None
+            waits[f"{name}: no reader yet." + (" Another machine has not been heard for a while." if its.silent else "")] = None
         else:
             good.add(id_)
     prior = [x for x in said.keys() - since.keys() if said[x].state == who_read.NO or not by_hand and said[x].state == who_read.LOOK]
@@ -671,7 +732,7 @@ def ready(
 
 def _said(
     config: paths.HarnessPaths, root: Path, old: str, since: Mapping[str, _Commit], now: float, tip: str, how: Plan, facts: landing.Said | None = None
-) -> tuple[dict[str, who_read.Answer], list[str]]:
+) -> tuple[dict[str, who_read.Answer], landing.Said]:
     from harness_core import landing
 
     its = facts or landing.said(config.state, now, since)
@@ -681,7 +742,7 @@ def _said(
     if how.line and not how.line.startswith(REMOTE):
         lands = landing.Lands(config, root)
         joined(lands, its, tip, since, answers)
-    return answers, [why for why, _ in its.silent.values()]
+    return answers, its
 
 
 def joined(lands: landing.Lands, its: landing.Said, tip: str, since: Mapping[str, _Commit], answers: dict[str, who_read.Answer]) -> None:
@@ -958,7 +1019,7 @@ def _run(root: Path, old: str, new: str, now: float) -> Run:
 
 def _tried(all_: Sequence[Run], commit: str) -> Run | None:
     last = next((x for x in reversed(all_) if x.state != ASKS), None)
-    return last if last and last.new == commit and last.state == NOT_OUT and not last.why.startswith(_REFUSED) else None
+    return last if last and last.new == commit and last.state == NOT_OUT and not last.why.startswith((_REFUSED, _HELD)) else None
 
 
 def needs_nobody(how: Plan, one: _Commit) -> bool:
@@ -1386,8 +1447,13 @@ class Go:
         self._goes_back(one, [*worse.values()])
         return True
 
+    def _local_automatic(self) -> bool:
+        return not self.by_hand and not self.job and _local_line(self.how)
+
     def _still(self, asked: Run, found: Ready) -> bool:
         if asked.new not in found.commits:
+            return False
+        if self._local_automatic() and (not found.commit or not _in(self.root, asked.new, found.commit)):
             return False
         after = between(self.root, asked.new, found.commit or asked.new)
         return not _mended(asked, after, {asked.new})
@@ -1502,13 +1568,20 @@ class Go:
     def _refused(self, one: Run) -> str:
         who_read.hears(self.config.state, now := time.time())
         since = between(self.root, one.old, one.new)
-        said, _ = _said(self.config, self.root, one.old, since, now, one.new, self.how)
+        said, facts = _said(self.config, self.root, one.old, since, now, one.new, self.how)
+        if self._local_automatic() and (held := _held(facts, since)):
+            return _HELD + next(iter(held.values()))
         no = [
             f"{x[:9]} {threads.one_line(its.title, 70)}"
             for x, its in said.items()
             if its.state == who_read.NO or its.state == who_read.LOOK and not (self.by_hand and its.words[0].at < one.at)
         ]
-        return f"{no[-1]}" + (f", and {len(no) - 1} more" if len(no) > 1 else "") + "." if no else ""
+        return _REFUSED + no[-1] + (f", and {len(no) - 1} more" if len(no) > 1 else "") + "." if no else ""
+
+    @contextmanager
+    def _start(self, one: Run) -> Generator[None]:
+        check_objections(self.config, self.root, one.old, one.new)
+        yield
 
     def _goes(self, one: Run, *, told: bool = False) -> None:
         if not (now := self._now_live(one)):
@@ -1518,8 +1591,14 @@ class Go:
             self._stays(one, [f"{_where(hand)}. Somebody has sent that by hand, so it stays. `harness live go` sends this one all the same."])
             return
         before = _looks(self.root, self.how, one, self._log(one))
-        if no := self._refused(one):
-            self._stays(one, [_REFUSED + no])
+        try:
+            no = self._refused(one)
+        except readings.broken():
+            if not self._local_automatic():
+                raise
+            no = _HELD + "the desk could not be checked."
+        if no:
+            self._stays(one, [no])
             return
         env = self._env(one)
         if (
@@ -1540,6 +1619,9 @@ class Go:
             self._says(one, f"It has been going out for {LATE_S // 60} minutes and doesn't run yet. {self._last(one)}")
 
         starting = self.job.start(one, env) if self.job else None
+        if self._local_automatic():
+            env["HARNESS_LIVE_AUTO"] = one.old
+            starting = self._start(one)
         try:
             said = call(self.how.put, self.root, env, self.how.limit_s, self._log(one), late, leaves=True, starting=starting)
         except Unseen as exc:
@@ -1547,6 +1629,9 @@ class Go:
             return
         if self.job:
             self.job.code = said.code
+        if said.code == AGAIN and self._local_automatic() and said.last.startswith(_HELD):
+            self._stays(one, [said.last])
+            return
         if one.batch and said.code == 0:
             _record_delivery(self.config, self.root, one)
         wait = max(30.0, min(LATE_S, LATE_S - (self.clock() - began))) if said.code == 0 else 0
