@@ -30,6 +30,7 @@ from harness_core import (
     places,
     rules_source,
     said_once,
+    unsaid,
 )
 from harness_core.errors import HarnessError
 from harness_core.listener_cost import HOUR_S, Costs, folder, used_ms
@@ -188,6 +189,7 @@ class Asked:
     went_out: asyncio.Event = field(default_factory=asyncio.Event)
     map_if_slow: str | None = None
     superseded: bool = False
+    startup: str | None = None
 
 
 class Worker(NamedTuple):
@@ -253,6 +255,7 @@ class Front:
         self.told = said_once.Told(folder(config.state) / "told.json")
         self.said = improve.Said(folder(config.state) / "texts.json")
         self.last = dict[tuple[str, str], float]()
+        self.started = dict[said_once.Who, str]()
         self.costs = Costs(folder(config.state) / "costs.json")
         self.checks = listener_checks.Checks(self.costs)
         self.inherited = inherited
@@ -562,6 +565,8 @@ class Front:
             window=window,
             news=news or ("", []),
         )
+        if event in ("SessionStart", "SessionEnd"):
+            self.started.pop(who, None)
         if event == "SessionEnd":
             for key in list(self.edits):
                 if key[:2] == (who, asked.thread):
@@ -607,6 +612,10 @@ class Front:
             checked = await self.checks.replies(asked.checked, began + limit.soon, began + _GONE_S)
         if says_checks and not checked and self.checks.holds(who):
             self.checks.count("passed_by")
+        if limit.says and (event in ("SessionStart", "UserPromptSubmit") or event == "PreInvocation" and _GEMINI_BEGINS.search(body)):
+            with unsaid.noted("rules"):
+                async with asyncio.timeout(_NAMED_S):
+                    asked.startup = await asyncio.to_thread(rules_source.startup, self.config)
         hour = self.costs.hour()
         elapsed = (time.monotonic() - began) * 1000
         hour["waited"] += elapsed
@@ -674,6 +683,12 @@ class Front:
                 self.late[asked.who] = [(now, *one) for one in held] + self.late[asked.who]
             texts = self.said.lets(asked.who, asked.thread, told, now)
             self.told.left_out(asked.who, told, texts)
+        if asked.startup is not None and not stale and not asked.superseded and not asked.gone():
+            mark = rules_source.digest(asked.startup.encode())
+            if asked.startup and self.started.get(asked.who) != mark:
+                texts = [("rules", asked.startup), *texts]
+            if asked.who[0]:
+                self.started[asked.who] = mark
         if asked.provider == "antigravity":
             apart = [[text for part, text in texts if (part == "checks") is own] for own in (False, True)]
             out: Row = {one: rest[one] for one in ("decision", "overwrite") if one in rest}
@@ -805,6 +820,7 @@ class Front:
             self.compacting.pop(who, None)
             self.routed.discard(who)
             self.news.pop(who, None)
+            self.started.pop(who, None)
         if time.time() - self.began > LATE_KEPT_S:
             self.said.tidy(self.last)
 

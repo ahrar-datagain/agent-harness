@@ -36,6 +36,8 @@ conf.chmod(0o600)
 rules = conf.with_name("rules.md")
 rules.write_text("""# Shop
 
+- **Visible project threads.** Show the person who checks each order.
+  <!-- why: the shop needs a record | whose: the owner -->
 - Send the question to the subject desk.
   <!-- why: orders and prices have different desks | whose: the owner | for: leads | when: routed -->
 - Check the result against the order.
@@ -135,6 +137,11 @@ try:
         change = after("Edit", {"file_path": file}) if provider == "claude" else after("apply_patch", {"patch": f"*** Update File: {file}"})
         shows(provider, "changes a migration", asks(provider, step, talk, **change))
         shows(provider, "changes it again", asks(provider, step, talk, **change))
+        shows(
+            provider,
+            "before asking for review",
+            asks(provider, "PreToolUse", talk, tool_name="mcp__t3_code_direct__delegate_task", tool_input={"role": "review", "task": "Check the bill."}),
+        )
         task = after("mcp__t3_code__delegate_task", {"task": "Read the bill."})
         shows(provider, "asks for a reading", asks(provider, step, talk, **task))
         excuse = SHOP / "src/wait.py"
@@ -161,6 +168,8 @@ try:
     write = {"toolCall": {"name": "write_file", "args": {"file_path": file}}}
     shows("gemini", "start", asks(provider, "SessionStart", talk))
     shows("gemini", "first step", asks(provider, "PreInvocation", talk, invocationNum=0))
+    shows("gemini", "resumes", asks(provider, "SessionStart", talk, source="resume"))
+    shows("gemini", "first prompt without a start", asks(provider, "PreInvocation", "another-shop", invocationNum=0))
     shows("gemini", "writes a migration", asks(provider, "PostToolUse", talk, **write))
     shows("gemini", "the step after it", asks(provider, "PreInvocation", talk, invocationNum=1))
     rules = SHOP / "AGENTS.md"

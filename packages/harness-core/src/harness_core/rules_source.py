@@ -20,6 +20,7 @@ ARCHIVE: Final = "rules-archive.md"
 END: Final = "<!-- end -->"
 CLAUDE, CODEX, ANTIGRAVITY, LEADS = "claude", "codex", "antigravity", "leads"
 PROVIDERS: Final = (CLAUDE, CODEX, ANTIGRAVITY)
+STARTUP: Final = "visible-project-threads"
 WHY, WHOSE, FOR, ON, BUT, UNTIL, STAYS = "why", "whose", "for", "on", "but", "until", "stays"
 WHEN: Final = "when"
 EVENTS: Final = ("routed", "delegate", "edit")
@@ -85,6 +86,15 @@ class Source:
 
     def get(self, name: str) -> Rule | None:
         return next((one for one in self.rules if one.name == name), None)
+
+    @cached_property
+    def _startup(self) -> Rule | None:
+        rule = self.get(STARTUP)
+        return rule if rule and not rule.events and rule.readers == frozenset(PROVIDERS) else None
+
+    def startup(self, machine: str) -> str:
+        rule = self._startup
+        return rule.text if rule and rule.here(machine) else ""
 
     @cached_property
     def _groups(self) -> Callable[[str], Groups]:
@@ -327,6 +337,12 @@ def source(config: paths.HarnessPaths) -> tuple[Source, str] | None:
     if not isinstance(name, str) or not name or not (one := _read(copy)):
         raise Wrong("the received rules or the name of this machine are missing")
     return one, name
+
+
+def startup(config: paths.HarnessPaths) -> str:
+    if found := source(config):
+        return found[0].startup(found[1])
+    return ""
 
 
 def stamp(config: paths.HarnessPaths) -> Signature | None:

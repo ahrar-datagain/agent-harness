@@ -17,6 +17,7 @@ from harness_core import (
     everywhere,
     files,
     host,
+    installation,
     machines,
     paths,
     rules_look,
@@ -27,6 +28,8 @@ from harness_core import (
     version_there,
 )
 from harness_core.errors import HarnessError, render
+from harness_core.guard import settings
+from harness_core.guard.publish import publish_bytes
 from harness_core.late import day
 from harness_core.processes import finish_group
 from harness_core.rules_source import ANTIGRAVITY_READS, LEADS, Source, Wrong
@@ -34,6 +37,7 @@ from harness_core.rules_source import digest as _sha
 from harness_core.rules_source import source as source
 from harness_core.trip import Machine
 
+from . import rules_profiles
 from .discovery import locations
 from .probes import Check
 
@@ -63,6 +67,20 @@ def leads_shown(config: paths.HarnessPaths) -> Path:
     return Path("~") / file.relative_to(config.home) if file.is_relative_to(config.home) else file
 
 
+def guide_link(config: paths.HarnessPaths) -> bytes:
+    return f"If you lead a project or start agents, read the Agent Harness role guide at `{leads_shown(config)}`.\n".encode()
+
+
+def _installed_guide(config: paths.HarnessPaths, file: Path, raw: bytes) -> bool:
+    if file != rules_source.leads_file(config):
+        return raw == guide_link(config)
+    prefix, data, _ = installation.launcher_prefix(config)
+    if not prefix or not data:
+        return False
+    record = files.read_state(prefix / "release.json", base=data)
+    return isinstance(record, dict) and record.get("role_guide") == hashlib.sha256(raw).hexdigest()
+
+
 def comes_from(config: paths.HarnessPaths) -> str:
     return rules_source.said(config, "here").get("from", "")
 
@@ -84,6 +102,10 @@ def targets(config: paths.HarnessPaths, one: Source, name: str) -> dict[Path, st
 
 def write(config: paths.HarnessPaths) -> list[str]:
     if not (rules_source.place(config).exists() or (_folder(config) / rules_source.NAME).exists()):
+        if (_folder(config) / "windows.json").exists() and own(config):
+            with rules_source.turn(config):
+                if own(config) and not source(config):
+                    rules_profiles.windows(config, "", write=True)
         return []
     with rules_source.turn(config):
         if not (found := source(config)):
@@ -110,26 +132,52 @@ def _puts(config: paths.HarnessPaths, along: Mapping[Path, str], found: tuple[So
     of_these = dict(was if wrong is None else wrong)
     seen = _Seen(config, here)
 
-    def put(file: Path, text: str) -> None:
+    def put(file: Path, text: str, *, guide: bool = False) -> None:
         at = str(file)
-        if file.is_symlink():
+        if file.is_symlink() or guide and file.parent.is_symlink():
             of_these[at] = "it is a link, and whoever made it may keep the file somewhere else"
             return
         of_these.pop(at, None)
-        old, new = host.read(file) or b"", text.encode()
+        before, new = host.read(file), text.encode()
+        old = before or b""
         if old != new:
-            seen.replaces(file, _sha(old) if old.strip() else "")
-            mode = file.stat().st_mode & 0o777 if file.exists() else 0o755 if text.startswith("#!") else 0o644
+            if (
+                guide
+                and before is not None
+                and (old or at in seen.wrote)
+                and seen.wrote.get(at, seen.left.get(at)) != _sha(old)
+                and not _installed_guide(config, file, old)
+            ):
+                of_these[at] = "personal or edited guidance was kept"
+                return
+            if seen.left.get(at) != _sha(old):
+                seen.replaces(file, _sha(old) if old.strip() else "")
             file.parent.mkdir(parents=True, exist_ok=True)
-            files.atomic_write(file, new, mode=mode)
+            if guide:
+                edit = settings.Change(file, _folder(config), file.lstat() if before is not None else None, before, new)
+                publish_bytes(file, before, new, edit.info, write=True, recheck=edit.check_unchanged)
+            else:
+                mode = file.stat().st_mode & 0o777 if file.exists() else 0o755 if text.startswith("#!") else 0o644
+                files.atomic_write(file, new, mode=mode)
             changed.append(at)
         seen.wrote[at] = _sha(new)
+        seen.left.pop(at, None)
 
     for file, text in along.items():
         put(file, text)
     of_rules = targets(config, *found) if found else {}
     for file, text in of_rules.items():
-        put(file, text)
+        try:
+            put(file, text, guide=True)
+        except settings.PROBLEMS:
+            of_these[str(file)] = "the instructions could not be verified or written"
+    startup = found[0].startup(found[1]) if found else ""
+    native = rules_profiles.windows(config, startup, write=True)
+    changed.extend(f"Windows {name}" for name in native.get("changed", []))
+    for key in list(of_these):
+        if key.startswith("Windows/"):
+            del of_these[key]
+    of_these.update({f"Windows/{name}": why for name, why in native.get("issues", {}).items()})
     rules = sorted(map(str, of_rules))
     if changed or was != of_these or here.get("rules") != rules or seen.differs(here) or here.get("header_digest") != rules_source.HEADER_DIGEST:
         here = rules_source.said(config, "here")
@@ -143,6 +191,7 @@ class _Seen:
     def __init__(self, config: paths.HarnessPaths, here: Row) -> None:
         self.config = config
         self.wrote: Row = {**here.get("wrote", {})}
+        self.left: Row = {**here.get("left", {})}
         self.kept: Row = {**here.get("kept", {})}
         self.first: Row = {**here.get("first", {})}
 
@@ -155,7 +204,7 @@ class _Seen:
             self.first[at] = copy
 
     def all(self) -> Row:
-        return {"wrote": self.wrote, "kept": self.kept, "first": self.first}
+        return {"wrote": self.wrote, "kept": self.kept, "first": self.first, "left": self.left}
 
     def differs(self, here: Row) -> bool:
         return any(here.get(name, {}) != said for name, said in self.all().items())
@@ -165,8 +214,12 @@ def _unread(want: Mapping[Path, str]) -> dict[str, str]:
     out = dict[str, str]()
     for file, text in want.items():
         over = file.with_name("AGENTS.override.md")
-        if file.name == "AGENTS.md" and (host.read(over) or b"").strip():
-            out[str(file)] = f"isn't read by Codex, because {over} takes its place"
+        if file.name == "AGENTS.md":
+            try:
+                if (host.read(over) or b"").strip():
+                    out[str(file)] = f"isn't read by Codex, because {over} takes its place"
+            except HarnessError, OSError:
+                out[str(file)] = "may be hidden by an unreadable AGENTS.override.md"
         if file.name == "GEMINI.md" and (size := len(text.encode())) > ANTIGRAVITY_READS:
             out[str(file)] = f"has {size:,} bytes, and Antigravity reads only the first {ANTIGRAVITY_READS:,}"
     return out
@@ -438,14 +491,17 @@ def _takes(config: paths.HarnessPaths, said: Row) -> Row:
     not_so: Row = here.get("wrong", {})
     return {
         "wrote": done + _skills(config),
-        "why": "; ".join(f"{Path(one).name}: {why}" for one, why in not_so.items()),
-        "rest": not not_so.keys() & set(here.get("rules", [])),
+        "why": "; ".join(f"{one if one.startswith('Windows/') else Path(one).name}: {why}" for one, why in not_so.items()),
+        "rest": not not_so.keys() & set(here.get("rules", [])) and not any(at.startswith("Windows/") for at in not_so),
     }
 
 
 def _leaves(config: paths.HarnessPaths) -> None:
     here = rules_source.said(config, "here")
     leads = rules_source.leads_file(config)
+    startup = ""
+    with suppress(*_PROBLEMS):
+        startup = rules_source.startup(config)
     for at in here.get("rules", []):
         file, wrote = Path(at), here.get("wrote", {}).pop(at, "")
         before = host.read(Path(copy)) if (copy := here.get("first", {}).get(at)) else None
@@ -456,8 +512,13 @@ def _leaves(config: paths.HarnessPaths) -> None:
         elif before:
             files.atomic_write(file, before, mode=file.stat().st_mode & 0o777)
             del here["first"][at]
-        elif (plain := rules_source.current(None, raw.decode()).encode()) != raw:
-            files.atomic_write(file, plain, mode=file.stat().st_mode & 0o777)
+        else:
+            plain = rules_source.current(None, raw.decode())
+            if startup:
+                plain = plain.replace(f"\n{startup}\n", "\n", 1)
+            if plain.encode() != raw:
+                files.atomic_write(file, plain.encode(), mode=file.stat().st_mode & 0o777)
+            here.setdefault("left", {})[at] = _sha(plain.encode())
     if here:
         _note(config, "here", {**here, "rules": []})
     (_folder(config) / rules_source.NAME).unlink(missing_ok=True)
@@ -516,6 +577,8 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
         if copy and (when := _since(copy)) and (ever or now - when < TOLD_S)
     ]
     if not found:
+        if here.get("own"):
+            out += rules_profiles.checks(config, "", {})
         return out + (
             [
                 Check(
@@ -529,12 +592,16 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
             if here.get("own")
             else []
         )
-    unread = _unread(targets(config, *found))
+    wanted = targets(config, *found)
+    unread = _unread(wanted)
+    out += rules_profiles.checks(config, found[0].startup(found[1]), wanted)
     rules = here.get("rules", [])
     out.extend(one("unread", f"{Path(at).name} {why}.", f"Look at {at}.") for at, why in unread.items())
     if warning := start_provider.read(config, now).warning:
         out.append(one("starts", warning, f"Correct {config.config / 'starts.toml'}."))
     for at, why in here.get("wrong", {}).items():
+        if at.startswith("Windows/"):
+            continue
         is_ = "isn't written from the rules" if at in rules else f"didn't come from {here.get('from')}, and what was there stays"
         out.append(one("link", f"{Path(at).name} {is_}: {why}.", f"Look at {at}."))
     for at, (copy, when, known) in here.get("kept", {}).items():
@@ -549,7 +616,7 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
             )
     out += first
     if not rules_source.load(config):
-        if all(item.note for item in out):
+        if all(item.note or item.state == "ok" for item in out):
             out.insert(
                 0,
                 Check(
@@ -585,7 +652,7 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
     own = [name for name, goal in known.items() if goal.own]
     if own:
         out.append(one("own", f"{', '.join(own)} keeps rules of its own (own_rules in host.toml).", "", note=True))
-    if not [item for item in out if not item.note or item.code.startswith("rules.machine.")]:
+    if not [item for item in out if item.state != "ok" and (not item.note or item.code.startswith("rules.machine."))]:
         out.insert(
             0,
             Check(

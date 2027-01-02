@@ -1,10 +1,9 @@
 # General rules
 
-Keep one private `~/.config/agent-harness/rules.md` on the distributing machine.
-Start with a title, a rule, its reason and source, and the end marker.
+On the distributor keep `~/.config/agent-harness/rules.md` private.
 
 ```markdown
-# General rules
+# Rules
 
 - Commit by path.
   <!-- why: shared files | whose: the owner -->
@@ -12,9 +11,11 @@ Start with a title, a rule, its reason and source, and the end marker.
 <!-- end -->
 ```
 
-Use `harness rules say` for later changes. Begin `whose` with `the owner` for a rule that only the owner can retire.
+Update with `harness rules say`. Only the owner can retire a rule if its
+`whose` starts with `the owner`. List machines in `host.toml`, using
+`own_rules = true` for local rules. Originals go to
+`~/.local/state/agent-harness/rules/kept/`.
 
-## To the other machines
-
-List receiving machines in the distributor’s `host.toml`. Set `own_rules = true` in a machine’s entry to leave its rules local.
-Find displaced files under `~/.local/state/agent-harness/rules/kept/`.
+The common `visible-project-threads` rule reaches every role at startup
+and resume. WSL changes only its own unedited Windows text. `harness rules
+status` checks it. Agent receipt stays unverified.

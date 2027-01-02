@@ -29,10 +29,11 @@ _QUERY: Final = f"""
 """
 
 
-def _command() -> tuple[str, ...] | None:
+def _command(home: Path | None = None) -> tuple[str, ...] | None:
     if "microsoft" not in os.uname().release.lower() or not Path.home().samefile(pwd.getpwuid(os.getuid()).pw_dir):
         return None
-    for entry in os.get_exec_path():
+    entries = os.get_exec_path() if home is None else sorted(map(str, (home / "AppData/Local/Programs/Python").glob("Python3*")), reverse=True)
+    for entry in entries:
         base = entry.rstrip("/")
         if not _INSTALL.fullmatch(base) or "/../" in base or "/./" in base:
             continue
@@ -43,6 +44,13 @@ def _command() -> tuple[str, ...] | None:
                     continue
             return str(exe), "-I", "-S", "-B", "-X", "utf8", "-"
     raise FileNotFoundError
+
+
+def paired_python(home: Path) -> tuple[str, tuple[str, ...]]:
+    native = _windows(home)
+    if not native or home.name != Path.home().name or home.resolve(strict=True) != home or not (command := _command(home)):
+        raise ValueError
+    return str(native), command
 
 
 def _windows(path: Path) -> PureWindowsPath | None:

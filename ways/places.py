@@ -161,12 +161,27 @@ if carrier:
 
 def windows() -> None:
     import harness_cli
+    from harness_cli import rules_windows
     from harness_core import radar_windows
 
     home = HOME / "computer"
     data = home / ".t3/userdata"
     data.mkdir(parents=True)
     (data / "environment-id").write_text("windows")
+    (data / "settings.json").write_text(json.dumps({"providerInstances": {"shop": {"driver": "antigravity"}}}))
+    for folder in (home / ".claude", home / ".codex", home / ".gemini", rules_windows.antigravity(data, "shop") / "config"):
+        folder.mkdir(parents=True)
+    rule = "- **Visible project threads.** Show the person who checks each order."
+    (home / ".codex/AGENTS.override.md").write_text("Use the shop ledger.")
+    received = rules_windows.project(home, "windows", rule, {}, "shop", False, True, set(), 24000)
+    note("12-windows", f"Native guidance in {received['installed']}. Unverified: {received['issues']}")
+    checked = rules_windows.project(home, "windows", rule, received["receipts"], "shop", False, False, set(), 24000)
+    note("12-windows", f"Read back {checked['installed']}. Unverified: {checked['issues']}")
+    (home / ".gemini/GEMINI.md").unlink()
+    restored = rules_windows.project(home, "windows", rule, received["receipts"], "shop", False, True, set(), 24000)
+    note("12-windows", f"Put back the missing managed file in {restored['changed']}.")
+    withdrawn = rules_windows.project(home, "windows", "", received["receipts"], "shop", False, True, set(), 24000)
+    note("12-windows", f"Removed managed guidance from {withdrawn['changed']}.")
     group = home / "shops"
     with closing(sqlite3.connect(data / "statev2.sqlite")) as db, db:
         db.executescript((ROOT / "ways/t3_tables.sql").read_text())
