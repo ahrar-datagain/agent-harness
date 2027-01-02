@@ -108,7 +108,9 @@ def _source() -> tuple[Path, os.stat_result]:
 
 
 @contextmanager
-def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25, *, stable: bool = False, review_return: bool = False) -> Generator[sqlite3.Connection]:
+def _open(
+    columns: _Columns, indexes: _Indexes, wait: float = 0.25, *, stable: bool = False, review_return: bool = False, desk_command: bool = False
+) -> Generator[sqlite3.Connection]:
     path, info = _source()
     with files.connection(
         path,
@@ -127,12 +129,14 @@ def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25, *, stable: b
                 info.st_ino,
                 *db.execute("PRAGMA schema_version").fetchone(),
             ),
-            *(repr(columns), repr(indexes), review_return),
+            *(repr(columns), repr(indexes), review_return, desk_command),
         )
         if shape not in _fits:
             _check_shape(db, columns, indexes)
             if review_return:
                 _check_review_return(db, indexes)
+            if desk_command:
+                _check_desk_command(db, indexes)
             _fits.add(shape)
         db.execute("PRAGMA main.table_info(json_each)")
         stamp = db.execute("PRAGMA data_version").fetchone()[0] if stable else None
@@ -179,6 +183,7 @@ def table_reader(
     rowids: Collection[str] = (),
     wait: float = 0.25,
     review_return: bool = False,
+    desk_command: bool = False,
 ) -> Generator[sqlite3.Connection]:
     allowed = {**columns, "json_each": ("value",)}
 
@@ -198,7 +203,7 @@ def table_reader(
                 return sqlite3.SQLITE_OK
         return sqlite3.SQLITE_DENY
 
-    with _open(columns, indexes, wait, review_return=review_return) as db:
+    with _open(columns, indexes, wait, review_return=review_return, desk_command=desk_command) as db:
         db.set_authorizer(authorize)
         yield db
 
@@ -408,6 +413,46 @@ def checkout_holds(cutoff: float) -> dict[str, dict[str, str]]:
                 why = ""
         at[branch] = "active" if busy else at.get(branch) or why
     return result
+
+
+def _check_desk_command(db: sqlite3.Connection, indexes: _Indexes) -> None:
+    lookups = """
+        WITH owners(tbl) AS (VALUES (?1), (?2))
+        SELECT o.tbl, i.name, i.origin, i."unique", i.partial, k.name, k.coll, k."desc"
+          FROM owners o CROSS JOIN pragma_index_list(o.tbl, 'main') i
+          CROSS JOIN pragma_index_xinfo(i.name, 'main') k
+         WHERE k.key = 1 AND (i.origin = 'pk' OR i.name IN (SELECT value FROM json_each(?3)))
+    """
+    primary: dict[str, list[str]] = {_RUNS: [], _ERRORS: []}
+    found: dict[str, tuple[int, int]] = {}
+    for table, name, origin, unique, partial, key, collation, descending in db.execute(lookups, (_RUNS, _ERRORS, json.dumps(list(indexes)))):
+        if collation != "BINARY" or descending:
+            raise HarnessError("t3_run_schema")
+        if origin == "pk":
+            primary[table].append(key)
+        elif name.startswith(table + "_"):
+            found[name] = unique, partial
+    if primary != {_RUNS: ["run_id"], _ERRORS: ["turn_item_id"]}:
+        raise HarnessError("t3_run_schema")
+    if not indexes:
+        return
+
+    pending = _ERRORS + "_shell_pending_idx"
+    if found != {_RUNS + "_thread_ordinal_idx": (1, 0), pending: (0, 1)}:
+        raise HarnessError("t3_run_schema")
+    fields = db.execute(f"PRAGMA main.table_info({_RUNS})")
+    if not {"thread_id", "ordinal"} <= {row[1] for row in fields if row[3]}:
+        raise HarnessError("t3_run_schema")
+
+    def predicate(sql: str) -> list[str]:
+        where = re.split(r"\bWHERE\b", sql, maxsplit=1, flags=re.IGNORECASE)[-1]
+        return [word if word.startswith("'") else word.lower() for word in re.findall(r"'(?:''|[^'])*'|\w+|\S", where, re.ASCII)]
+
+    row = db.execute("SELECT sql FROM main.sqlite_schema WHERE type='index' AND name=?", (pending,)).fetchone()
+    if not row or predicate(row[0]) != predicate(
+        "type IN ('command_execution', 'dynamic_tool', 'subagent') AND status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')"
+    ):
+        raise HarnessError("t3_run_schema")
 
 
 def _check_review_return(db: sqlite3.Connection, indexes: _Indexes) -> None:
