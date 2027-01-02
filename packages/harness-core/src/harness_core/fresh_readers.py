@@ -614,7 +614,10 @@ def reserved_review(state: Path, tip: str) -> tuple[_Go, Hand] | None:
     verdicts = [x for x in before if x.state in (GO, FIX)]
     step = readings.Step("", target=place.target, place=place, last=verdicts[-1] if verdicts else None, had=readings.looked(verdicts))
     title = readings.title(order["id"], hand.unit, step, its.world.titles.get(writer, ("", 0))[0])
-    text = reading_order.task(order["id"], hand.unit, piece, step, called, form=order["form"])
+    version = order.get("form")
+    if not isinstance(version, str) or not version or readings.short_order(readings.verdict_form(version), "") is None:
+        return None
+    text = reading_order.replay(order["id"], hand.unit, piece, step, called, version=version)
     if order["new"] != move_t3.New(name, name, place.project, title, text, _model(place.target), "", False, "")._asdict():
         return None
     return (current, hand) if _hands(state, "tip = ?", tip) == hands else None
@@ -846,7 +849,9 @@ def issued_task(state: Path, hand: Hand, review: Reading) -> str:
                 raise desk.No("return_unknown", readings.UNKNOWN)
         else:
             piece = piece._replace(folder=Path("."), file="")
-    return reading_order.task(review.id, hand.unit, piece, readings.Step(""), called, form=review.form)
+    if not (version := readings.recorded_version(hand.about["order"], review)):
+        raise desk.No("return_unknown", readings.UNKNOWN)
+    return reading_order.replay(review.id, hand.unit, piece, readings.Step(""), called, version=version)
 
 
 def look(config: paths.HarnessPaths, now: float | None = None) -> None:
@@ -1736,7 +1741,7 @@ class _Go:
         id_ = hand.next["id"] if replacing else grant["id"] if grant else token_hex(4)
         order = f"{readings.OURS}{id_}"
         number = step.before.reader[1] if step.before else order
-        form = readings.REPRODUCE_FORM if piece.repo in reading_order.HERE_FIRST else readings.ORDINARY_FORM
+        version = readings.SCOPED_REPRODUCE if piece.repo in reading_order.HERE_FIRST else readings.SCOPED_ORDINARY
         if not piece.folder.is_dir():
             from harness_core import older
 
@@ -1747,7 +1752,7 @@ class _Go:
             piece = piece._replace(around=(("Read these merged commits in full", also), *piece.around))
         if limited:
             piece = piece._replace(folder=Path("."), file="")
-        text = reading_order.task(id_, hand.unit, piece, step._replace(last=None) if grant or history else step, called, form=form)
+        text = reading_order.replay(id_, hand.unit, piece, step._replace(last=None) if grant or history else step, called, version=version)
         if points := self.repairs[hand.thread, hand.tip].points:
             text = readings.remind(text, id_, points)
         if history:
@@ -1757,11 +1762,12 @@ class _Go:
         new = move_t3.New(order, number, place.project, title, text, _model(place.target), "", False, "")
         about: Row = {
             "also": list(also),
-            "form": form,
+            "form": version,
             **{"id": id_, "at": self.now, "begun": 0, "code": code, "old": old.id if old else ""},
             **{"round": step.round, "attempt": step.attempt, "place": asdict(place), "new": new._asdict(), "goes_on": bool(step.before)},
         }
         direct = first and not replacing and bool(called and hand.about.get("project") and place.project)
+        form = readings.verdict_form(version)
         if (limited or direct) and form == readings.REPRODUCE_FORM:
             about["collector"] = older_linked.CollectionOrder(
                 id_, neighbours_list.join(mine), neighbours_list.join((place.machine, number)), place.project, piece.repo, piece.base, hand.tip, form
@@ -1884,8 +1890,7 @@ class _Go:
         if _hands(self.state, "tip = ? AND over = 0", hand.tip) != [hand]:
             return False
         new = ask["new"]
-        first = readings.mark(grant["id"])
-        ask.update(successor=grant, new={**new, "text": f"{first} {brief}\n\n{new['text'].removeprefix(first).lstrip()}"})
+        ask.update(successor=grant, new={**new, "text": readings.introduce(new["text"], grant["id"], brief)})
         return True
 
     @cached_property
