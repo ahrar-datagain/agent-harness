@@ -4,6 +4,7 @@ import hashlib
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 _MARKERS = {
     "CODEX_THREAD_ID": ("codex", True),
@@ -36,6 +37,19 @@ _OTHERS = {
     "OPENCODE": "opencode",
 }
 _ALSO_A_PERSONS = {"OPENCODE": "OPENCODE_TERMINAL"}
+_SESSIONS = {
+    "codex": ("codex", "CODEX_THREAD_ID"),
+    "claude": ("claudeAgent", "CLAUDE_CODE_SESSION_ID"),
+    "antigravity": ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
+    "copilot": ("githubCopilot", "COPILOT_AGENT_SESSION_ID"),
+}
+_CHILD_HAS_ITS_OWN_SESSION = {"codex": True, "claude": False, "antigravity": False, "copilot": False}
+
+
+class Session(NamedTuple):
+    driver: str
+    native: str
+    child_has_its_own: bool
 
 
 def agents(env: Mapping[str, str] | None = None) -> frozenset[str]:
@@ -54,6 +68,27 @@ def agents(env: Mapping[str, str] | None = None) -> frozenset[str]:
 
 def others(env: Mapping[str, str]) -> dict[str, str]:
     return {key: name for key, name in _OTHERS.items() if env.get(key) and not env.get(_ALSO_A_PERSONS.get(key, ""))}
+
+
+def named(env: Mapping[str, str] | None = None) -> frozenset[str]:
+    source = os.environ if env is None else env
+    names = (agents(source) | frozenset(others(source).values())) - {"t3"}
+    clear = names - {"agent"}
+    return clear if source.get(_ANY_AGENT) in clear else names
+
+
+def session(env: Mapping[str, str] | None = None) -> Session:
+    source = os.environ if env is None else env
+    names = named(source)
+    return _session(source, next(iter(names)) if len(names) == 1 else "")
+
+
+def _session(source: Mapping[str, str], name: str) -> Session:
+    driver, key = _SESSIONS.get(name, ("", ""))
+    native = source.get(key, "")
+    if name == "antigravity" and native != source.get(_ROOT):
+        native = ""
+    return Session(driver, native, _CHILD_HAS_ITS_OWN_SESSION.get(name, False))
 
 
 def link_scope(provider: str, env: Mapping[str, str] | None = None) -> str:
