@@ -319,6 +319,9 @@ def pick_reviewer_target(workspace: Path, actor: radar.Actor, target_paths: Sequ
             )
         seen.add(identity)
         offer = offers.get(identity)
+        if allowed and not spec.line and (instance := snapshot.providers.get(spec.providerInstanceId)):
+            if instance.problem and instance.problem["code"] == "provider_incompatible":
+                unresolved.setdefault(instance.problem["hint"], []).append(f"{spec.providerInstanceId}/{spec.model}")
         if (
             not allowed
             or not offer
