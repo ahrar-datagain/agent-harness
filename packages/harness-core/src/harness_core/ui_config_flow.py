@@ -467,6 +467,7 @@ def prove(
     mapped: dict[SgNode, SgNode],
     causes: dict[Failure, int],
     source_lines: dict[Path, int],
+    unbound: dict[tuple[Path, str], int],
 ) -> dict[Path, set[SgNode]]:
     if not roots:
         return {}
@@ -562,18 +563,48 @@ def prove(
             causes.setdefault(failure, caller)
         return {}
     allowed = set(roots.values())
-    for importer, target, _, statement in consumers:
-        if target not in modules:
-            continue
-        try:
-            if importer == config:
-                for binding in _imports(statement):
-                    _expect((target, binding.text()) in allowed, binding, "Only verified builder imports may consume this module here.")
-            else:
-                _expect(importer in modules and statement.kind() == "import_statement", statement, "Use a named import within the verified data modules.")
-        except _Unproven as exc:
-            causes.setdefault(Failure(importer, "consumer", exc.line, exc.reason), callers[target])
-            return {}
+
+    def invalid_consumer(presumed_bound: dict[tuple[Path, str], int]) -> tuple[Failure, int] | None:
+        known = callers.copy()
+        unchecked: tuple[Failure, int] | None = None
+        for (root, _), caller in presumed_bound.items():
+            pending = [root]
+            while pending:
+                path = pending.pop()
+                if path != config and path not in known:
+                    known[path] = caller
+                    pending.extend(target for statement, target in edges[path].items() if statement.kind() == "import_statement")
+        for importer, target, _, statement in consumers:
+            if target not in known:
+                continue
+            try:
+                if importer == config:
+                    for binding in _imports(statement):
+                        builder = target, binding.text()
+                        _expect(builder in allowed or builder in presumed_bound, binding, "Only verified builder imports may consume this module here.")
+                    continue
+                _expect(importer in known and statement.kind() == "import_statement", statement, "Use a named import within the verified data modules.")
+                if importer not in modules:
+                    module = modules.get(target)
+                    for binding in _imports(statement):
+                        name = binding.text()
+                        if module and (name not in module.exports or name not in module.values):
+                            raise _Unproven(binding, "The import requires a distinct binding to an exported data value.")
+            except _Unproven as exc:
+                found = Failure(importer, "consumer", exc.line, exc.reason), known[target]
+                if target in modules:
+                    return found
+                unchecked = unchecked or found
+            except IndexError:
+                if not presumed_bound:
+                    raise
+        return unchecked
+
+    refused = invalid_consumer(presumed_bound={})
+    cause = invalid_consumer(presumed_bound=unbound) if refused and unbound else refused
+    if cause:
+        causes.setdefault(*cause)
+        return {}
     checked: dict[Path, set[SgNode]] = {}
     for path, module in modules.items():
         try:
@@ -581,4 +612,4 @@ def prove(
         except _Unproven as exc:
             causes.setdefault(Failure(path, "operation", exc.line, exc.reason), callers[path])
             return {}
-    return checked
+    return {} if refused else checked

@@ -435,6 +435,7 @@ class _App:
         contexts: dict[Path, tuple[_Paths, dict[str, str], dict[str, tuple[Path, str]]]] = {}
         methods = ui_config_walk.Proof()
         roots: dict[SgNode, tuple[Path, str]] = {}
+        unbound: dict[tuple[Path, str], int] = {}
         validators: dict[Path, ui_config_source.Source] = {}
         consumers: list[tuple[Path, Path, ui_config_source.Source, SgNode]] = []
         mutation: Origin | None = None
@@ -524,10 +525,11 @@ class _App:
                     except ui_config_source.Unproven as exc:
                         line = min(site.range().start.line for site in sites) + 1
                         self.builders.setdefault(ui_config_flow.Failure(path, "binding", exc.line, exc.reason), line)
+                        unbound.setdefault(imports[name], line)
                         self.fail(Origin(path, "call", line))
                     else:
                         roots.update((site, imports[name]) for site in sites)
-        closed = ui_config_flow.prove(self.config, modules, consumers, roots, methods.mapped, self.builders, source_lines)
+        closed = ui_config_flow.prove(self.config, modules, consumers, roots, methods.mapped, self.builders, source_lines, unbound)
         if roots and not closed:
             for site in roots:
                 self.fail(Origin(self.config, "call", site.range().start.line + 1))
