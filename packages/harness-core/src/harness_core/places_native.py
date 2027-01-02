@@ -29,7 +29,7 @@ def models(home: Path, now: float) -> Row:
     if not (machine := environment(home)):
         return {}
     try:
-        snapshot = catalog.Catalog(home=home, now=datetime.fromtimestamp(now, UTC), max_age_hours=catalog.DEFAULT_MAX_AGE_HOURS)
+        snapshot = catalog.Catalog(home=home, now=datetime.fromtimestamp(now, UTC))
         ready = snapshot.ready()
         fresh = roster_advice.placement_targets(snapshot)
         limits = limits_read.said(snapshot, ready, state=paths.resolve().state / "native" / machine)
