@@ -12,3 +12,7 @@ KINDS: Final[tuple[str, ...]] = (
     "docs",
     "probe",
 )
+
+
+def task_text(text: str) -> str:
+    return "".join(c for c in " ".join(text.split()) if c.isprintable())

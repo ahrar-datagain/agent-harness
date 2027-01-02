@@ -7,6 +7,7 @@ import stat
 import time
 from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from itertools import batched, zip_longest
 from pathlib import Path
 from typing import Any
@@ -614,6 +615,41 @@ def _ready(db: sqlite3.Connection) -> sqlite3.Row:
     if state is None or state["pending"]:
         raise HarnessError("selection_sync_pending")
     return state
+
+
+def technical(now: float) -> dict[tuple[str, str], dict[str, Any]]:
+    since = now - STOP_DAYS * DAY
+    try:
+        with store(wait=0) as db:
+            state = _ready(db)
+            if not _follows_rules(state) or not state["synced"] or not since <= state["synced"] <= now:
+                return {}
+            start = datetime.fromtimestamp(since, UTC).date().isoformat()
+            end = datetime.fromtimestamp(state["synced"], UTC).date().isoformat()
+            rows = db.execute(
+                """SELECT instance,lower(configured_model),
+                    count(*) FILTER (WHERE stop_class <> 'other'),
+                    sum(stop_class IN ('transport','program')),sum(stop_class='other')
+                   FROM runs INDEXED BY recent WHERE completed_at BETWEEN ? AND ?
+                     AND ((status='completed' AND stop_class='ok')
+                          OR (status='failed' AND stop_class IN ('transport','program','other')))
+                     AND (version=lower(configured_model) OR (status='failed' AND version IS NULL
+                          AND executed_model IS NULL AND answered IS NULL))
+                   GROUP BY instance,lower(configured_model)""",
+                (since, state["synced"]),
+            )
+            return {
+                (instance, version): {
+                    "runs": runs,
+                    "failures": failed,
+                    "unclassified": other,
+                    "since": start,
+                    "through": end,
+                }
+                for instance, version, runs, failed, other in rows
+            }
+    except HarnessError:
+        return {}
 
 
 def stops() -> dict[tuple[str, str], dict[str, int]] | None:

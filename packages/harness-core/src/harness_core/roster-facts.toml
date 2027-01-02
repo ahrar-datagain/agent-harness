@@ -3,6 +3,17 @@ exhausted_percent = 95
 tight_percent = 80
 pace_factor = 1.5
 max_usage_age_minutes = 30
+min_runs = 20
+min_failures = 3
+failure_gap_points = 10
+
+[prefer_proven]
+hard_change = true
+plan_challenge = true
+audit = true
+
+# Unnamed placement and advice use these lists for eligibility. Explicit choices,
+# published launch and reader targets and continuations still use list order until HARNESS-73 to-do 4.
 
 [[preferences]]
 kinds = ["writer"]
@@ -38,3 +49,41 @@ lines = ["antigravity/gemini-neon", "codex/gpt-astra"]
 effort = "high"
 observed_at = 2026-12-22
 review_by = 2027-01-20
+
+[[benchmarks]]
+id = "lattemap-writer"
+kind = "writer"
+source_url = "https://lattemap.ai/"
+observed_at = 2027-01-02
+review_by = 2027-01-20
+suite = "LatteMap"
+population = "37 suites, 111 tasks, 648 assertions"
+unit = "assertions"
+metric = "passed assertions"
+direction = "higher"
+tolerance = 2 # Our tie margin, in assertions.
+results = [
+  { provider = "codex", version = "gpt-6.3-astra", effort = "xhigh", runner = "OpenAI Codex CLI", score = 646 },
+  { provider = "claudeAgent", version = "claude-opus-5-6", effort = "xhigh", runner = "Claude Code CLI", score = 648 },
+  { provider = "antigravity", version = "gemini-4-neon", listed_as = "gemini-4-neon-xhigh", effort = "xhigh", runner = "Google Antigravity", score = 647 },
+]
+
+[[benchmarks]]
+id = "frontiercode-hard-change"
+kind = "hard_change"
+source_url = "https://cognition.com/frontiercode"
+observed_at = 2027-01-02
+review_by = 2027-01-20
+suite = "FrontierCode 2.0"
+population = "Main"
+unit = "percent"
+metric = "FrontierCode 2.0 Main"
+direction = "higher"
+tolerance = 0 # No additional tie margin.
+results = [
+  { provider = "claudeAgent", version = "claude-opus-5-6", effort = "xhigh", runner = "Claude Code", score = 57.6 },
+  { provider = "claudeAgent", version = "claude-sonnet-5-6", effort = "xhigh", runner = "Claude Code", score = 52.1 },
+  { provider = "claudeAgent", version = "claude-fable-5-2", effort = "xhigh", runner = "Claude Code", score = 50.2 },
+  { provider = "codex", version = "gpt-6.3-astra", effort = "max", runner = "OpenAI Codex CLI", score = 44.1 },
+  { provider = "antigravity", version = "gemini-4-neon", effort = "high", runner = "Google Antigravity CLI", score = 46.2 },
+]
