@@ -519,18 +519,23 @@ def prove(
         modules[path] = module
         return module
 
-    failed: set[tuple[Path, str]] = set()
+    first_call: dict[tuple[Path, str], int] = {}
     for site, builder in roots.items():
-        if builder in failed:
-            continue
+        line = site.range().start.line + 1
+        first_call[builder] = min(first_call.get(builder, line), line)
+
+    failed: dict[tuple[Path, str], tuple[SgNode, Failure]] = {}
+    for site, builder in roots.items():
+        if previous := failed.get(builder):
+            rejected_site, failure = previous
+            if failure.stage != "projection" or site not in mapped or site.range().start.index >= rejected_site.range().start.index:
+                continue
         path, name = builder
-        caller = site.range().start.line + 1
         stage: LiteralString = "operation"
         try:
-            module = load(path, caller)
+            module = load(path, first_call[builder])
             if isinstance(module, Failure):
-                causes.setdefault(module, caller)
-                failed.add(builder)
+                failed[builder] = site, module
                 continue
             fn = module.functions.get(name)
             if name not in module.exports or not fn or fn.kind() != "function_declaration":
@@ -546,13 +551,15 @@ def prove(
                     first = min(projection.checked, key=lambda node: node.range().start.index)
                     raise _Unproven(first, "The returned projection cannot contain calls or writes.")
         except _Unproven as exc:
-            causes.setdefault(Failure(path, stage, exc.line, exc.reason), caller)
-            failed.add(builder)
+            failed[builder] = site, Failure(path, stage, exc.line, exc.reason)
         except IndexError, RuntimeError, ValueError:
             if not failed:
                 raise
             break
     if failed:
+        for builder, (site, failure) in failed.items():
+            caller = site.range().start.line + 1 if failure.stage == "projection" else first_call[builder]
+            causes.setdefault(failure, caller)
         return {}
     allowed = set(roots.values())
     for importer, target, _, statement in consumers:
