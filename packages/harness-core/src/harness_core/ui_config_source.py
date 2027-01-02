@@ -35,24 +35,41 @@ def only_child(node: SgNode) -> SgNode:
     return children[0]
 
 
-def constant(node: SgNode) -> tuple[str, SgNode]:
+def _named_data(var: SgNode) -> bool:
+    name, value = var.field("name"), var.field("value")
+    return bool(name and value and name.kind() == "identifier" and value.kind() != "arrow_function")
+
+
+def constants(node: SgNode, *, pair: bool = False) -> list[tuple[str, SgNode]]:
     expect(node.kind() == "lexical_declaration" and node.children()[0].kind() == "const", node, "Expected a constant declaration.")
     declarations = node.named_children()
-    expect(len(declarations) == 1, node, "Declare one constant per statement.")
-    var = declarations[0]
-    name = required_field(var, "name")
-    expect(name.kind() == "identifier", name, "The constant requires a single identifier.")
-    return name.text(), required_field(var, "value")
+    both = pair and len(declarations) == 2 and all(map(_named_data, declarations))
+    expect(len(declarations) == 1 or both, node, "Declare one constant per statement.")
+    found: list[tuple[str, SgNode]] = []
+    for var in declarations:
+        name = required_field(var, "name")
+        expect(name.kind() == "identifier", name, "The constant requires a single identifier.")
+        found.append((name.text(), required_field(var, "value")))
+    return found
 
 
-def iteration(node: SgNode) -> tuple[str, SgNode, SgNode]:
+def constant(node: SgNode) -> tuple[str, SgNode]:
+    return constants(node)[0]
+
+
+def iteration(node: SgNode, *, three_fields: bool = False) -> tuple[str, SgNode, SgNode]:
     expect(
         node.kind() == "for_in_statement" and required_field(node, "kind").text() == "const" and required_field(node, "operator").text() == "of",
         node,
         "Expected a constant binding in a for-of loop.",
     )
     name = required_field(node, "left")
-    expect(name.kind() == "identifier", name, "The for-of loop requires a single identifier. Destructuring is unsupported here.")
+    fields = [part.kind() for part in name.named_children()] if three_fields and name.kind() == "object_pattern" else []
+    expect(
+        name.kind() == "identifier" or fields == ["shorthand_property_identifier_pattern"] * 3,
+        name,
+        "The for-of loop requires a single identifier. Destructuring is unsupported here.",
+    )
     return name.text(), required_field(node, "right"), required_field(node, "body")
 
 

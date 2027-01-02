@@ -367,6 +367,8 @@ def config_methods(source: ui_config_source.Source, imports: set[str]) -> Proof:
                         body[-1].kind() == "return_statement" and _one(body[-1]).text() == name, body[-1], "End the adapter by returning its argument directly."
                     )
                     for step in body[:-1]:
+                        if step.kind() == "comment":
+                            continue
                         if step.kind() == "if_statement":
                             condition = _expression(_field(step, "condition"))
                             _expect(
