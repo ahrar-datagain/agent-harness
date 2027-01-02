@@ -1175,9 +1175,11 @@ class Starts:
         if not found or not (model or provider):
             why = "nobody knows with which model" if found else "no machine has a project in T3 with exactly its repositories"
             raise handed.No("starts_nowhere", why)
-        found = {m: p for m, p in found.items() if not neighbours_place.unsure(p)}
-        if not found:
-            return {}, "Nobody has confirmed how old the main line is on any machine that has its program, so no agent was started. It will try again."
+        based = {m: p for m, p in found.items() if p["base"] and not neighbours_place.unsure(p)}
+        if not based:
+            lacks = {"has a main line that nobody has confirmed" if p["base"] else "reports no branch" for p in found.values()}
+            return {}, f"On every machine that has its program, the project {' or '.join(sorted(lacks))}, so no agent was started. It will try again."
+        found = based
         try:
             machine = here
             if here not in found:
