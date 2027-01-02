@@ -1,7 +1,7 @@
 # Who can read a note
 
-## Who gets what
+`project_readers` under `[memory]` in `.harness.toml` names who receives project notes. Only the owner or lead changes it. Linked worktrees use the main checkout's policy.
 
-Only the owner or lead may change `project_readers` under `[memory]` in the project's `.harness.toml`. A linked worktree uses its main checkout's policy. This setting controls which callers receive project notes through the harness.
+A shell with a sign from `actor.py` counts as an agent's. Agents other than Claude, Codex and Antigravity need `any`.
 
-Machine-wide notes reach every project. A disconnected machine can still show a retired note until it next receives updates. Check `harness memory status` on the machine that keeps the notes to see who has caught up.
+Machine-wide notes reach every project. A disconnected machine shows retired notes until its next update. On the keeping machine, `harness memory status` shows who caught up.

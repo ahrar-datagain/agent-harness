@@ -26,6 +26,14 @@ _CHILD = {
 }
 _ROOT = "ANTIGRAVITY_ROOT_CONVERSATION_ID"
 _ANY_AGENT = "AI_AGENT"
+_OTHERS = {
+    "COPILOT_AGENT_SESSION_ID": "copilot",
+    "COPILOT_CLI": "copilot",
+    "CURSOR_CONVERSATION_ID": "cursor",
+    "CURSOR_AGENT": "cursor",
+    "OPENCODE": "opencode",
+}
+_ALSO_A_PERSONS = {"OPENCODE": "OPENCODE_TERMINAL"}
 
 
 def agents(env: Mapping[str, str] | None = None) -> frozenset[str]:
@@ -36,9 +44,14 @@ def agents(env: Mapping[str, str] | None = None) -> frozenset[str]:
         found.add("antigravity")
     if named := source.get(_ANY_AGENT, ""):
         found.add("claude" if named.startswith("claude-code") else "agent")
+    found = found or set(others(source).values())
     if source.get("T3CODE_THREAD_ID") and not found:
         found.add("t3")
     return frozenset(found)
+
+
+def others(env: Mapping[str, str]) -> dict[str, str]:
+    return {key: name for key, name in _OTHERS.items() if env.get(key) and not env.get(_ALSO_A_PERSONS.get(key, ""))}
 
 
 def link_scope(provider: str, env: Mapping[str, str] | None = None) -> str:
