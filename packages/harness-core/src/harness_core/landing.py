@@ -13,6 +13,7 @@ from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     calm_git,
+    catalog,
     desk,
     desk_return,
     files,
@@ -130,15 +131,42 @@ class Piece(NamedTuple):
 
 
 def _offered(r: readings.Reading, offer: Row, required: str, now: float) -> bool:
-    provider, _, model = r.model.partition("/")
-    if (required and provider != required) or (provider, model) != (r.target.get("providerInstanceId"), r.target.get("model")):
+    provider, _, executed = r.model.partition("/")
+    model = r.target.get("model")
+    if (required and provider != required) or provider != r.target.get("providerInstanceId") or not isinstance(model, str):
         return False
-    if r.target.get("environmentId", r.reader[0]) != r.reader[0] or places.used(offer, provider, model, now) is None:
+    if r.target.get("environmentId", r.reader[0]) != r.reader[0] or (used := places.used(offer, provider, model, now)) is None:
         return False
     if not any(r.repo in p["repos"] and p["id"] == r.target.get("projectId", p["id"]) for p in offer["projects"]):
         return False
-    models = offer["fresh"].get("readers") or offer["fresh"].get("review", ())
-    return any((a["providerInstanceId"], a["model"]) == (provider, model) for a in models)
+    readers = offer["fresh"].get("readers")
+    models = readers or offer["fresh"].get("review", ())
+    if executed == model:
+        return any((a["providerInstanceId"], a["model"]) == (provider, model) for a in models)
+
+    if (
+        used >= places.FULL
+        or not isinstance(r.target.get("options"), dict)
+        or r.target.keys() - {"environmentId", "projectId", "providerInstanceId", "model", "options"}
+    ):
+        return False
+    options: Row = r.target["options"]
+    if len(options) != 1 or catalog.credited(model, executed)[0] != model:
+        return False
+    key, effort = next(iter(options.items()))
+    if key not in catalog.EFFORT_IDS or executed != f"{model}-{effort}":
+        return False
+    if any((a["providerInstanceId"], a["model"]) == (provider, executed) for a in models):
+        return False
+    return any(
+        (a["providerInstanceId"], a["model"]) == (provider, model)
+        and (
+            "options" not in a and a.get("effort") == key and isinstance(a.get("tiers"), list) and effort in a["tiers"]
+            if readers
+            else a.get("options") == options
+        )
+        for a in models
+    )
 
 
 def _returns(
