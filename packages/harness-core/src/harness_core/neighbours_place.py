@@ -353,6 +353,8 @@ def why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float, 
     said, heard = all_.offers.get(id_, {}), all_.machines[id_][2]
     if id_ != here and now - heard > FRESH_S:
         return f"last heard {neighbours.since(now - heard)} ago"
+    if writing and (why := said.get("trouble")):
+        return why
     if not said:
         return "it says nothing of its room yet"
     if why := match(said, ids)[1]:
@@ -406,7 +408,7 @@ def _order(repos: Sequence[tuple[str, Path]], named: Sequence[Row], kind: str, n
     try:
         said = roster_advice.order(kind, now)
     except HarnessError as exc:
-        return about | {"not": f"the roster cannot be read ({exc.code})"}
+        return about | {"not": roster_advice.config_reason(exc)}
     return about | said | {"project": sorted({root for root, _ in repos}), "task": task, "ticket": ticket}
 
 
@@ -684,6 +686,12 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
         "files": _named(ws.resolve(), repos, [*map(task_text, asked["files"])]),
     }
     excluded: dict[str, str] = {}
+    if why := places.trouble(config):
+        refused: Row = {"kind": asked.get("kind", ""), "because": "", "critical": False, "lines": [], "effort": "", "not": why}
+        answer = place(all_, here, ids, plain | more, now, silent, order=refused, pending=pending.values())
+        if answer["answer"] == "unknown":
+            answer["lacks"].append(why)
+        return answer
     places.current(config, all_, here)
     from harness_core import places_linked
 

@@ -45,6 +45,12 @@ class Stays(Exception):
     pass
 
 
+class InvalidRule(Stays):
+    def __init__(self, key: str, message: str):
+        super().__init__(message)
+        self.key = key
+
+
 class _Over(Exception):
     pass
 
@@ -160,21 +166,22 @@ def rules(config: paths.HarnessPaths) -> Rules:
     said: object = host.settings(config).get("places", {})
     table = cast(Row, said) if isinstance(said, dict) else {"places": said}
     if odd := [*(table.keys() - {"take", "last", "shut", "reader_slots"})]:
-        raise Stays(f"`[places]` of host.toml has something unknown in it ({odd[0]})")
+        raise InvalidRule(f"places.{odd[0]}" if isinstance(said, dict) else "places", f"`[places]` of host.toml has something unknown in it ({odd[0]})")
     take, last = table.get("take", True), table.get("last", False)
     slots = table.get("reader_slots", 0)
     shut: object = table.get("shut", {})
     if type(take) is not bool or type(last) is not bool or not isinstance(shut, dict):
-        raise Stays("in `[places]` of host.toml something has the wrong form")
+        key = "take" if type(take) is not bool else "last" if type(last) is not bool else "shut"
+        raise InvalidRule(f"places.{key}", "in `[places]` of host.toml something has the wrong form")
     if type(slots) is not int or not 0 <= slots <= 3:
-        raise Stays("`[places].reader_slots` must be an integer from 0 to 3")
+        raise InvalidRule("places.reader_slots", "`[places].reader_slots` must be an integer from 0 to 3")
     found: dict[Path, Sequence[str]] = {}
     for name, open_ in cast(dict[str, object], shut).items():
         at = host.place(config, name)
         some = cast(list[object], open_) if isinstance(open_, list) else [None]
         fits = [one for one in some if isinstance(one, str) and one]
         if len(fits) < len(some) or not at.is_absolute() or not at.exists():
-            raise Stays(f"`[places.shut]` of host.toml names something that isn't there, or without a list of patterns ({name})")
+            raise InvalidRule("places.shut", f"`[places.shut]` of host.toml names something that isn't there, or without a list of patterns ({name})")
         found[at] = fits
     return Rules(take, last, found, slots)
 

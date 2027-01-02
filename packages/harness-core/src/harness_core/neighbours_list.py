@@ -62,6 +62,7 @@ NEW: Final = (
     "the format issued with each review order",
     "one reproduction on the earlier version for new short review orders",
     "which order a resting thread acknowledged as a stop",
+    "which local setting prevents the machine from taking new writers",
 )
 DOOR: Final = 17 + len(NEW)
 HANDED: Final = "handed"
@@ -296,6 +297,7 @@ def _offer(said: Any) -> Row:
             "capacity": _table(said.get("capacity", {}), _id, partial(_table, key=_id, one=measured)),
             "reader_slots": _number(said.get("reader_slots", 0)),
             "fresh": _fresh_targets(said.get("fresh", {})),
+            **({"trouble": _texts(160)(said["trouble"])} if said.get("trouble") else {}),
             **public_resets.clean(said),
             **machine_share.clean(said),
         }

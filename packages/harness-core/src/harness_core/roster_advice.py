@@ -4,6 +4,7 @@ import math
 import os
 import re
 import stat
+import sys
 import tomllib
 from collections.abc import Callable, Collection, Iterator
 from contextlib import suppress
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import NamedTuple, cast
 from urllib.parse import urlsplit
 
-from harness_core import catalog, paths
+from harness_core import catalog, host, paths
 from harness_core.catalog import Report
 from harness_core.errors import HarnessError
 from harness_core.roster_contract import KINDS, task_text
@@ -45,29 +46,33 @@ _FACTS = {
 }
 
 
-def _require(condition: object) -> None:
+class _Invalid(ValueError):
+    pass
+
+
+def _require(condition: object, key: str) -> None:
     if not condition:
-        raise ValueError
+        raise _Invalid(key)
 
 
-def _text(value: object) -> str:
+def _text(value: object, key: str) -> str:
     if not isinstance(value, str) or not value.strip() or not value.isprintable():
-        raise ValueError
+        raise _Invalid(key)
     return value
 
 
-def _sequence(value: object) -> list[str]:
+def _sequence(value: object, key: str) -> list[str]:
     if not isinstance(value, list) or not value:
-        raise ValueError
-    items = [_text(s) for s in cast(list[object], value)]
-    _require(len(set(items)) == len(items))
+        raise _Invalid(key)
+    items = [_text(s, key) for s in cast(list[object], value)]
+    _require(len(set(items)) == len(items), key)
     return items
 
 
 def _dated(row: Report, today: date) -> Report:
     start, end = row["observed_at"], row["review_by"]
-    if type(start) is not date or type(end) is not date or end < start or start > today:
-        raise ValueError
+    _require(type(start) is date and start <= today, "observed_at")
+    _require(type(end) is date and end >= start, "review_by")
     return {
         "observed_at": start.isoformat(),
         "review_by": end.isoformat(),
@@ -78,25 +83,32 @@ def _dated(row: Report, today: date) -> Report:
 _GROUP = ("suite", "population", "unit", "metric", "observed_at", "tested_effort")
 
 
+def _tables(value: object, key: str) -> list[Report]:
+    if not isinstance(value, list) or not all(isinstance(row, dict) for row in cast(list[object], value)):
+        raise _Invalid(key)
+    return cast(list[Report], value)
+
+
 def _benchmark(group: Report) -> Iterator[Report]:
-    _require(
-        group.keys() == {"id", "kind", "source_url", "observed_at", "review_by", "suite", "population", "unit", "metric", "direction", "tolerance", "results"}
-    )
+    fields = {"id", "kind", "source_url", "observed_at", "review_by", "suite", "population", "unit", "metric", "direction", "tolerance", "results"}
+    if wrong := group.keys() ^ fields:
+        raise _Invalid(f"benchmarks.{min(wrong)}")
     shared = {k: v for k, v in group.items() if k != "results"}
-    results: list[Report] = group["results"]
-    _require(isinstance(group["results"], list) and results)
+    results = _tables(group["results"], "benchmarks.results")
+    _require(results, "benchmarks.results")
     for row in results:
-        _require(row.keys() <= {"provider", "version", "listed_as", "effort", "runner", "score"})
-        provider, version, effort = _text(row["provider"]), _text(row["version"]), _text(row["effort"])
-        _require(catalog.valid_selector(provider, version, effort))
+        if extra := row.keys() - {"provider", "version", "listed_as", "effort", "runner", "score"}:
+            raise _Invalid(f"results.{min(extra)}")
+        provider, version, effort = (_text(row[k], k) for k in ("provider", "version", "effort"))
+        _require(catalog.valid_selector(provider, version, effort), "benchmarks.results")
         yield shared | {
-            "id": f"{_text(group['id'])}/{provider}/{version}/{effort}",
+            "id": f"{_text(group['id'], 'id')}/{provider}/{version}/{effort}",
             "line": catalog.model_line(version),
             "provider": provider,
             "tested_version": version,
-            "listed_as": _text(row.get("listed_as", version)),
+            "listed_as": _text(row.get("listed_as", version), "listed_as"),
             "tested_effort": effort,
-            "tested_harness": _text(row["runner"]),
+            "tested_harness": _text(row["runner"], "runner"),
             "score": row["score"],
         }
 
@@ -105,50 +117,56 @@ def _reference(row: Report, today: date, prior: bool) -> Report:
     keys = {"id", "provider", "line", "kind", "source_url", "observed_at", "review_by"}
     additions = {"metric", "score", "tested_version", "tested_effort", "tested_harness"} if prior else {"summary"}
     optional = {"direction", "pass_threshold", "tolerance", "listed_as", *_GROUP} if prior else set[str]()
-    _require(row.keys() <= keys | additions | optional)
-    for key in ("id", "kind", "provider", "source_url"):
-        _text(row[key])
-    line = _text(row["line"]) if "line" in row else ""
-    _require(catalog.valid_selector(row["provider"], line or "default"))
-    _require(not line or catalog.model_line(line) == line)
-    url = urlsplit(_text(row["source_url"]))
+    if extra := row.keys() - keys - additions - optional:
+        raise _Invalid(min(extra))
+    for key in ("id", "kind", "provider"):
+        _text(row[key], key)
+    line = _text(row["line"], "line") if "line" in row else ""
+    _require(catalog.valid_selector(row["provider"], line or "default"), "provider")
+    _require(not line or catalog.model_line(line) == line, "line")
+    try:
+        url = urlsplit(_text(row["source_url"], "source_url"))
+        port = url.port
+    except ValueError:
+        raise _Invalid("source_url") from None
     host = url.hostname or ""
     _require(
         url.scheme == "https"
         and "." in host
         and url.username is None
         and url.password is None
-        and url.port in (None, 443)
+        and port in (None, 443)
         and not url.query
-        and not host.endswith((".local", ".internal", ".localhost"))
+        and not host.endswith((".local", ".internal", ".localhost")),
+        "source_url",
     )
     try:
         addr = ip_address(host)
     except ValueError:
-        _require(all(part and re.fullmatch(r"[a-z0-9-]+", part) for part in host.split(".")))
+        _require(all(part and re.fullmatch(r"[a-z0-9-]+", part) for part in host.split(".")), "source_url")
     else:
-        _require(addr.is_global)
+        _require(addr.is_global, "source_url")
     if prior:
-        _require(line and row["kind"] in KINDS)
+        _require(line and row["kind"] in KINDS, "kind" if line else "line")
         for key in additions - {"score"}:
-            _text(row[key])
-        _require(type(row["score"]) in (int, float) and math.isfinite(row["score"]))
+            _text(row[key], key)
+        _require(type(row["score"]) in (int, float) and math.isfinite(row["score"]), "score")
         for key in ("tolerance", "pass_threshold"):
             if key in row and (type(row[key]) not in (int, float) or not math.isfinite(row[key])):
                 row[key] = None
         if row.get("direction") not in (None, "higher", "lower"):
             row["direction"] = None
         if "listed_as" in row:
-            _text(row["listed_as"])
+            _text(row["listed_as"], "listed_as")
         if "suite" in row:
             for key in ("suite", "population", "unit"):
-                _text(row[key])
-            _require(row["direction"] in ("higher", "lower"))
-            _require(row["tolerance"] is not None and row["tolerance"] >= 0)
-            _require(catalog.model_line(row["tested_version"]) == line)
+                _text(row[key], key)
+            _require(row["direction"] in ("higher", "lower"), "direction")
+            _require(row["tolerance"] is not None and row["tolerance"] >= 0, "tolerance")
+            _require(catalog.model_line(row["tested_version"]) == line, "tested_version")
     else:
-        _require(row["kind"] in _FACTS)
-        _text(row["summary"])
+        _require(row["kind"] in _FACTS, "kind")
+        _text(row["summary"], "summary")
     return row | _dated(row, today)
 
 
@@ -162,32 +180,39 @@ class _Policy:
     prefer_proven: dict[str, bool] = field(default_factory=dict[str, bool])
 
     def apply(self, doc: Report, today: date, source: str) -> None:
-        _require(doc.keys() <= {"thresholds", "billing", "preferences", "facts", "priors", "benchmarks", "prefer_proven"})
+        if extra := doc.keys() - {"thresholds", "billing", "preferences", "facts", "priors", "benchmarks", "prefer_proven"}:
+            raise _Invalid(min(extra))
         for section in ("preferences", "facts", "priors", "benchmarks"):
-            _require(isinstance(doc.get(section, []), list))
+            _tables(doc.get(section, []), section)
+        for section in ("thresholds", "prefer_proven", "billing"):
+            _require(isinstance(doc.get(section, {}), dict), section)
         for kind, preferred in doc.get("prefer_proven", {}).items():
-            _require(kind in KINDS and type(preferred) is bool)
+            _require(kind in KINDS and type(preferred) is bool, f"prefer_proven.{kind}")
             self.prefer_proven[kind] = preferred
         limits = doc.get("thresholds", {})
-        _require(isinstance(limits, dict) and limits.keys() <= _THRESHOLDS)
-        self.thresholds.update(cast(dict[str, float], limits))
+        for name, value in limits.items():
+            _require(name in _THRESHOLDS and type(value) in (float, int) and 0 < value <= sys.float_info.max, f"thresholds.{name}")
+            self.thresholds[name] = value
         t = self.thresholds
-        _require(all(type(v) in (float, int) and math.isfinite(v) and v > 0 for v in t.values()))
-        _require(0 < t["tight_percent"] < t["exhausted_percent"] <= 100)
-        _require(type(t["min_runs"]) is int and type(t["min_failures"]) is int and t["failure_gap_points"] <= 100)
+        _require(t["exhausted_percent"] <= 100, "thresholds.exhausted_percent")
+        _require(t["tight_percent"] < t["exhausted_percent"], "thresholds.tight_percent" if "tight_percent" in limits else "thresholds.exhausted_percent")
+        _require(type(t["min_runs"]) is int, "thresholds.min_runs")
+        _require(type(t["min_failures"]) is int, "thresholds.min_failures")
+        _require(t["failure_gap_points"] <= 100, "thresholds.failure_gap_points")
         for name, value in doc.get("billing", {}).items():
-            _require(catalog.valid_selector(name, "default") and value in ("subscription_weekly", "api_per_token", "unknown"))
+            _require(catalog.valid_selector(name, "default") and value in ("subscription_weekly", "api_per_token", "unknown"), f"billing.{name}")
             self.billing[name] = value
         seen: set[str] = set()
         for row in doc.get("preferences", []):
-            _require(row.keys() == {"kinds", "lines", "effort", "observed_at", "review_by"})
-            lines = _sequence(row["lines"])
-            effort = _text(row["effort"])
+            if wrong := row.keys() ^ {"kinds", "lines", "effort", "observed_at", "review_by"}:
+                raise _Invalid(f"preferences.{min(wrong)}")
+            lines = _sequence(row["lines"], "preferences.lines")
+            effort = _text(row["effort"], "preferences.effort")
             for selector in lines:
                 instance, _, line = selector.partition("/")
-                _require(catalog.valid_selector(instance, line, effort) and catalog.model_line(line) == line)
-            for kind in _sequence(row["kinds"]):
-                _require(kind in KINDS and kind not in seen)
+                _require(catalog.valid_selector(instance, line, effort) and catalog.model_line(line) == line, "preferences.lines")
+            for kind in _sequence(row["kinds"], "preferences.kinds"):
+                _require(kind in KINDS and kind not in seen, "preferences.kinds")
                 seen.add(kind)
                 self.orders[kind] = {
                     "lines": lines,
@@ -202,7 +227,7 @@ class _Policy:
             for item in items:
                 checked = _reference(item, today, target is self.priors)
                 key = checked["id"]
-                _require(key not in seen)
+                _require(key not in seen, "id")
                 seen.add(key)
                 target[key] = checked
         definitions: dict[tuple[str, ...], tuple[str, float]] = {}
@@ -212,9 +237,10 @@ class _Policy:
                 continue
             group = (prior["kind"], *(prior[k] for k in _GROUP))
             rule = prior["direction"], prior["tolerance"]
-            _require(definitions.setdefault(group, rule) == rule)
+            previous = definitions.setdefault(group, rule)
+            _require(previous == rule, "direction" if previous[0] != rule[0] else "tolerance")
             version = (*group, prior["provider"], prior["tested_version"])
-            _require(version not in tested)
+            _require(version not in tested, "tested_version")
             tested.add(version)
 
     def order(self, kind: str) -> Report:
@@ -236,18 +262,24 @@ class _Policy:
 
 def _load(today: date, config: Path) -> _Policy:
     result = _Policy()
+    reason = "invalid"
     try:
         result.apply(
             tomllib.loads(files(__package__).joinpath(_FILE).read_text(encoding="utf-8")),
             today,
             _FILE,
         )
-        _require(set(result.orders) == set(KINDS))
+        _require(set(result.orders) == set(KINDS), "preferences.kinds")
         try:
             info = config.lstat()
         except FileNotFoundError:
             return result
-        _require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid())
+        if not stat.S_ISREG(info.st_mode):
+            reason = "not_a_plain_file"
+            raise ValueError
+        if info.st_uid != os.geteuid():
+            reason = "wrong_owner"
+            raise ValueError
         from harness_core.skills import tree
 
         result.apply(tomllib.loads(tree.read(config, info).decode("utf-8")), today, "local")
@@ -260,9 +292,24 @@ def _load(today: date, config: Path) -> _Policy:
         AttributeError,
         OverflowError,
         RecursionError,
-    ):
-        raise HarnessError("roster_config_invalid") from None
+    ) as exc:
+        key = ""
+        if isinstance(exc, (_Invalid, KeyError)):
+            key = str(exc.args[0])
+        elif isinstance(exc, tomllib.TOMLDecodeError):
+            key = f"line.{exc.lineno}"
+        elif isinstance(exc, (OSError, HarnessError, UnicodeDecodeError)):
+            reason = "not_readable"
+        raise HarnessError("roster_config_invalid", detail={"file": _FILE, "key": key or "file", "reason": reason}) from None
     return result
+
+
+def config_reason(exc: HarnessError) -> str:
+    return host.setting_error(_FILE, exc.detail.get("key"), exc.detail.get("reason"))
+
+
+def validate(config: paths.HarnessPaths, now: float) -> None:
+    _load(datetime.fromtimestamp(now, UTC).date(), config.config / _FILE)
 
 
 def order(kind: str, now: float) -> Report:
