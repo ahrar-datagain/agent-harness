@@ -365,9 +365,17 @@ def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes
 
 
 def _published(root: Path, live: str, commit: str, pull: pulls_ask.VersionPull) -> None:
-    trouble, blocked = pulls_ask.publish(root, live, commit, "main", pull.branch, version=pull)
+    automatic = releases.automatic_base(root)
+
+    def approved() -> bool:
+        if automatic:
+            releases.check_objections(paths.resolve(), root, automatic, commit)
+        return True
+
+    trouble, blocked = pulls_ask.publish(root, live, commit, "main", pull.branch, approved=approved if automatic else None, version=pull)
     if blocked:
         raise Stopped(trouble)
+    approved()
     env = _calm()
     _does([*_PUSH, "origin", f"{commit}:refs/heads/main"], root, env)
     _does(["git", "fetch", "-q", "--no-tags", "--recurse-submodules=no", "origin", "+refs/heads/main:refs/remotes/origin/main"], root, env)
@@ -554,6 +562,7 @@ def _put(config: paths.HarnessPaths, root: Path, commit: str, place: str, sends:
     accept = _kept(store / "accepted.json").get(commit, "")
     routed = sends and if_still is None and (bool(os.environ.get("HARNESS_LIVE_JOB")) or releases.coordinated(root))
     batch = os.environ.get("HARNESS_LIVE_BATCH", "") if not place else ""
+    automatic = releases.automatic_base(root) if sends and not routed and not place and if_still is None else ""
     try:
         if routed and (place or not os.environ.get("HARNESS_LIVE_JOB") or not re.fullmatch("[a-f0-9]{32}", batch)):
             raise Stopped("Use the coordinated project release.")
@@ -567,8 +576,12 @@ def _put(config: paths.HarnessPaths, root: Path, commit: str, place: str, sends:
             raise Stopped("The published main has something that this one lacks.")
         if place and (both != commit or not kept.is_file()):
             raise Stopped(f"{place} alone gets only what is live already, and its package is here no more.")
-        if not kept.is_file():
-            files.atomic_write(kept, _checked(root, commit, live if live != commit else _commit(root, f"{commit}^"), at, accept))
+        prepared = None if kept.is_file() else _checked(root, commit, live if live != commit else _commit(root, f"{commit}^"), at, accept)
+        if automatic:
+            releases.check_objections(config, root, automatic, commit)
+        if prepared is not None:
+            files.atomic_write(kept, prepared)
+            del prepared
         if routed:
             base = os.environ.get("LIVE", "")
             if not base or live not in (base, commit):
@@ -582,6 +595,9 @@ def _put(config: paths.HarnessPaths, root: Path, commit: str, place: str, sends:
             live_route.publishing(root, commit, "publish", destinations(config))
         if sends and live != commit and not place:
             _published(root, live, commit, pull)
+    except releases.Held as exc:
+        print(exc.said)
+        return AGAIN
     except (Stopped, Nobody, HarnessError, subprocess.TimeoutExpired) as exc:
         if isinstance(exc, Nobody) or late(exc):
             print(f"{'Not sent yet, because nobody' if sends else 'Nobody'} could look at it: {exc if isinstance(exc, Nobody) else 'a step came to no end'}")
@@ -621,6 +637,12 @@ def _put(config: paths.HarnessPaths, root: Path, commit: str, place: str, sends:
             print("Release authority or destinations changed. Distribution stopped.")
             return 1
     else:
+        if automatic:
+            try:
+                releases.check_objections(config, root, automatic, commit)
+            except releases.Held as exc:
+                print(exc.said)
+                return AGAIN
         said = all_(config, [*action, commit, "", *there], TAKE_S, package, only=place)
     now = {k: {key: value for key, value in v._asdict().items() if routed or key not in ("site", "operation")} for k, v in said.items()}
     before = _kept(last)
