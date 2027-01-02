@@ -111,18 +111,20 @@ class _Module:
     checked: set[SgNode] = field(default_factory=set["SgNode"])
     reached: set[SgNode] = field(default_factory=set["SgNode"])
     active: set[SgNode] = field(default_factory=set["SgNode"])
-    results: dict[tuple[SgNode, tuple[_Data, ...]], _Data] = field(default_factory=dict[tuple["SgNode", tuple[_Data, ...]], _Data])
+    results: dict[tuple[SgNode, tuple[_Data, ...], frozenset[int]], _Data] = field(
+        default_factory=dict[tuple["SgNode", tuple[_Data, ...], frozenset[int]], _Data]
+    )
 
-    def invoke(self, name: str, values: tuple[_Data, ...], site: SgNode) -> _Data:
+    def invoke(self, name: str, values: tuple[_Data, ...], site: SgNode, empty: frozenset[int] = frozenset()) -> _Data:
         fn = self.functions.get(name)
         if not fn or fn in self.active:
             raise _Unproven(site, "The call needs a known, non-recursive local function.")
-        key = fn, values
+        key = fn, values, empty
         if key not in self.results:
             self.active.add(fn)
             self.reached.add(fn)
             try:
-                self.results[key] = _Frame(self, self.values.copy()).run(fn, values)
+                self.results[key] = _Frame(self, self.values.copy()).run(fn, values, empty)
             finally:
                 self.active.remove(fn)
         return self.results[key]
@@ -163,6 +165,7 @@ class _Frame:
     module: _Module
     scope: _Scope
     owned: dict[str, _Shape] = field(default_factory=dict[str, _Shape])
+    empty: frozenset[str] = frozenset()
 
     def bind(self, pattern: SgNode, value: _Data) -> None:
         kind = pattern.kind()
@@ -189,12 +192,13 @@ class _Frame:
             _expect(name not in _GLOBALS and name not in self.scope and name not in self.module.functions, pattern, "The local name shadows another binding.")
             self.scope[name] = value
 
-    def run(self, fn: SgNode, args: tuple[_Data, ...]) -> _Data:
+    def run(self, fn: SgNode, args: tuple[_Data, ...], empty: frozenset[int] = frozenset()) -> _Data:
         _expect(fn.kind() in ("arrow_function", "function_declaration") and fn.children()[0].kind() != "async", fn, "Use a synchronous function or arrow.")
         params = _parameters(fn)
         _expect(len(params) == len(args), fn, "The parameter count does not match the call.")
         for pattern, value in zip(params, args, strict=True):
             self.bind(pattern, value)
+        self.empty |= {params[i].text() for i in empty if params[i].kind() == "identifier"}
         body = _field(fn, "body")
         if body.kind() != "statement_block":
             return self.data(body)
@@ -231,7 +235,7 @@ class _Frame:
             _expect(not node.field("alternative"), node, "This guard cannot have an else branch.")
             condition, result = _unwrap(_field(node, "condition")), _field(node, "consequence")
             self.data(condition)
-            nested = _Frame(self.module, self.scope.copy(), self.owned.copy())
+            nested = _Frame(self.module, self.scope.copy(), self.owned.copy(), self.empty)
             name = self.text_test(condition)
             if name and _STRING < self.scope[name] and result.kind() == "return_statement" and _one(result).kind() == "object":
                 nested.scope[name] = _STRING
@@ -239,7 +243,7 @@ class _Frame:
             return nested.step(result)
         elif kind == "for_in_statement":
             _, iterable, body = _each(node, three_fields=True)
-            nested = _Frame(self.module, self.scope.copy(), self.owned.copy())
+            nested = _Frame(self.module, self.scope.copy(), self.owned.copy(), self.empty)
             nested.bind(_field(node, "left"), _elements(self.data(iterable), iterable))
             _expect(not nested.step(body), body, "The loop body must not return a value.")
         elif kind == "expression_statement":
@@ -375,8 +379,8 @@ class _Frame:
             self.data(condition)
             yes, no = self, self
             if name := self.text_test(condition):
-                yes = _Frame(self.module, self.scope | {name: self.scope[name] & _STRING}, self.owned)
-                no = _Frame(self.module, self.scope | {name: self.scope[name] - _STRING}, self.owned)
+                yes = _Frame(self.module, self.scope | {name: self.scope[name] & _STRING}, self.owned, self.empty)
+                no = _Frame(self.module, self.scope | {name: self.scope[name] - _STRING}, self.owned, self.empty)
             return yes.data(_field(node, "consequence")) | no.data(_field(node, "alternative"))
         if kind == "unary_expression":
             op = _field(node, "operator").text()
@@ -404,7 +408,8 @@ class _Frame:
     def call(self, node: SgNode) -> _Data:
         fn, args = _field(node, "function"), _args(node)
         if fn.kind() == "identifier" and fn.text() != "Number":
-            return self.module.invoke(fn.text(), tuple(self.data(arg) for arg in args), node)
+            empty = frozenset(i for i, arg in enumerate(args) if arg.text() in self.empty or arg.kind() == "array" and len(arg.children()) == 2)
+            return self.module.invoke(fn.text(), tuple(self.data(arg) for arg in args), node, empty)
         if fn.text() in ("Number", "JSON.stringify", "Object.entries", "Object.keys", "Object.values"):
             _expect(len(args) == 1, node, "The data conversion needs one argument.")
             data = self.data(args[0])
@@ -447,14 +452,20 @@ class _Frame:
             return _STRING
         _expect(method in ("map", "filter", "flatMap", "sort"), fn, "Unsupported array method.")
         _expect(args[0].kind() == "arrow_function", args[0], "Use an inline arrow callback.")
-        callback = _Frame(self.module, self.scope.copy())
+        callback = _Frame(self.module, self.scope.copy(), empty=self.empty)
         if method == "sort":
             owned = self.owned.get(obj.text())
             fresh = obj.kind() == "call_expression" and (producer := obj.field("function")) and producer.kind() == "member_expression"
             _expect(bool(owned and owned.kind == "array" or fresh), obj, "Sort requires a fresh array receiver.")
             _expect(callback.run(args[0], (items, items)) == _NUMBER, args[0], "The sort callback must return a number.")
             return data
-        values = (items, _NUMBER) if len(_parameters(args[0])) == 2 else (items,)
+        params = _parameters(args[0])
+        if method == "map" and obj.text() in self.empty and not fn.field("optional_chain") and len(params) == 1:
+            if [part.kind() for part in params[0].children()] == ["[", "identifier", ",", "identifier", "]"]:
+                nothing = _array(_NULLISH)
+                callback.run(args[0], (nothing,))
+                return nothing
+        values = (items, _NUMBER) if len(params) == 2 else (items,)
         projected = callback.run(args[0], values)
         if method == "filter":
             return _array(items)
