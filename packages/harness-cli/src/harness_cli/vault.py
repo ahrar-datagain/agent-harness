@@ -30,6 +30,7 @@ SAYS: Final[dict[str, str]] = {
     " name, ask the person once, and give it to the vault.",
     "vault_name_taken": "This name belongs to another project. Stop and report the conflict.",
     "vault_other_project": "This entry is not available to project {project}. Stop and report the refusal.",
+    "vault_repository_unverified": "The project’s Git identity could not be verified right now. Stop and report the verification failure.",
     "vault_broken": "This entry failed the last time it was used. The vault has blocked it. Stop and report the failure.",
     "vault_not_ready": "This vault does not support entries of kind {kind} yet. Stop and report the refusal.",
     "vault_loosened": "Only a person may widen access to this entry. Stop and report the refusal.",
