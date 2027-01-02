@@ -83,6 +83,11 @@ def session(env: Mapping[str, str] | None = None) -> Session:
     return _session(source, next(iter(names)) if len(names) == 1 else "")
 
 
+def told_apart_from_children(env: Mapping[str, str] | None = None) -> list[Session]:
+    source = os.environ if env is None else env
+    return [who for name in _SESSIONS if (who := _session(source, name)).native and who.child_has_its_own]
+
+
 def _session(source: Mapping[str, str], name: str) -> Session:
     driver, key = _SESSIONS.get(name, ("", ""))
     native = source.get(key, "")

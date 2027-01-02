@@ -317,7 +317,7 @@ def check(state: Path, mine: Address, unit: str, writer: str, tip: str, only: li
     denied = desk.No("reading_low", _WAIT)
     if not _FULL.fullmatch(tip) or not (line := _local(state, tip)) or (line.lead, line.unit, line.sender[1]) != (mine, unit, writer):
         raise denied
-    command = review_successor.command_origin(mine, "check-low")
+    command = review_successor.sender(mine, "check-low")
     if not command or only is not None and ["harness", *sys.argv[1:]] != [*_args(line), "--only", *only]:
         raise desk.No("reading_low", "Run the exact desk command directly in the assigned captain's T3 thread.")
     proof = _ask(state, line)
@@ -332,7 +332,7 @@ def check(state: Path, mine: Address, unit: str, writer: str, tip: str, only: li
         return result
     now = time.time()
     with readings.writing(state), desk.writing(state) as db, neighbours.writing(state):
-        if not (latest := _local(state, tip, proof["originals"])) or key(line) != key(latest) or review_successor.command_origin(mine, "check-low") != command:
+        if not (latest := _local(state, tip, proof["originals"])) or key(line) != key(latest) or review_successor.sender(mine, "check-low") != command:
             raise denied
         raw = f"{digest(only)}:{command}"
         added = db.execute("INSERT OR IGNORE INTO desk_marks(what,seen,over,said,first,at) VALUES(?,?,?,?,?,?)", (key(line), now, now, raw, now, now)).rowcount
