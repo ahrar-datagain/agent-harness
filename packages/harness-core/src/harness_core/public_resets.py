@@ -220,9 +220,32 @@ def _remote(state: Path, keeper: str, now: float) -> Report:
     return {}
 
 
+def _linked(config: paths.HarnessPaths, now: float) -> Report:
+    from harness_core import linked_places, machines, neighbours, neighbours_place
+
+    query = """SELECT peer.key, peer.value->'$.offer.public_resets'
+               FROM kept k, json_each(k.said) peer
+               WHERE k.name='connected' AND peer.type='object'
+               AND peer.value->'unavailable' IS NULL AND peer.value->'$.offer.native' IS NULL
+               AND json_type(peer.value, '$.at') IN ('integer','real')
+               AND ?1 - (peer.value->>'at') BETWEEN 0 AND ?2
+               AND peer.value->'$.offer.public_resets' IS NOT NULL"""
+    with suppress(*neighbours.broken(), *_ODD):
+        with neighbours.opened(config.state, 0.1) as db:
+            rows = db.execute(query, (now, neighbours_place.FRESH_S)).fetchall() if db else []
+        if not rows or machines.keeper(machines.load(config)):
+            return {}
+        links = linked_places.current(routes=False)
+        reports = [raw for machine, raw in rows if (link := links.get(machine)) and link.access == "full-access"]
+        if len(reports) == 1:
+            feed = clean({"public_resets": json.loads(reports[0])}).get("public_resets", {})
+            return feed if feed.get("events") else {}
+    return {}
+
+
 def read(config: paths.HarnessPaths, keeper: str | None, now: float, *, poll: bool = False) -> Report:
     if keeper is None:
-        return {}
+        return _linked(config, now)
     if keeper:
         return _remote(config.state, keeper, now)
     file = config.state / _CACHE
