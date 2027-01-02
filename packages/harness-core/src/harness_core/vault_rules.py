@@ -88,9 +88,9 @@ def project(conf: paths.HarnessPaths) -> str:
         ws, repos = selection
         identities = proof.repositories([ws] if repos is None else repos)
         if selection != Context().run(_selection, conf):
-            raise no("repository_unverified")
+            raise no("repository_unverified", reason="changed")
     except OSError, ValueError, workspace_policy.InDoubt:
-        raise no("repository_unverified") from None
+        raise no("repository_unverified", reason="incomplete") from None
     proof.remaining()
     if repos is None:
         return f"{_repository(ws, identities[0])}~{_place(conf, ws)}"
@@ -111,7 +111,7 @@ def _selection(conf: paths.HarnessPaths) -> tuple[Path, list[Path] | None]:
             if _marked(conf, around):
                 repos = radar.discover_repos(around)
                 if (home if alone else inside) not in repos:
-                    raise no("repository_unverified")
+                    raise no("repository_unverified", reason="incomplete")
                 return around, repos
             return (home if alone else inside), None
         for home in map(radar.canonical_workspace, above):

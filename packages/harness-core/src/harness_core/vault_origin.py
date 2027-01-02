@@ -42,12 +42,12 @@ class _Inputs(NamedTuple):
 def _left(until: float) -> float:
     left = until - time.monotonic()
     if left <= 0:
-        raise vault_rules.no("repository_unverified")
+        raise vault_rules.no("repository_unverified", reason="timeout")
     return left
 
 
-def _run(call: Sequence[str], until: float, seconds: float, text: str | None = None) -> str:
-    end = min(until, time.monotonic() + seconds)
+def _run(call: Sequence[str], until: float, seconds: float | None = None, text: str | None = None) -> str:
+    end = until if seconds is None else min(until, time.monotonic() + seconds)
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
     _left(end)
@@ -65,39 +65,41 @@ def _run(call: Sequence[str], until: float, seconds: float, text: str | None = N
         finally:
             processes.finish_group(child)
     _left(end)
-    if child.returncode or (out and not out.endswith("\n")) or "\0" in out:
-        raise vault_rules.no("repository_unverified")
+    if child.returncode:
+        raise vault_rules.no("repository_unverified", reason="git")
+    if (out and not out.endswith("\n")) or "\0" in out:
+        raise vault_rules.no("repository_unverified", reason="incomplete")
     return out.removesuffix("\n")
 
 
 def _first(value: str, head: str) -> str:
     if not OID.fullmatch(value) or len(value) != len(head) or not value.strip("0"):
-        raise vault_rules.no("repository_unverified")
+        raise vault_rules.no("repository_unverified", reason="incomplete")
     return value[:12]
 
 
 def _inputs(lines: list[str]) -> _Inputs:
     if len(lines) != 5:
-        raise vault_rules.no("repository_unverified")
+        raise vault_rules.no("repository_unverified", reason="incomplete")
     folder, shallow, prefix, head, url = lines
     if not Path(folder).is_absolute() or shallow != "false" or prefix or not url or url != url.strip() or not url.isprintable():
-        raise vault_rules.no("repository_unverified")
+        raise vault_rules.no("repository_unverified", reason="incomplete")
     if not OID.fullmatch(head) or not head.strip("0"):
-        raise vault_rules.no("repository_unverified")
+        raise vault_rules.no("repository_unverified", reason="incomplete")
     return _Inputs(folder, head, "" if url == "origin" else url)
 
 
 def _read(repo: Path, until: float) -> _Inputs:
     git = ["git", "-C", str(repo)]
-    where = _run([*git, *_WHERE, "--verify", "HEAD"], until, 10)
-    at = _inputs([*where.split("\n"), _run([*git, *_ORIGIN], until, 10)])
+    where = _run([*git, *_WHERE, "--verify", "HEAD"], until)
+    at = _inputs([*where.split("\n"), _run([*git, *_ORIGIN], until)])
     if at.origin:
         return at
     others: list[str] = []
-    for line in _run([*git, "remote", "-v"], until, 10).splitlines():
+    for line in _run([*git, "remote", "-v"], until).splitlines():
         row = re.fullmatch(r"(\S+)\t(.+) \((fetch|push)\)(?: \[.*\])?", line)
         if not row or row[1] == "origin":
-            raise vault_rules.no("repository_unverified")
+            raise vault_rules.no("repository_unverified", reason="incomplete")
         if row[3] == "fetch":
             others.append(row[2])
     return at._replace(others=tuple(others))
@@ -119,11 +121,15 @@ class Proof:
             results = {repo: check.repository(repo) for repo in members}
             for repo, before in check.seen.items():
                 if _read(repo, check.until) != before:
-                    raise vault_rules.no("repository_unverified")
+                    raise vault_rules.no("repository_unverified", reason="changed")
             self.remaining()
             return [results[repo] for repo in requested]
-        except OSError, subprocess.SubprocessError, ValueError:
-            raise vault_rules.no("repository_unverified") from None
+        except subprocess.TimeoutExpired:
+            raise vault_rules.no("repository_unverified", reason="timeout") from None
+        except OSError, subprocess.SubprocessError:
+            raise vault_rules.no("repository_unverified", reason="git") from None
+        except ValueError:
+            raise vault_rules.no("repository_unverified", reason="incomplete") from None
 
 
 class _Check:
@@ -137,7 +143,7 @@ class _Check:
     def first(self, repo: Path, at: _Inputs) -> str:
         key = at.folder, at.head
         if key not in self.roots:
-            value = _run(["git", "-C", str(repo), *_FIRST, at.head], self.until, TOTAL_S)
+            value = _run(["git", "-C", str(repo), *_FIRST, at.head], self.until)
             self.roots[key] = _first(value, at.head)
         return self.roots[key]
 
@@ -163,7 +169,7 @@ class _Check:
                     self.away[found] = _asked(self.conf, found, self.until)
                 return name, first, self.away[found]
             repo = Path(found.path)
-        raise vault_rules.no("repository_unverified")
+        raise vault_rules.no("repository_unverified", reason="incomplete")
 
 
 def _bare(url: str) -> str:
@@ -172,7 +178,7 @@ def _bare(url: str) -> str:
 
 def _root(machine: str, folder: str, first_: str) -> str:
     if not machine or not folder or not first_:
-        raise vault_rules.no("repository_unverified")
+        raise vault_rules.no("repository_unverified", reason="incomplete")
     said = f"{machine}\n{folder}\n{first_}".encode()
     return "=" + hashlib.sha256(said).hexdigest()[:16]
 
@@ -187,7 +193,7 @@ def _leads(conf: paths.HarnessPaths, url: str, repo: Path, until: float) -> Lead
         path = unquote(re.sub("%2f", "%252F", path, flags=re.IGNORECASE), errors="surrogateescape")
         if scheme == "file":
             if not path:
-                raise vault_rules.no("repository_unverified")
+                raise vault_rules.no("repository_unverified", reason="incomplete")
             return Leads("", path)
         path = path[1:] if path.startswith("/~") else path
         ssh = "ssh" in scheme
@@ -196,7 +202,7 @@ def _leads(conf: paths.HarnessPaths, url: str, repo: Path, until: float) -> Lead
     else:
         return Leads("", str(repo / url))
     if not host or not _bare(path.strip("/")) or any(one.isspace() for one in host):
-        raise vault_rules.no("repository_unverified")
+        raise vault_rules.no("repository_unverified", reason="incomplete")
     host = host.lower()
     if ssh and (machine := _ours(conf, host)):
         return Leads(machine, path)
