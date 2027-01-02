@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import ChainMap, deque
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, LiteralString, Protocol
 
 from harness_core import ui_config_source
 from harness_core.ui_config_source import Unproven as _Unproven
@@ -71,6 +71,7 @@ class Proof:
     pushes: set[SgNode] = field(default_factory=set["SgNode"])
     mapped: dict[SgNode, SgNode] = field(default_factory=dict["SgNode", "SgNode"])
     spreads: dict[SgNode, str] = field(default_factory=dict["SgNode", str])
+    adapters: dict[SgNode, tuple[int, LiteralString]] = field(default_factory=dict["SgNode", tuple[int, LiteralString]])
 
 
 def _bind(scope: _Scope, name: str, kind: str | _Factory) -> None:
@@ -201,18 +202,22 @@ def _updated_options(target: SgNode, value: SgNode) -> bool:
 
 def _write(node: SgNode, scope: _Scope, proof: Proof) -> None:
     target = _field(node, "left")
-    _expect(target.kind() == "member_expression")
+    _expect(target.kind() == "member_expression", target, "Write a direct property of the argument.")
     direct = _field(target, "object")
     while target.kind() == "member_expression":
         name = _field(target, "property")
-        _expect(name.kind() == "property_identifier" and name.text() not in ("__proto__", "prototype", "constructor"))
+        _expect(
+            name.kind() == "property_identifier" and name.text() not in ("__proto__", "prototype", "constructor"),
+            name,
+            "Use a fixed, non-reserved property name.",
+        )
         target = _field(target, "object")
-    _expect(target.kind() == "identifier")
+    _expect(target.kind() == "identifier", target, "The write needs a direct receiver.")
     owner = scope.get(target.text())
-    _expect(owner == "argument" or owner == "record" and target == direct)
+    _expect(owner == "argument" or owner == "record" and target == direct, target, "The write must target the callback argument.")
     right = _field(node, "right")
     if owner == "argument":
-        _expect(right.kind() in ("string", "number", "true", "false", "null", "array", "object"))
+        _expect(right.kind() in ("string", "number", "true", "false", "null", "array", "object"), right, "The assigned value must be literal data.")
     if owner != "argument" or not _updated_options(_field(node, "left"), right):
         _projection(right, scope, proof)
     proof.nodes.add(node)
@@ -345,6 +350,7 @@ def config_methods(source: ui_config_source.Source, imports: set[str]) -> Proof:
             elif method.kind() != "method_definition":
                 continue
             part = Proof()
+            step = method
             try:
                 params = _parameters(method)
                 body = _field(method, "body").named_children()
@@ -352,26 +358,39 @@ def config_methods(source: ui_config_source.Source, imports: set[str]) -> Proof:
                 if body and not params:
                     _returned_spreads(body[-1], imports, proof)
                 if params:
-                    _expect(len(params) == 1 and params[0].kind() == "identifier" and bool(body))
+                    _expect(
+                        len(params) == 1 and params[0].kind() == "identifier" and bool(body), method, "The adapter requires one simple parameter and a body."
+                    )
                     name = params[0].text()
                     _bind(scope, name, "argument")
-                    _expect(body[-1].kind() == "return_statement" and _one(body[-1]).text() == name)
+                    _expect(
+                        body[-1].kind() == "return_statement" and _one(body[-1]).text() == name, body[-1], "End the adapter by returning its argument directly."
+                    )
                     for step in body[:-1]:
                         if step.kind() == "if_statement":
                             condition = _expression(_field(step, "condition"))
-                            _expect(not step.field("alternative") and condition.kind() == "identifier" and condition.text() != name)
-                            _expect(ui_config_source.setting(source.value(condition)))
+                            _expect(
+                                not step.field("alternative") and condition.kind() == "identifier" and condition.text() != name,
+                                condition,
+                                "Guard the write with a single setting and no else branch.",
+                            )
+                            _expect(ui_config_source.setting(source.value(condition)), condition, "The guard must resolve to a direct setting.")
                             step = _field(step, "consequence")
                         write = _expression(step)
-                        _expect(write.kind() == "assignment_expression")
+                        _expect(
+                            write.kind() == "assignment_expression",
+                            write,
+                            "A comment is not supported as an adapter step." if write.kind() == "comment" else "Expected a direct or guarded property write.",
+                        )
                         _write(write, scope, part)
                     proof.nodes.update(n for n in part.nodes if n.kind() == "assignment_expression")
                 else:
                     _local_data(body, scope, part)
                     proof.nodes.update(part.pushes)
                     proof.spreads.update(part.spreads)
-            except _Unproven:
-                continue
+            except _Unproven as exc:
+                if method.field("parameter") or (parameters := method.field("parameters")) and parameters.named_children():
+                    proof.adapters[method] = (exc.line or step.range().start.line + 1, exc.reason or "Check the adapter binding and the property update.")
     return proof
 
 

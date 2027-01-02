@@ -363,6 +363,8 @@ class _App:
     optional: set[Path] = field(default_factory=set[Path])
     unknown: Origin | None = None
     problems: dict[Origin, None] = field(default_factory=dict[Origin, None])
+    builders: dict[ui_config_flow.Failure, int] = field(default_factory=dict[ui_config_flow.Failure, int])
+    adapter: tuple[int, ui_config_flow.Failure] | None = None
     origins: dict[Path, Origin] = field(default_factory=dict[Path, Origin])
     revisions: dict[Path, tuple[int, int, int]] = field(default_factory=dict[Path, tuple[int, int, int]])
 
@@ -429,12 +431,15 @@ class _App:
         defined: set[tuple[Path, str]] = set()
         called: dict[tuple[Path, str], Origin] = {}
         modules: dict[Path, ui_config_source.Source] = {}
+        source_lines: dict[Path, int] = {}
         contexts: dict[Path, tuple[_Paths, dict[str, str], dict[str, tuple[Path, str]]]] = {}
         methods = ui_config_walk.Proof()
         roots: dict[SgNode, tuple[Path, str]] = {}
+        unbound: dict[tuple[Path, str], int] = {}
         validators: dict[Path, ui_config_source.Source] = {}
         consumers: list[tuple[Path, Path, ui_config_source.Source, SgNode]] = []
         mutation: Origin | None = None
+        adapter: tuple[int, ui_config_flow.Failure] | None = None
         uses_bounded_inputs = False
         while pending:
             path = pending.popleft()
@@ -447,6 +452,7 @@ class _App:
                 continue
             parsed, stamp = load(path, oid)
             if isinstance(parsed, ui_config_source.Problem):
+                source_lines[path] = parsed.line
                 self.fail(Origin(path, *parsed))
                 continue
             if stamp:
@@ -514,11 +520,16 @@ class _App:
                 for site, builder in methods.spreads.items():
                     calls_by_name.setdefault(builder, set()).add(site)
                 for name, sites in calls_by_name.items():
-                    if not parsed.builder_calls(bindings[name], sites):
-                        self.fail(Origin(path, "call", min(site.range().start.line for site in sites) + 1))
+                    try:
+                        parsed.check_builder_calls(bindings[name], sites)
+                    except ui_config_source.Unproven as exc:
+                        line = min(site.range().start.line for site in sites) + 1
+                        self.builders.setdefault(ui_config_flow.Failure(path, "binding", exc.line, exc.reason), line)
+                        unbound.setdefault(imports[name], line)
+                        self.fail(Origin(path, "call", line))
                     else:
                         roots.update((site, imports[name]) for site in sites)
-        closed = ui_config_flow.prove(self.config, modules, consumers, roots, methods.mapped)
+        closed = ui_config_flow.prove(self.config, modules, consumers, roots, methods.mapped, self.builders, source_lines, unbound)
         if roots and not closed:
             for site in roots:
                 self.fail(Origin(self.config, "call", site.range().start.line + 1))
@@ -537,6 +548,11 @@ class _App:
             sorted_lists: dict[SgNode, SgNode] = {}
             if not mutation and (change := next((node for node in parsed.mutations if node not in member_reads), None)):
                 mutation = Origin(path, "binding", change.range().start.line + 1)
+                if path == self.config and methods.adapters:
+                    for parent in change.ancestors():
+                        if rejected := methods.adapters.get(parent):
+                            adapter = (parent.range().start.line + 1, ui_config_flow.Failure(path, "step", *rejected))
+                            break
             scopes = paths.scoped_calls(root)
             member_reads.update(parsed.validation)
             bounded = any(node.kind() != "assignment_expression" for node in member_reads)
@@ -632,6 +648,7 @@ class _App:
                 self.fail(Origin(importer, "binding", statement.range().start.line + 1))
         if uses_bounded_inputs and mutation:
             self.fail(mutation)
+            self.adapter = adapter
 
     def dependency(self, origin: Origin, spec: str, workspace: Path, files: Mapping[Path, str], pending: deque[Path]) -> Path | None:
         if not spec.startswith(("./", "../")) or not (target := self.add(origin.source.parent, spec, workspace, origin)):
@@ -709,6 +726,26 @@ class Inputs:
                     for problem in app.problems:
                         messages[problem.describe(self.workspace)] = None
         return list(messages)
+
+    def causes(self, repo: Path, configs: Collection[Path]) -> list[str]:
+        def location(path: Path, line: int) -> str:
+            return f"{screen.name(path.relative_to(self.workspace))}:{line}"
+
+        messages: list[str] = []
+        for snapshot, label in ((self.apps, "Selected revision" if self.revision else "Current"), (self.old, "Prior")):
+            for app in snapshot.get(repo, ()):
+                if app.config not in configs or not app.unknown:
+                    continue
+                for failure, caller in app.builders.items():
+                    chain = [f"{label} builder at {location(app.config, caller)}"]
+                    if failure.via:
+                        chain.append(f"import at {location(*failure.via)}")
+                    chain.append(f"{failure.stage} at {location(failure.path, failure.line)}")
+                    messages.append(f"{' -> '.join(chain)}. {failure.reason}")
+                if app.adapter:
+                    method, failure = app.adapter
+                    messages.append(f"{label} adapter at {location(app.config, method)} -> step at {location(app.config, failure.line)}. {failure.reason}")
+        return messages
 
     def _selected(self, app: _App, selected: set[str]) -> bool:
         pages = self.pages.get(app.config.parent, set())
