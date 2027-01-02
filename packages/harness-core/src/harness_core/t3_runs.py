@@ -108,7 +108,7 @@ def _source() -> tuple[Path, os.stat_result]:
 
 
 @contextmanager
-def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25, *, stable: bool = False) -> Generator[sqlite3.Connection]:
+def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25, *, stable: bool = False, review_return: bool = False) -> Generator[sqlite3.Connection]:
     path, info = _source()
     with files.connection(
         path,
@@ -127,10 +127,12 @@ def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25, *, stable: b
                 info.st_ino,
                 *db.execute("PRAGMA schema_version").fetchone(),
             ),
-            *(repr(columns), repr(indexes)),
+            *(repr(columns), repr(indexes), review_return),
         )
         if shape not in _fits:
             _check_shape(db, columns, indexes)
+            if review_return:
+                _check_review_return(db, indexes)
             _fits.add(shape)
         db.execute("PRAGMA main.table_info(json_each)")
         stamp = db.execute("PRAGMA data_version").fetchone()[0] if stable else None
@@ -176,6 +178,7 @@ def table_reader(
     queries: Collection[str] = (),
     rowids: Collection[str] = (),
     wait: float = 0.25,
+    review_return: bool = False,
 ) -> Generator[sqlite3.Connection]:
     allowed = {**columns, "json_each": ("value",)}
 
@@ -195,7 +198,7 @@ def table_reader(
                 return sqlite3.SQLITE_OK
         return sqlite3.SQLITE_DENY
 
-    with _open(columns, indexes, wait) as db:
+    with _open(columns, indexes, wait, review_return=review_return) as db:
         db.set_authorizer(authorize)
         yield db
 
@@ -405,6 +408,58 @@ def checkout_holds(cutoff: float) -> dict[str, dict[str, str]]:
                 why = ""
         at[branch] = "active" if busy else at.get(branch) or why
     return result
+
+
+def _check_review_return(db: sqlite3.Connection, indexes: _Indexes) -> None:
+    fields = db.execute(f"PRAGMA main.table_info({_RUNS})")
+    if not {"thread_id", "ordinal"} <= {row[1] for row in fields if row[3]}:
+        raise HarnessError("t3_run_schema")
+
+    requests = "orchestration_v2_projection_runtime_requests"
+    stop, usage = _ERRORS + "_stop_request_idx", _ERRORS + "_usage_limit_idx"
+    required_flags = {
+        _RUNS + "_thread_ordinal_idx": (1, 0),
+        _RUNS + "_thread_status_idx": (0, 0),
+        requests + "_thread_status_idx": (0, 0),
+        stop: (0, 1),
+        usage: (0, 1),
+    }
+    lookups = """
+        WITH owners(tbl) AS (VALUES (?1), (?2), (?3), (?4), (?5))
+        SELECT o.tbl, i.name, i."unique", i.partial, i.origin, k.name, k.coll
+          FROM owners o CROSS JOIN pragma_index_list(o.tbl, 'main') i
+          CROSS JOIN pragma_index_xinfo(i.name, 'main') k
+         WHERE k.key = 1 AND ((i.origin = 'pk' AND o.tbl IN (?1, ?2)) OR i.name IN (SELECT value FROM json_each(?6)))
+    """
+    owners = (_THREADS, _RUNS, requests, _ERRORS, "orchestration_v2_projection_provider_threads")
+    primary: dict[str, list[str]] = {_THREADS: [], _RUNS: []}
+    found: dict[str, tuple[int, int]] = {}
+    for table, name, unique, partial, origin, key, collation in db.execute(lookups, (*owners, json.dumps(list(indexes)))):
+        if (origin == "pk" or name in required_flags) and collation != "BINARY":
+            raise HarnessError("t3_run_schema")
+        if origin == "pk":
+            primary[table].append(key)
+        elif name.startswith(table + "_"):
+            found[name] = unique, partial
+    if primary != {_THREADS: ["thread_id"], _RUNS: ["run_id"]}:
+        raise HarnessError("t3_run_schema")
+    if found.keys() != indexes.keys() or not required_flags.items() <= found.items():
+        raise HarnessError("t3_run_schema")
+
+    def predicate(sql: str) -> list[str]:
+        where = re.split(r"\bWHERE\b", sql, maxsplit=1, flags=re.IGNORECASE)[-1]
+        return [word if word.startswith("'") else word.lower() for word in re.findall(r"'(?:''|[^'])*'|\w+|\S", where, re.ASCII)]
+
+    query = "SELECT name, sql FROM main.sqlite_schema WHERE type='index' AND name IN (?, ?)"
+    predicates = {name: predicate(sql) for name, sql in db.execute(query, (stop, usage))}
+    if predicates != {
+        stop: predicate("type = 'run_interrupt_request'"),
+        usage: predicate(
+            "type = 'error' AND status = 'failed' AND CASE WHEN json_valid(payload_json) "
+            "THEN json_extract(payload_json, '$.failure.class') = 'usage_limit' ELSE 0 END"
+        ),
+    }:
+        raise HarnessError("t3_run_schema")
 
 
 def _check_sync(db: sqlite3.Connection) -> None:
