@@ -44,10 +44,16 @@ _M: Final = "orchestration_v2_projection_messages"
 _C: Final = "orchestration_command_receipts"
 _COMMAND: Final = f"""
     SELECT i.turn_item_id, json_extract(i.payload_json, '$.input')
-      FROM {_R} r CROSS JOIN {_I} i INDEXED BY {_I}_run_ordinal_idx ON i.run_id = r.run_id
-     WHERE r.thread_id = ?1 AND r.status = 'running' AND i.thread_id = ?1
-       AND i.type = 'command_execution' AND i.status = 'running'
-       AND r.run_id = (SELECT run_id FROM {_R} INDEXED BY {_R}_thread_ordinal_idx WHERE thread_id = ?1 ORDER BY ordinal DESC LIMIT 1)
+      FROM {_R} r CROSS JOIN {_I} i INDEXED BY {_I}_shell_pending_idx ON i.run_id = r.run_id COLLATE BINARY
+     WHERE r.thread_id = ?1 COLLATE BINARY AND r.status = 'running' COLLATE BINARY
+       AND i.thread_id = ?1 COLLATE BINARY
+       AND i.type IN ('command_execution', 'dynamic_tool', 'subagent')
+       AND i.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
+       AND i.type = 'command_execution' COLLATE BINARY AND i.status = 'running' COLLATE BINARY
+       AND r.run_id COLLATE BINARY = (
+           SELECT run_id FROM {_R} INDEXED BY {_R}_thread_ordinal_idx
+            WHERE thread_id = ?1 COLLATE BINARY ORDER BY ordinal COLLATE BINARY DESC LIMIT 1)
+     LIMIT 2
 """
 
 
@@ -72,20 +78,25 @@ def _command(mine: Address, key: str = "") -> tuple[str, list[str]]:
         _R: {**dict.fromkeys(("run_id", "thread_id", "status"), "TEXT"), "ordinal": "INTEGER"},
         _I: {**dict.fromkeys(("turn_item_id", "run_id", "thread_id", "type", "status", "payload_json"), "TEXT"), "ordinal": "INTEGER"},
     }
-    indexes = {_R + "_thread_ordinal_idx": ("thread_id", "ordinal"), _I + "_run_ordinal_idx": ("run_id", "ordinal")}
-    with t3_runs.table_reader(columns, indexes, functions=("json_extract",)) as db:
+    indexes = {} if key else {_R + "_thread_ordinal_idx": ("thread_id", "ordinal"), _I + "_shell_pending_idx": ("thread_id", "run_id")}
+    with t3_runs.table_reader(columns, indexes, functions=("json_extract",), desk_command=True) as db:
         if key:
             query = f"""SELECT i.turn_item_id, json_extract(i.payload_json, '$.input')
-                         FROM {_I} i JOIN {_R} r ON r.run_id = i.run_id AND r.thread_id = i.thread_id
-                        WHERE i.turn_item_id = ? AND i.thread_id = ? AND i.type = 'command_execution'
-                          AND i.status = 'completed' AND r.status IN ('running', 'completed')"""
+                         FROM {_I} i CROSS JOIN {_R} r ON r.run_id = i.run_id COLLATE BINARY AND r.thread_id = i.thread_id COLLATE BINARY
+                        WHERE i.turn_item_id = ? COLLATE BINARY AND i.thread_id = ? COLLATE BINARY
+                          AND i.type = 'command_execution' COLLATE BINARY AND i.status = 'completed' COLLATE BINARY
+                          AND r.status COLLATE BINARY IN ('running', 'completed')
+                        LIMIT 2"""
             rows = db.execute(query, (key, mine[1])).fetchall()
         else:
             rows = db.execute(_COMMAND, (mine[1],)).fetchall()
-    if len(rows) != 1 or not isinstance(rows[0][1], str) or not rows[0][1]:
+    if len(rows) != 1:
+        return "", []
+    item, raw = rows[0]
+    if not isinstance(item, str) or not item or not isinstance(raw, str) or not raw:
         return "", []
     try:
-        return str(rows[0][0]), command_words(rows[0][1])
+        return item, command_words(raw)
     except ValueError:
         return "", []
 
