@@ -6,7 +6,7 @@ import sqlite3
 import time
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import suppress
+from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cache
@@ -108,6 +108,11 @@ _INDEXES: Final = {
     _ITEMS + "_usage_limit_idx": ("thread_id",),
     _REQUESTS + "_thread_status_idx": ("thread_id", "status"),
     _SESSIONS + "_thread_idx": ("thread_id",),
+}
+_ITEM_ORDINALS: Final = (_ITEMS + "_run_ordinal_idx", _ITEMS + "_thread_ordinal_idx")
+_REVIEW_INDEXES: Final = {
+    **{name: keys for name, keys in _INDEXES.items() if name not in _ITEM_ORDINALS},
+    _ITEMS + "_stop_request_idx": ("thread_id", "run_id"),
 }
 _FUNCTIONS: Final = (
     *("coalesce", "count", "glob", "json_array", "json_extract", "json_group_array"),
@@ -754,19 +759,24 @@ class Room:
         return [*found.values()]
 
 
-def limits() -> dict[tuple[str, str], tuple[float, float]]:
+def _selection_reader(review_return: bool) -> AbstractContextManager[sqlite3.Connection]:
+    indexes = _REVIEW_INDEXES if review_return else _INDEXES
+    return t3_runs.table_reader(_COLUMNS, indexes, functions=_FUNCTIONS, review_return=review_return)
+
+
+def limits(*, review_return: bool = False) -> dict[tuple[str, str], tuple[float, float]]:
     from harness_core.catalog import version_key
 
-    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+    with _selection_reader(review_return) as db:
         return {(str(by), version_key(str(model))): (_seconds(at), _seconds(reset)) for by, model, at, reset in db.execute(_EMPTY)}
 
 
-def room(*, refresh: bool = True) -> Room:
+def room(*, refresh: bool = True, review_return: bool = False) -> Room:
     from harness_core import limits_read, roster_advice
     from harness_core.catalog import Catalog
 
     empty: dict[str, float] = {}
-    for (by, _), (at, _) in limits().items():
+    for (by, _), (at, _) in limits(review_return=review_return and not refresh).items():
         empty[by] = max(empty.get(by, 0), at)
     catalog = limits_read.fresh(paths.resolve(), Catalog(), empty, ROOM) if refresh else Catalog()
     lines = roster_advice.Advice(catalog).policy.orders["writer"]["lines"]
@@ -785,7 +795,7 @@ def open_thread(thread: str) -> bool:
         return db.execute(query, (thread,)).fetchone() is not None
 
 
-_CURRENT: Final = f"""
+_CURRENT_THREAD: Final = f"""
     SELECT k.value, {_json("t", "modelSelection")}, {_json("t", "settledOverride")}, r.status,
            EXISTS (SELECT 1 FROM {_RUNS} q INDEXED BY {_RUNS}_thread_status_idx WHERE q.thread_id = k.value AND q.status = 'queued')
       FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
@@ -796,11 +806,15 @@ _CURRENT: Final = f"""
        AND {_json("t", "modelSelection.instanceId")} = {_json("t", "providerInstanceId")}
        AND coalesce({_json("t", "handoff.state")}, '') NOT IN ('pending', 'departing', 'departed')
        AND {_json("t", "limitRecovery.autoResume")} IS NOT 0
+"""
+_PREPARED: Final = f"""\
        AND (?2 = 0 OR (r.status = 'interrupted' AND {_json("r", "startedAt")} IS NULL
             AND {_json("r", "modelSelection.instanceId")} = {_json("t", "providerInstanceId")}
             AND {_json("r", "modelSelection.model")} = {_json("t", "modelSelection.model")}
             AND NOT EXISTS (SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = k.value AND x.run_id <> r.run_id)
             AND NOT EXISTS (SELECT 1 FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx WHERE i.run_id = r.run_id AND i.type = 'run_interrupt_request')))
+"""
+_NOT_PENDING: Final = f"""\
        AND NOT EXISTS (SELECT 1 FROM {_REQUESTS} q INDEXED BY {_REQUESTS}_thread_status_idx WHERE q.thread_id = k.value AND q.status = 'pending')
        AND NOT EXISTS (SELECT 1 FROM {_RUNS} q INDEXED BY {_RUNS}_thread_status_idx
                         WHERE q.thread_id = k.value AND q.status = 'queued' AND {_json("q", "queueHeld")} = 1 AND (
@@ -808,6 +822,8 @@ _CURRENT: Final = f"""
                           OR {_json("r", "userMessageId")} IS NOT 'harness:resume:' || {_json("r", "manualContinuationOfRunId")} || ':message'
                           OR q.requested_at >= r.requested_at OR (?4 AND {_json("q", "modelSelection.instanceId")} IS NOT {_json("t", "providerInstanceId")})))
 """
+_CURRENT: Final = _CURRENT_THREAD + _PREPARED + _NOT_PENDING
+_REVIEW_CURRENT: Final = _CURRENT_THREAD + _NOT_PENDING
 
 
 def selections(
@@ -823,15 +839,16 @@ def selections(
     if not names or review_return and (not completed or auto_settled or prepared):
         return {}
     try:
-        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-            rows = db.execute(_CURRENT, (json.dumps([*names]), prepared, json.dumps([*paused]), releasing)).fetchall()
+        with _selection_reader(review_return) as db:
+            query = _REVIEW_CURRENT if review_return else _CURRENT
+            rows = db.execute(query, (json.dumps([*names]), prepared, json.dumps([*paused]), releasing)).fetchall()
         shut = {name for name, _, settled, _, _ in rows if settled == "settled"}
         now = time.time()
         skip = threads.moving() | {name for name, rest in threads.rests(names).items() if rest.at or rest.until > now}
         if prepared:
             skip.update(_never(names))
         skip.update(masked([name for name, _, _, status, _ in rows if status == "completed"], now))
-        only, free = required(), room(refresh=False)
+        only, free = required(), room(refresh=False, review_return=review_return)
         if shut and auto_settled:
             from harness_core import packet
 
