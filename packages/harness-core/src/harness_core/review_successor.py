@@ -42,6 +42,8 @@ _R: Final = "orchestration_v2_projection_runs"
 _I: Final = "orchestration_v2_projection_turn_items"
 _M: Final = "orchestration_v2_projection_messages"
 _C: Final = "orchestration_command_receipts"
+_S: Final = "orchestration_v2_projection_subagents"
+_MAY_BE_CUT: Final = 7_999
 _COMMAND: Final = f"""
     SELECT i.turn_item_id, json_extract(i.payload_json, '$.input')
       FROM {_R} r CROSS JOIN {_I} i INDEXED BY {_I}_shell_pending_idx ON i.run_id = r.run_id COLLATE BINARY
@@ -57,8 +59,47 @@ _COMMAND: Final = f"""
 """
 
 
+def _unproven(why: str) -> desk.No:
+    proven = "This works from the main agent of a Codex, Claude or Gemini thread in T3, and of a thread on T3's own Copilot provider."
+    return desk.No("reading_sender", f"{why} {proven}")
+
+
 def _origin(mine: Address) -> str:
-    return command_origin(mine, "plan")
+    who = actor.session()
+    if len(actor.named()) > 1:
+        raise _unproven("This shell carries signs of more than one agent, so Harness can't tell which one sent this command.")
+    if actor.is_native_child():
+        raise _unproven("A child agent can't send this command.")
+    if not who.native:
+        raise _unproven("Harness has no way to prove that this agent sent the command.")
+    if mine != desk.me():
+        return ""
+    key, command = _command(mine)
+    if command != ["harness", *sys.argv[1:]] or command[1:3] != ["desk", "plan"]:
+        return ""
+    columns: dict[str, dict[str, str]] = {
+        _B: dict.fromkeys(("provider_thread_id", "thread_id", "driver", "payload_json"), "TEXT"),
+        _I: dict.fromkeys(("turn_item_id", "thread_id", "provider_thread_id", "status", "payload_json"), "TEXT"),
+        _S: dict.fromkeys(("thread_id", "origin", "status"), "TEXT"),
+    }
+    session = "CASE WHEN json_valid(p.payload_json) THEN json_extract(p.payload_json, '$.nativeThreadRef.nativeId') END"
+    query = f"""SELECT p.thread_id = ?4 COLLATE BINARY AND json_extract(p.payload_json, '$.nativeThreadRef.strength') = 'strong',
+                       i.provider_thread_id = p.provider_thread_id COLLATE BINARY, length(CAST(json_extract(i.payload_json, '$.input') AS BLOB)),
+                       EXISTS (SELECT 1 FROM {_S} WHERE thread_id = ?4 COLLATE BINARY AND coalesce(origin, '') <> 'app_owned'
+                                                    AND coalesce(status, '') NOT IN ('idle', 'completed', 'failed', 'cancelled', 'interrupted'))
+                  FROM {_B} p LEFT JOIN {_I} i ON i.turn_item_id = ?3 COLLATE BINARY AND i.thread_id = ?4 COLLATE BINARY AND i.status = 'running'
+                 WHERE p.driver = ?1 COLLATE BINARY AND {session} = ?2 AND {session} IS NOT NULL
+                 LIMIT 2"""
+    with t3_runs.table_reader(columns, {}, functions=("coalesce", "json_extract", "json_valid", "length"), desk_command=True) as db:
+        rows = db.execute(query, (who.driver, who.native, key, mine[1])).fetchall()
+    if len(rows) != 1 or not rows[0][0]:
+        raise _unproven("T3's records don't tie this agent's session to this thread alone.")
+    _, ran_here, size, child = rows[0]
+    if not ran_here:
+        raise _unproven("T3 didn't record this command under this agent's session.")
+    if child and not who.child_has_its_own:
+        raise _unproven("A child agent of this thread is still running, so Harness can't tell which of you sent this. Wait until it has finished.")
+    return key if size < _MAY_BE_CUT else ""
 
 
 def command_origin(mine: Address, action: str) -> str:
