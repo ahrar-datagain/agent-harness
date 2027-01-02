@@ -631,6 +631,12 @@ def _provider(
             provider.problem = _error("catalog_mismatch", _REFRESH)
         elif not _flag(data, "enabled") or data.get("status") == "disabled":
             provider.problem = _error("provider_disabled", _SETTINGS)
+        elif isinstance(advisory := data.get("compatibilityAdvisory"), dict) and advisory.get("status") == "broken":
+            version = data.get("version")
+            label = f"the installed version of {instance}"
+            if isinstance(version, str) and len(version) <= _MAX_TOKEN and _TOKEN.fullmatch(version):
+                label = f"{instance} {version}"
+            provider.problem = _error("provider_incompatible", f"T3 says {label} does not work with this T3 release.")
         elif not _flag(data, "installed") or data.get("status") not in ("ready", "warning") or data.get("availability", "available") != "available":
             provider.problem = _error("provider_unavailable", _REFRESH)
         else:
