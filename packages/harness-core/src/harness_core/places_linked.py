@@ -58,12 +58,7 @@ def answer(config: paths.HarnessPaths) -> Row:
     if here not in world.offers:
         return {}
     places.current(config, world, here)
-    offer = world.offers[here] | places.local_limits(config, writers=True)
-    now = time.time()
-    for (provider, model), (at, reset) in offer.pop("limits", {}).items():
-        windows = offer["capacity"].get(provider, {}).get(model)
-        if windows is not None and 0 < at <= now < reset and at >= offer["read"].get(provider, 0):
-            windows.append([100, reset])
+    offer = world.offers[here] | places.offered_limits(config)
     offer.pop("activity", None)
     offer.pop("helpers", None)
     offer["links"] = []
@@ -71,7 +66,7 @@ def answer(config: paths.HarnessPaths) -> Row:
     offer["projects"] = [{"id": p["id"], "repos": p["repos"], "base": "", "server": False} for p in offer.get("projects", ()) if p.get("repos")]
     return {
         "id": here,
-        "at": now,
+        "at": time.time(),
         "offer": offer,
         "running": places.running(world)[here],
         "readers": places.running(world, readers=True)[here],

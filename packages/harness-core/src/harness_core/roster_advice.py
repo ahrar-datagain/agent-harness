@@ -20,6 +20,8 @@ from harness_core.roster_contract import KINDS
 
 from . import limits_read
 
+CRITICAL = frozenset({"hard_change", "plan_challenge", "audit"})
+READING = ("review", "evaluate")
 _FILE = "roster-facts.toml"
 _THRESHOLDS = {
     "tight_percent",
@@ -187,6 +189,11 @@ def _load(today: date, config: Path) -> _Policy:
     ):
         raise HarnessError("roster_config_invalid") from None
     return result
+
+
+def order(kind: str, now: float) -> Report:
+    policy = _load(datetime.fromtimestamp(now, UTC).date(), paths.resolve().config / _FILE)
+    return policy.orders[kind] | {"critical": kind in CRITICAL}
 
 
 def _policy_versions(roster: Path) -> tuple[tuple[tuple[int, ...], bytes], ...]:
@@ -616,7 +623,7 @@ class Advice:
         now = self.catalog.now.timestamp()
         wish = start_provider.read(paths.resolve(), now)
         warnings = [wish.warning] if wish.warning else []
-        reviewing = kind in ("review", "evaluate")
+        reviewing = kind in READING
         limit = places.READER_LIMIT if reviewing else places.FULL
         provider = wish.at(Path.cwd()) if wish.required or not reviewing else ""
         status = limits_read.local(self.catalog, reread=True)

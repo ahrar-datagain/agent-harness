@@ -63,6 +63,26 @@ with neighbours.writing(config.state) as db:
     )
     report = report | {"offer": report["offer"] | room_for_the_second}
     neighbours_list.say(db, here, {neighbours_list.THREADS: report}, now)
+now_at = datetime.now(UTC)
+stamp = now_at.isoformat()
+t3_home = HOME / ".t3"
+(t3_home / "userdata/settings.json").write_text("{}")
+(t3_home / "caches").mkdir(exist_ok=True)
+effort = {"id": "reasoningEffort", "type": "select", "options": [{"id": "xhigh"}]}
+model = {"slug": "gpt-6.3-astra", "capabilities": {"optionDescriptors": [effort]}}
+profile = {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": True,
+    "installed": True,
+    "status": "ready",
+    "checkedAt": stamp,
+    "models": [model],
+    "usageLimits": {"checkedAt": stamp, "windows": [{"kind": "weekly", "usedPercent": 15}]},
+}
+opus = {"slug": "claude-opus-5-6", "capabilities": {"optionDescriptors": [effort | {"id": "effort"}]}}
+ready = t3_home / "caches/claudeAgent.json"
+ready.write_text(json.dumps(profile | {"instanceId": "claudeAgent", "driver": "claudeAgent", "models": [opus]}))
 harness("8-place", "work", "place", "The list", "--files", "src/prices.py", me=two)
 harness("8-place", "work", "place", "The list", "--files", "src/prices.py", "--json", me=two)
 harness("8-vault", "work", "place", "--needs-vault", "The list", "--json", me=two)
@@ -89,25 +109,9 @@ with sqlite3.connect(store) as db:
     db.execute("DELETE FROM peer_environment_links WHERE environment_id='visitor'")
     db.commit()
     harness("8-unlinked", "work", "place", "The list", "--json", me=two)
+ready.unlink()
 
 config.config.mkdir(parents=True, exist_ok=True)
-now_at = datetime.now(UTC)
-stamp = now_at.isoformat()
-t3_home = HOME / ".t3"
-(t3_home / "userdata/settings.json").write_text("{}")
-(t3_home / "caches").mkdir(exist_ok=True)
-effort = {"id": "reasoningEffort", "type": "select", "options": [{"id": "xhigh"}]}
-model = {"slug": "gpt-6.3-astra", "capabilities": {"optionDescriptors": [effort]}}
-profile = {
-    "instanceId": "codex",
-    "driver": "codex",
-    "enabled": True,
-    "installed": True,
-    "status": "ready",
-    "checkedAt": stamp,
-    "models": [model],
-    "usageLimits": {"checkedAt": stamp, "windows": [{"kind": "weekly", "usedPercent": 15}]},
-}
 (t3_home / "caches/codex.json").write_text(json.dumps(profile))
 repo = own_changes.identity(SHOP)
 for until in (now_at + timedelta(days=1), now_at):
