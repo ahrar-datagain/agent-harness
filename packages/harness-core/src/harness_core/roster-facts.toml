@@ -16,38 +16,17 @@ audit = true
 # published launch and reader targets and continuations still use list order until HARNESS-73 to-do 4.
 
 [[preferences]]
-kinds = ["writer"]
-lines = ["codex/gpt-astra", "claudeAgent/claude-opus", "claudeAgent/claude-fable", "antigravity/gemini-neon"]
+kinds = ["writer", "hard_change", "review", "evaluate", "plan_challenge", "audit", "research", "design"]
+lines = ["claudeAgent/claude-opus", "claudeAgent/claude-fable", "codex/gpt-astra", "antigravity/gemini-neon"]
 effort = "xhigh"
-observed_at = 2026-12-22
-review_by = 2027-01-20
-
-[[preferences]]
-kinds = ["hard_change"]
-lines = ["claudeAgent/claude-opus", "claudeAgent/claude-fable", "codex/gpt-astra"]
-effort = "xhigh"
-observed_at = 2026-12-22
-review_by = 2027-01-20
-
-[[preferences]]
-kinds = ["review", "evaluate", "plan_challenge", "audit", "research"]
-lines = ["antigravity/gemini-neon", "claudeAgent/claude-opus", "claudeAgent/claude-fable", "codex/gpt-astra"]
-effort = "xhigh"
-observed_at = 2026-12-22
-review_by = 2027-01-20
-
-[[preferences]]
-kinds = ["design"]
-lines = ["claudeAgent/claude-opus", "claudeAgent/claude-fable"]
-effort = "xhigh"
-observed_at = 2026-12-22
+observed_at = 2027-01-02
 review_by = 2027-01-20
 
 [[preferences]]
 kinds = ["docs", "probe"]
-lines = ["antigravity/gemini-neon", "codex/gpt-astra"]
+lines = ["claudeAgent/claude-opus", "claudeAgent/claude-fable", "codex/gpt-astra", "antigravity/gemini-neon"]
 effort = "high"
-observed_at = 2026-12-22
+observed_at = 2027-01-02
 review_by = 2027-01-20
 
 [[benchmarks]]
