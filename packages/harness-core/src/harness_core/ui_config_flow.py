@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, LiteralString
 
 from harness_core.ui_config_source import Unproven as _Unproven
-from harness_core.ui_config_source import constant as _const
+from harness_core.ui_config_source import constants as _constants
 from harness_core.ui_config_source import expect as _expect
 from harness_core.ui_config_source import iteration as _each
 from harness_core.ui_config_source import only_child as _one
@@ -136,16 +137,17 @@ class _Module:
         if exported:
             _expect(statement.children()[1] == node, statement, "Use a direct named export.")
         if node.kind() == "function_declaration":
-            name, value = _field(node, "name").text(), node
+            found = [(_field(node, "name").text(), node)]
         else:
-            name, value = _const(node)
-        _expect(name not in self.values and name not in self.functions and name not in _GLOBALS, node, "This declaration shadows an existing binding.")
-        if value.kind() in ("function_declaration", "arrow_function"):
-            self.functions[name] = value
-        else:
-            self.values[name] = _Frame(self, self.values).data(value)
-        if exported:
-            self.exports.add(name)
+            found = _constants(node, pair=not exported)
+        for name, value in found:
+            _expect(name not in self.values and name not in self.functions and name not in _GLOBALS, node, "This declaration shadows an existing binding.")
+            if value.kind() in ("function_declaration", "arrow_function"):
+                self.functions[name] = value
+            else:
+                self.values[name] = _Frame(self, self.values).data(value)
+            if exported:
+                self.exports.add(name)
 
     def proof(self, source: Source) -> set[SgNode]:
         dormant = set(self.functions.values()) - self.reached
@@ -227,11 +229,16 @@ class _Frame:
                     self.owned[pattern.text()] = next(iter(data))
         elif kind == "if_statement":
             _expect(not node.field("alternative"), node, "This guard cannot have an else branch.")
-            self.data(_field(node, "condition"))
+            condition, result = _unwrap(_field(node, "condition")), _field(node, "consequence")
+            self.data(condition)
             nested = _Frame(self.module, self.scope.copy(), self.owned.copy())
-            return nested.step(_field(node, "consequence"))
+            name = self.text_test(condition)
+            if name and _STRING < self.scope[name] and result.kind() == "return_statement" and _one(result).kind() == "object":
+                nested.scope[name] = _STRING
+                self.scope[name] -= _STRING
+            return nested.step(result)
         elif kind == "for_in_statement":
-            _, iterable, body = _each(node)
+            _, iterable, body = _each(node, three_fields=True)
             nested = _Frame(self.module, self.scope.copy(), self.owned.copy())
             nested.bind(_field(node, "left"), _elements(self.data(iterable), iterable))
             _expect(not nested.step(body), body, "The loop body must not return a value.")
@@ -284,6 +291,29 @@ class _Frame:
         _expect(not owner.shared, target, "The updated collection cannot also be shared by the new value.")
         self.module.checked.add(node)
 
+    def text_test(self, condition: SgNode) -> str:
+        if condition.kind() == "binary_expression" and _field(condition, "operator").text() == "===":
+            left, right = _field(condition, "left"), _field(condition, "right")
+            if left.kind() == "unary_expression" and _field(left, "operator").text() == "typeof" and right.text() in ('"string"', "'string'"):
+                arg = _field(left, "argument")
+                if arg.kind() == "identifier" and arg.text() in self.scope:
+                    return arg.text()
+        return ""
+
+    def scaled_length(self, node: SgNode) -> _Data:
+        left, right = _field(node, "left"), _field(node, "right")
+        counted = left.kind() == "member_expression" and _field(left, "property").text() == "length" and not left.field("optional_chain")
+        items = self.data(_field(left, "object") if counted else left)
+        if counted:
+            _get(items, "length", left)
+        self.data(right)
+        _expect(
+            counted and bool(items) and all(v.kind == "array" for v in items) and bool(re.fullmatch("[1-9][0-9]*", right.text())),
+            _field(node, "operator"),
+            "Multiplication is unsupported in a reached data expression.",
+        )
+        return _NUMBER
+
     def data(self, node: SgNode) -> _Data:
         node = _unwrap(node)
         kind = node.kind()
@@ -309,6 +339,8 @@ class _Frame:
         if kind == "object":
             fields: _Scope = {}
             for member in node.named_children():
+                if member.kind() == "comment":
+                    continue
                 if member.kind() == "spread_element":
                     for record in self.data(_one(member)):
                         _expect(record.kind == "object", member, "The spread requires a record.")
@@ -322,6 +354,8 @@ class _Frame:
         if kind == "array":
             items: set[_Shape] = set()
             for element in node.named_children():
+                if element.kind() == "comment":
+                    continue
                 if element.kind() == "spread_element":
                     child = _one(element)
                     items.update(self.new_set(child).items if child.kind() == "new_expression" else _elements(self.data(child), child))
@@ -340,13 +374,9 @@ class _Frame:
             condition = _unwrap(_field(node, "condition"))
             self.data(condition)
             yes, no = self, self
-            if condition.kind() == "binary_expression" and _field(condition, "operator").text() == "===":
-                left, right = _field(condition, "left"), _field(condition, "right")
-                if left.kind() == "unary_expression" and _field(left, "operator").text() == "typeof" and right.text() in ('"string"', "'string'"):
-                    arg = _field(left, "argument")
-                    if arg.kind() == "identifier" and (name := arg.text()) in self.scope:
-                        yes = _Frame(self.module, self.scope | {name: self.scope[name] & _STRING}, self.owned)
-                        no = _Frame(self.module, self.scope | {name: self.scope[name] - _STRING}, self.owned)
+            if name := self.text_test(condition):
+                yes = _Frame(self.module, self.scope | {name: self.scope[name] & _STRING}, self.owned)
+                no = _Frame(self.module, self.scope | {name: self.scope[name] - _STRING}, self.owned)
             return yes.data(_field(node, "consequence")) | no.data(_field(node, "alternative"))
         if kind == "unary_expression":
             op = _field(node, "operator").text()
@@ -356,6 +386,8 @@ class _Frame:
         if kind == "binary_expression":
             operator = _field(node, "operator")
             op = operator.text()
+            if op == "*":
+                return self.scaled_length(node)
             left, right = self.data(_field(node, "left")), self.data(_field(node, "right"))
             if op in ("??", "||"):
                 return (left - _NULLISH) | right
@@ -363,16 +395,8 @@ class _Frame:
                 return left | right
             if op in ("+", "-"):
                 return _STRING if op == "+" and (left == _STRING or right == _STRING) else _NUMBER
-            _expect(
-                op in ("===", "!==", "<", ">", "<=", ">="),
-                operator,
-                "Multiplication is unsupported in a reached data expression." if op == "*" else "Unsupported binary operator in a data expression.",
-            )
+            _expect(op in ("===", "!==", "<", ">", "<=", ">="), operator, "Unsupported binary operator in a data expression.")
             return _BOOL
-        if kind == "comment" and (parent := node.parent()) and parent.kind() in ("array", "object"):
-            raise _Unproven(
-                node, "A comment is not supported as an array element." if parent.kind() == "array" else "A comment is not supported as a record member."
-            )
         _expect(kind == "call_expression", node, "Expected a data expression or a direct call.")
         self.module.checked.add(node)
         return self.call(node)
