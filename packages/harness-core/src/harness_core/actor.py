@@ -25,6 +25,8 @@ _CHILD = {
     "CODEX_SUBAGENT_ID": "codex",
 }
 _ROOT = "ANTIGRAVITY_ROOT_CONVERSATION_ID"
+_T3_AGENT = "T3CODE_LISTENER_OWNER"
+ONLY_AGENTS = (*(key for key, name in _NATIVE.items() if name != "codex"), _ROOT, _T3_AGENT)
 _ANY_AGENT = "AI_AGENT"
 _OTHERS = {
     "COPILOT_AGENT_SESSION_ID": "copilot",
@@ -45,7 +47,7 @@ def agents(env: Mapping[str, str] | None = None) -> frozenset[str]:
     if named := source.get(_ANY_AGENT, ""):
         found.add("claude" if named.startswith("claude-code") else "agent")
     found = found or set(others(source).values())
-    if source.get("T3CODE_THREAD_ID") and not found:
+    if not found and (source.get("T3CODE_THREAD_ID") or source.get(_T3_AGENT)):
         found.add("t3")
     return frozenset(found)
 
