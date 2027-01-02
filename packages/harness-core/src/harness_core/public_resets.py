@@ -5,22 +5,31 @@ import zlib
 from contextlib import closing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from harness_core import files, paths
 from harness_core.catalog import Catalog, Report
 from harness_core.errors import HarnessError
 
+if TYPE_CHECKING:
+    from http.client import HTTPSConnection
+    from threading import Thread
+
 _PRODUCTS: Final = {"codex": "codex", "claude": "claudeAgent", "antigravity": "antigravity"}
 _POLL_S: Final = 300
+_EXCHANGE_S: Final = 10
 _FEED_S: Final = 25 * 60
 _REPORT_S: Final = 48 * 3600
 _EARLY_S: Final = 3600
+_MIN_WINDOW_MOVE_S: Final = 60
+_DROP_POINTS: Final = 10
+_REMAINING_FRACTION: Final = 0.5
 _KEEPER_S: Final = 3600
 _MAX_BYTES: Final = 32 * 1024
 _CACHE: Final = "public_resets.json"
 _HISTORY: Final = "reset_windows.json"
 _ODD: Final = (ValueError, TypeError, AttributeError, LookupError, OverflowError, RecursionError)
+_fetching: Thread | None = None
 
 
 def _unique(pairs: list[tuple[str, Any]]) -> Report:
@@ -96,36 +105,70 @@ def _stored(file: Path) -> Report:
     return {}
 
 
-def _get(cache: Report) -> Report:
-    from http.client import HTTPSConnection
-
+def _exchange(connection: HTTPSConnection, cache: Report) -> Report:
     headers = {"User-Agent": "HTTP-Client", "Accept": "application/json"}
     tag = cache.get("etag", "")
     if "public_resets" in cache and re.fullmatch(r'(?:W/)?"[!#-~]{1,256}"', tag):
         headers["If-None-Match"] = tag
-    with closing(HTTPSConnection("reset-tracker.com", timeout=3)) as connection:
-        connection.request("GET", "/api/v1/status.json", headers=headers)
-        with connection.getresponse() as response:
-            if response.status == 304 and "If-None-Match" in headers:
-                return cache
-            if response.status != 200 or (response.length or 0) > _MAX_BYTES:
-                raise ValueError
-            body = response.read(_MAX_BYTES + 1)
-            if response.length:
-                raise ValueError
-            report = _parse(body, time.time())
-            return {"public_resets": report, "etag": response.getheader("ETag", "")}
+    connection.request("GET", "/api/v1/status.json", headers=headers)
+    with connection.getresponse() as response:
+        if response.status == 304 and "If-None-Match" in headers:
+            return cache
+        if response.status != 200 or (response.length or 0) > _MAX_BYTES:
+            raise ValueError
+        body = response.read(_MAX_BYTES + 1)
+        if response.length:
+            raise ValueError
+        report = _parse(body, time.time())
+        return {"public_resets": report, "etag": response.getheader("ETag", "")}
+
+
+def _get(cache: Report) -> Report:
+    import socket
+    from concurrent.futures import Future
+    from http.client import HTTPSConnection
+    from threading import Thread
+
+    global _fetching
+    if _fetching and _fetching.is_alive():
+        raise TimeoutError
+    until = time.monotonic() + _EXCHANGE_S
+    result = Future[Report]()
+    stream: socket.socket | None = None
+
+    def fetch() -> None:
+        nonlocal stream
+        try:
+            with closing(HTTPSConnection("reset-tracker.com", timeout=3)) as connection:
+                connection.connect()
+                stream = connection.sock
+                if time.monotonic() >= until:
+                    raise TimeoutError
+                answer = _exchange(connection, cache)
+            result.set_result(answer)
+        except Exception as exc:
+            result.set_exception(exc)
+
+    _fetching = Thread(target=fetch, daemon=True)
+    _fetching.start()
+    try:
+        return result.result(timeout=max(0, until - time.monotonic()))
+    except TimeoutError:
+        if stream is not None:
+            with suppress(OSError):
+                stream.shutdown(socket.SHUT_RDWR)
+        raise
 
 
 def _poll(file: Path) -> None:
     from http.client import HTTPException
 
     lock = file.with_suffix(".lock")
-    with suppress(HarnessError, OSError, HTTPException, *_ODD):
+    with suppress(HarnessError, OSError, HTTPException, RuntimeError, *_ODD):
         with files.exclusive_lock(lock, timeout_s=0):
             cache = _stored(file)
             now = time.time()
-            if now < cache.get("next", 0):
+            if 0 < cache.get("next", 0) - now <= 2 * _POLL_S:
                 return
             reserved = now + 2 * _POLL_S
             files.atomic_write(file, json.dumps(cache | {"next": reserved}).encode())
@@ -197,27 +240,53 @@ def reports(feed: Report, now: float) -> dict[str, float]:
 def _windows(usage: Report) -> dict[str, list[float]]:
     windows: dict[str, list[float]] = {}
     for row in usage["windows"]:
-        if row.get("invalid_scope") or row.get("missing_kind") or not row.get("resetsAt"):
+        if row.get("invalid_scope") or row.get("missing_kind") or not row.get("id") or not row.get("resetsAt"):
             continue
-        key = json.dumps([row.get(k) for k in ("kind", "id", "windowDurationMins", "modelIds", "providerIds")])
+        scope = [sorted(row[k]) if k in row else None for k in ("modelIds", "providerIds")]
+        key = json.dumps([row["kind"], row["id"], row.get("windowDurationMins"), *scope])
         windows[key] = [] if key in windows else [_timestamp(row["resetsAt"]), row["usedPercent"]]
     return {key: value for key, value in windows.items() if value}
 
 
-def _observe(prior: Report, usage: Report, report: float) -> Report:
+def _drop(before: float, after: float) -> bool:
+    return before - after >= _DROP_POINTS and after <= before * _REMAINING_FRACTION
+
+
+def _changes(prior: Report, at: float, windows: dict[str, list[float]]) -> Report:
+    pending: Report = {}
+    changes: Report = {"pending": pending}
+    for key, (end, used) in windows.items():
+        old = prior.get("windows", {}).get(key)
+        if not old or at >= min(old[0], end):
+            continue
+        previous_end, before = old
+        if end - previous_end >= _MIN_WINDOW_MOVE_S and _drop(before, used):
+            changes["moved"] = {"previous": prior["at"], "at": at, "evidence": "window moved", "before": before, "after": used}
+        elif abs(end - previous_end) < _MIN_WINDOW_MOVE_S:
+            if first := prior.get("pending", {}).get(key):
+                if at < first["end"] and abs(first["end"] - end) < _MIN_WINDOW_MOVE_S and _drop(first["before"], used):
+                    changes["sustained"] = first | {"evidence": "use fell, same deadline", "follow_up": used, "follow_up_at": at}
+            if _drop(before, used):
+                pending[key] = {"previous": prior["at"], "at": at, "before": before, "after": used, "end": previous_end}
+    return changes
+
+
+def _observe(prior: Report, usage: Report, report: float, account: str, credits: int | None) -> Report:
     at = _timestamp(usage["checked_at"])
-    if at < prior.get("at", 0):
-        return {}
+    if not account:
+        return {"at": at}
+    if prior.get("account") != account or at < prior.get("at", 0) or (credits is not None and prior.get("credits", 0) > credits):
+        prior = {}
     if at > prior.get("at", 0):
         windows = _windows(usage)
         if not windows:
             return {}
-        if any(at < old[0] < end and used < old[1] for key, (end, used) in windows.items() if (old := prior.get("windows", {}).get(key))):
-            prior = prior | {"previous": prior["at"], "changed": at}
-        prior = prior | {"at": at, "windows": windows}
-    changed = prior.get("changed", 0)
-    if report and changed and at > report and report - _EARLY_S <= changed <= at and 0 < prior["previous"] <= report:
-        prior = prior | {"confirmed": report, "seen": changed}
+        prior = prior | _changes(prior, at, windows) | {"at": at, "windows": windows, "account": account, "credits": credits}
+    if report and at > report:
+        for kind in ("moved", "sustained"):
+            change = prior.get(kind)
+            if change and report - _EARLY_S <= change["at"] <= at and 0 < change["previous"] <= report:
+                return prior | {"confirmed": report, "proof": change}
     return prior
 
 
@@ -232,8 +301,10 @@ def _observed(history: Report, catalog: Catalog, feed: Report) -> Report:
         usage = catalog.usage_limits(name)
         if not usage or usage.get("code") or usage["needs_access"] or usage["unavailable"] or not usage["windows"]:
             continue
+        provider = catalog.providers[name]
+        account = provider.reset_account if name == "antigravity" or provider.reset_credits is not None else ""
         with suppress(*_ODD):
-            seen[name] = _observe(history.get(name, {}), usage, resets.get(name, 0))
+            seen[name] = _observe(history.get(name, {}), usage, resets.get(name, 0), account, provider.reset_credits)
     return seen
 
 
@@ -280,8 +351,14 @@ def roster(catalog: Catalog, providers: list[Report]) -> None:
             status["read_at"] = _iso(reading["at"])
         if status["status"] == "stale" or now - at > _REPORT_S:
             status["status"] = "stale"
-        elif reading.get("confirmed") == at and at - _EARLY_S <= reading.get("seen", 0) <= reading["at"] <= now:
+        elif reading.get("confirmed") == at and (proof := reading.get("proof")) and at - _EARLY_S <= proof["at"] <= reading["at"] <= now:
             status["status"] = "confirmed by our account"
-            status["changed_at"] = _iso(reading["seen"])
+            status["changed_at"] = _iso(proof["at"])
+            status["evidence"] = proof["evidence"]
+            status["used_before"] = proof["before"]
+            status["used_after"] = proof["after"]
+            if "follow_up" in proof:
+                status["used_follow_up"] = proof["follow_up"]
+                status["follow_up_at"] = _iso(proof["follow_up_at"])
         else:
             status["status"] = "announced"

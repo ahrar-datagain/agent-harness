@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -365,6 +366,8 @@ class _Provider:
     by_slug: dict[str, _Model] = field(default_factory=dict[str, _Model])
     signed_in: bool = False
     summary_ready: bool = False
+    reset_account: str = field(default="", repr=False, compare=False)
+    reset_credits: int | None = field(default=None, repr=False, compare=False)
     revision: tuple[int, ...] = ()
     summary_order: tuple[str | None, ...] = ()
 
@@ -603,6 +606,16 @@ def _settings(home: Path) -> tuple[dict[str, str | None], set[str], tuple[int, .
     return instances, allowed - other_profiles, revision
 
 
+def _reset_account(instance: str, auth: dict[str, JSON], usage: JSON) -> tuple[str, int | None]:
+    email, workspace = auth.get("email"), auth.get("workspaceId", "")
+    if auth.get("status") != "authenticated" or not isinstance(email, str) or not email.strip() or not isinstance(workspace, str):
+        return "", None
+    identity = json.dumps([instance, email.strip().casefold(), workspace.strip()])
+    credits = usage.get("resetCredits") if isinstance(usage, dict) else None
+    count = credits.get("availableCount") if isinstance(credits, dict) else None
+    return hashlib.sha256(identity.encode()).hexdigest()[:24], count if type(count) is int and count >= 0 else None
+
+
 def _provider(
     home: Path,
     instance: str,
@@ -625,6 +638,8 @@ def _provider(
             provider.signed_in = auth.get("status") != "unauthenticated"
             provider.summary_ready = data["status"] == "ready" and auth.get("status") == "authenticated"
             provider.project(data, now)
+            if instance == driver and driver in ("codex", "claudeAgent", "antigravity"):
+                provider.reset_account, provider.reset_credits = _reset_account(instance, auth, data.get("usageLimits"))
     except FileNotFoundError:
         provider.problem = _error("catalog_missing", _REFRESH)
     except OSError, HarnessError:

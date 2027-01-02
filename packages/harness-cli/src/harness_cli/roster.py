@@ -53,7 +53,11 @@ def _public_reset(row: Report) -> str:
     if "announced_at" in row:
         details.append(f"reported {row['announced_at']}")
         details.append(f"completion reported {row['completed_at']}" if row["completed_at"] else "no completion reported")
-    for field, label in (("changed_at", "window changed"), ("read_at", "account read"), ("checked_at", "feed checked")):
+    if "evidence" in row:
+        details.append(f"{row['evidence']} at {row['changed_at']} · {row['used_before']:g}% to {row['used_after']:g}% used")
+        if "used_follow_up" in row:
+            details.append(f"still {row['used_follow_up']:g}% at {row['follow_up_at']}")
+    for field, label in (("read_at", "account read"), ("checked_at", "feed checked")):
         if field in row:
             details.append(f"{label} {row[field]}")
     return " · ".join(details)
