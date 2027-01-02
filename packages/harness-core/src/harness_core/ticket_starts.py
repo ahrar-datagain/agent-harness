@@ -1175,7 +1175,7 @@ class Starts:
         if not found or not (model or provider):
             why = "nobody knows with which model" if found else "no machine has a project in T3 with exactly its repositories"
             raise handed.No("starts_nowhere", why)
-        based = {m: p for m, p in found.items() if p["base"] and not neighbours_place.unsure(p)}
+        based = {m: p for m, p in found.items() if p["base"] and not neighbours_place.unsure(p, now)}
         if not based:
             lacks = {"has a main line that nobody has confirmed" if p["base"] else "reports no branch" for p in found.values()}
             return {}, f"On every machine that has its program, the project {' or '.join(sorted(lacks))}, so no agent was started. It will try again."
@@ -1190,11 +1190,10 @@ class Starts:
         except neighbours.broken():
             return {}, "Harness could not confirm a writer for this ticket. It will try again."
         project = found[machine]
-        base, server = project["base"], project["server"]
         call: Row = {
             **{"projectId": project["id"], "title": title, "message": text, "modelSelection": model},
             **{"environmentId": machines.AUTO if machine == here else machine, "clientRequestId": number},
-            "workspaceStrategy": {"type": "worktree", "baseRef": f"origin/{base}" if server else base, "startFromOrigin": server},
+            "workspaceStrategy": {"type": "worktree", **neighbours_place.start_from(project, now)},
         }
         if machine == here:
             payload: Row = {"tool_name": places.LAUNCH, "tool_input": call}

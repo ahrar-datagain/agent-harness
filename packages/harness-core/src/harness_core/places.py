@@ -1879,6 +1879,8 @@ def _place(
         raise _Unknown("the repositories of the parent are unclear")
     if worktree and not parent:
         request.update(neighbours_place.cached_start(config, repos.values(), strategy, now))
+        if (copy := request.get("copy", "")) and not copy.startswith("origin/"):
+            strategy = strategy | {"baseRef": copy, "startFromOrigin": False}
     choices: dict[str, Row] = {}
     target = {"providerInstanceId": instance, "model": name}
 

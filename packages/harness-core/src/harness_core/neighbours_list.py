@@ -264,6 +264,10 @@ def _ref(said: object) -> str:
 def _offer(said: Any) -> Row:
     from harness_core import machine_share, public_resets
 
+    def followed(one: Row) -> Row:
+        record = one.get("followed")
+        return {"followed": {"commit": _id(record["commit"]), "at": _time(record["at"])}} if record else {}
+
     def project(one: Row) -> Row:
         return {
             **{"id": _id(one["id"]), "repos": _ids(one["repos"])},
@@ -272,6 +276,7 @@ def _offer(said: Any) -> Row:
                 "confirmed": _time(one.get("confirmed", 0)),
                 "current": one.get("current") is True,
             },
+            **followed(one),
         }
 
     def limit(one: Any) -> list[float]:
