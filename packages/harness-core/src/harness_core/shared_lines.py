@@ -1,6 +1,8 @@
 import shutil
+import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -22,6 +24,7 @@ from harness_core.shared import No, Place, Row
 EVERY_S: Final = 120
 KEPT: Final = "lines.json"
 _TWIN: Final = "refs/harness/published/"
+_FOLLOWED: Final = "refs/harness/followed/"
 _ERRORS: Final = (
     HarnessError,
     OSError,
@@ -38,20 +41,33 @@ class _Here(NamedTuple):
     existing: dict[str, str]
     twins: dict[str, str]
     logs: dict[str, str]
+    apart: dict[str, str]
+    followed: dict[str, str]
 
 
 def _twin(ref: str) -> str:
     return _TWIN + ref.removeprefix(parity.REMOTE)
 
 
+def _followed(ref: str) -> str:
+    return _FOLLOWED + ref.removeprefix(parity.REMOTE)
+
+
 def _ours(repo: Path, urls: list[tuple[str, str]] | None = None) -> _Here:
     names = shared.line_names(repo)
-    refs = shared.tracking(repo, *names, *map(_twin, names))
+    refs = shared.tracking(repo, *names, *map(_twin, names), _FOLLOWED)
     twins = {name: refs[_twin(name)] for name in names if _twin(name) in refs}
     ours = {name: refs.get(name, "") for name in names if refs.get(name) == twins.get(name) and refs.get(name) != ""}
     separate = names - ours.keys()
     existing = {name: refs[name] for name in separate if refs.get(name)}
-    return _Here(repo, ours, existing, twins, shared.copied_lines(repo, existing, urls=urls))
+    remotes = {remote for remote, _ in urls or ()}
+    apart = {
+        name: refs.get(name, "")
+        for name in separate
+        if twins.get(name) and refs.get(name) != "" and name.removeprefix(parity.REMOTE).partition("/")[0] not in remotes
+    }
+    followed = {parity.REMOTE + ref.removeprefix(_FOLLOWED): oid for ref, oid in refs.items() if oid and ref.startswith(_FOLLOWED)}
+    return _Here(repo, ours, existing, twins, shared.copied_lines(repo, existing, urls=urls), apart, followed)
 
 
 def _choose(local: _Here, row: Row, stays: list[str]) -> dict[str, str]:
@@ -107,6 +123,71 @@ def _move(local: _Here, tips: dict[str, str], result: Row) -> None:
     result["adopted"] += len(adopting)
 
 
+def _follow(local: _Here, moves: dict[str, str], stays: list[str]) -> set[str]:
+    known = local.twins | local.followed
+    starts = {name: _followed(name) if name in local.followed else _twin(name) for name in moves}
+    far = shared.distances(local.repo, {starts[name]: oid for name, oid in moves.items()})
+    orders = [f"delete {_followed(name)} {oid}" for name, oid in local.followed.items() if name not in local.apart]
+    kept: set[str] = set()
+    for name, oid in moves.items():
+        was, ahead, _ = far[starts[name]]
+        if was != known[name]:
+            raise No("a published name just changed here")
+        if ahead:
+            kept.add(name)
+            short = name.removeprefix(parity.REMOTE)
+            stays.append(shared.plain(f"{local.repo.name}: {short} was rewritten or went back. Its record stays at {was[:12]}."))
+            continue
+        empty = "0" * len(oid)
+        orders.append(f"verify {name} {local.apart[name] or empty}")
+        orders.append(f"verify {_twin(name)} {local.twins[name]}")
+        orders.append(f"update {_followed(name)} {oid} {local.followed.get(name, empty)}")
+    shared_git.update(local.repo, (word for order in orders for word in ("option no-deref", order)))
+    return kept
+
+
+def _unconfirmed(entry: Row) -> Row:
+    said = {**entry, "ok": False}
+    if "apart" in entry:
+        said["apart"] = {name: {**one, "ok": False} for name, one in entry["apart"].items()}
+    return said
+
+
+def _note(local: _Here, entry: Row) -> None:
+    before: Row = entry.pop("apart", {})
+    known = local.twins | local.followed
+    now: Row = {}
+    for name, visible in local.apart.items():
+        last = before.get(name, {})
+        at = last.get("at", 0) if last.get("record") == known[name] else 0
+        now[name] = {"record": known[name], "visible": visible, "at": at, "ok": False}
+    if now:
+        entry["apart"] = now
+
+
+def _readable(tips: Mapping[str, str]) -> bool:
+    return all(OID.fullmatch(oid) and oid.strip("0") for oid in tips.values())
+
+
+def _lacks(repo: Path, commits: set[str]) -> tuple[set[str], bool]:
+    missing = commits.difference(own_changes.here(repo, commits))
+    anew = bool(commits) and not missing and not shared_get.complete(repo, commits)
+    return commits if anew else missing, anew
+
+
+def _room(repo: Path) -> None:
+    if shutil.disk_usage(repo).free < shared_take.FREE:
+        raise No("less than 5 GB free")
+
+
+@contextmanager
+def _whole(line: subprocess.Popen[bytes], repo: Path, row: Row, commits: set[str], missing: set[str], anew: bool) -> Generator[None]:
+    with shared_get.receiving(line, repo, row, missing, anew=anew):
+        if missing and not shared_get.complete(repo, commits):
+            raise No("what came is not whole")
+        yield
+
+
 def _visit(config: paths.HarnessPaths, place: Place, repos: Mapping[Path, Path], result: Row) -> None:
     why: list[str] = result["why"]
     ask: Row = {}
@@ -124,14 +205,20 @@ def _visit(config: paths.HarnessPaths, place: Place, repos: Mapping[Path, Path],
                     "logs": local.logs,
                 }
                 here[key] = local
+                entry = result["repos"].get(str(store), {"ok": False, "at": 0, "tips": {}})
+                _note(local, entry)
+                if local.apart:
+                    result["repos"][str(store)] = entry
         except shared.Meant:
             continue
         except (HarnessError, OSError, No) as exc:
             why.append(shared.plain(f"{repo.name}: {exc}"))
     greeted = False
     batches = [ask] if ask else []
-    while batches:
-        batch = batches.pop()
+    later: list[Row] = []
+    stepped: set[str] = set()
+    while batches or later:
+        batch = (batches or later).pop()
         with shared_get.line_to(place, "give") as line:
             question = {"v": shared_give.LINES, "repos": batch, "words": {}}
             try:
@@ -142,43 +229,66 @@ def _visit(config: paths.HarnessPaths, place: Place, repos: Mapping[Path, Path],
                 greeted = True
                 batches.append(batch)
                 continue
+            except _ERRORS as exc:
+                if not batch.keys() <= stepped:
+                    raise
+                result["stays"].append(shared.plain(f"a record could not follow ({exc})"))
+                return
             why.extend(shared.plain(f"{here[k].repo.name} cannot be read there") for k in answer["unread"])
             used = False
             for key, row in answer["lines"].items():
+                if key in stepped:
+                    continue
                 local = here[key]
                 repo = local.repo
                 try:
                     stays: list[str] = []
                     tips = _choose(local, row, stays)
-                    if key not in batch or not all(OID.fullmatch(oid) and oid.strip("0") for oid in tips.values()):
+                    if key not in batch or not _readable(tips):
                         raise No("the list of commits cannot be read")
                     commits = {oid for name, oid in tips.items() if oid != local.existing.get(name)}
-                    missing = commits.difference(own_changes.here(repo, commits))
-                    anew = bool(commits) and not missing and not shared_get.complete(repo, commits)
-                    if anew:
-                        missing = commits
+                    missing, anew = _lacks(repo, commits)
                     if missing and used:
                         batches.append({key: ask[key]})
                         continue
+                    stepped.add(key)
                     result["stays"].extend(stays)
-                    if missing and shutil.disk_usage(repo).free < shared_take.FREE:
-                        raise No("less than 5 GB free")
+                    if missing:
+                        _room(repo)
                     used |= bool(missing)
                     before = len(why)
                     if tips:
-                        with shared_get.receiving(line, repo, row, missing, anew=anew):
-                            if missing and not shared_get.complete(repo, commits):
-                                raise No("what came is not whole")
+                        with _whole(line, repo, row, commits, missing, anew):
                             _move(local, tips, result)
                     known = {name: oid for name, oid in (local.ours | tips).items() if oid}
                     if known and len(why) == before and key not in answer["unread"] and all(row["tips"].get(name) == oid for name, oid in known.items()):
-                        result["repos"][stores[key]] = {
-                            "ok": True,
-                            "at": time.time(),
-                            "tips": known,
-                        }
+                        result["repos"].setdefault(stores[key], {}).update(ok=True, at=time.time(), tips=known)
                 except _ERRORS as exc:
                     why.append(shared.plain(f"{repo.name}: {exc}"))
+            for key, row in answer["lines"].items():
+                if key not in stepped or key not in batch:
+                    continue
+                local = here[key]
+                repo = local.repo
+                try:
+                    tips = {name: row["tips"][name] for name in local.apart if name in row["tips"]}
+                    if not _readable(tips):
+                        raise No("the list of commits cannot be read")
+                    moves = {name: oid for name, oid in tips.items() if oid != local.followed.get(name)}
+                    commits = {*moves.values()}
+                    missing, anew = _lacks(repo, commits)
+                    if missing and used:
+                        later.append({key: ask[key]})
+                        continue
+                    if missing:
+                        _room(repo)
+                    used |= bool(missing)
+                    with _whole(line, repo, row, commits, missing, anew):
+                        kept = _follow(local, moves, result["stays"])
+                    for name in tips.keys() - kept:
+                        result["repos"][stores[key]]["apart"][name].update(record=tips[name], at=time.time(), ok=True)
+                except _ERRORS as exc:
+                    result["stays"].append(shared.plain(f"{repo.name}: a record could not follow ({exc})"))
 
 
 def due(config: paths.HarnessPaths, place: Place, repos: Mapping[Path, Path]) -> None:
@@ -186,7 +296,7 @@ def due(config: paths.HarnessPaths, place: Place, repos: Mapping[Path, Path]) ->
     if 0 <= time.time() - previous.get("at", 0) < EVERY_S:
         return
     last = previous.get("repos", {})
-    checked = {str(git): {**last[str(git)], "ok": False} for git in repos if str(git) in last}
+    checked = {str(git): _unconfirmed(last[str(git)]) for git in repos if str(git) in last}
     result: Row = {"moved": 0, "adopted": 0, "stays": [], "why": [], "repos": checked}
     try:
         _visit(config, place, repos, result)
