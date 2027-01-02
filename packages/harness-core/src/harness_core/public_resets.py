@@ -238,8 +238,7 @@ def _linked(config: paths.HarnessPaths, now: float) -> Report:
         links = linked_places.current(routes=False)
         reports = [raw for machine, raw in rows if (link := links.get(machine)) and link.access == "full-access"]
         if len(reports) == 1:
-            feed = clean({"public_resets": json.loads(reports[0])}).get("public_resets", {})
-            return feed if feed.get("events") else {}
+            return clean({"public_resets": json.loads(reports[0])}).get("public_resets", {})
     return {}
 
 
