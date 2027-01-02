@@ -262,7 +262,7 @@ def _ref(said: object) -> str:
 
 
 def _offer(said: Any) -> Row:
-    from harness_core import machine_share
+    from harness_core import machine_share, public_resets
 
     def project(one: Row) -> Row:
         return {
@@ -296,6 +296,7 @@ def _offer(said: Any) -> Row:
             "capacity": _table(said.get("capacity", {}), _id, partial(_table, key=_id, one=measured)),
             "reader_slots": _number(said.get("reader_slots", 0)),
             "fresh": _fresh_targets(said.get("fresh", {})),
+            **public_resets.clean(said),
             **machine_share.clean(said),
         }
     return {}

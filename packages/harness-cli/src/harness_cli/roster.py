@@ -2,7 +2,7 @@ import argparse
 import json
 from collections.abc import Sequence
 
-from harness_core import catalog, roster_advice
+from harness_core import catalog, public_resets, roster_advice
 from harness_core.catalog import Report
 from harness_core.errors import HarnessError
 from harness_core.roster_contract import KINDS
@@ -44,6 +44,23 @@ def _usage(usage: Report | None) -> str:
 def _header(row: Report) -> str:
     policy = "limit" if row["age_enforced"] else "warn after"
     return f"{row['providerInstanceId']} · catalog age {age(row['age_seconds'])} ({policy} {row['max_age_hours']}h)"
+
+
+def _public_reset(row: Report) -> str:
+    details = [f"Public reset · {row['status']}"]
+    if "banked_grant_at" in row:
+        details.append(f"banked grant at {row['banked_grant_at']}")
+    if "announced_at" in row:
+        details.append(f"reported {row['announced_at']}")
+        details.append(f"completion reported {row['completed_at']}" if row["completed_at"] else "no completion reported")
+    if "evidence" in row:
+        details.append(f"{row['evidence']} at {row['changed_at']} · {row['used_before']:g}% to {row['used_after']:g}% used")
+        if "used_follow_up" in row:
+            details.append(f"still {row['used_follow_up']:g}% at {row['follow_up_at']}")
+    for field, label in (("read_at", "account read"), ("checked_at", "feed checked")):
+        if field in row:
+            details.append(f"{label} {row[field]}")
+    return " · ".join(details)
 
 
 def _line(row: Report) -> str:
@@ -141,6 +158,7 @@ def _render(result: Report) -> None:
             if "capacity" in provider:
                 header.extend([provider["billing_model"], provider["capacity"]])
             print(" · ".join(header))
+            print("  " + _public_reset(provider["public_reset"]))
             _facts(provider)
             for warning in provider["warnings"]:
                 print("  Warning:", warning)
@@ -218,6 +236,8 @@ def run(argv: Sequence[str]) -> int:
                     *result.get("warnings", []),
                     f"Showing the plain catalog without advice. {hint}",
                 ]
+        if "providers" in result:
+            public_resets.roster(snapshot, result["providers"])
     if args.json:
         print(json.dumps(result, indent=2))
     else:

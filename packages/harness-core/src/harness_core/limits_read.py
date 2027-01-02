@@ -8,6 +8,7 @@ from typing import Any, Final, NamedTuple, cast
 from weakref import WeakKeyDictionary
 
 from harness_core import active_summary, files, paths
+from harness_core import public_resets as public_resets
 from harness_core.catalog import Catalog
 from harness_core.errors import HarnessError
 
@@ -150,9 +151,18 @@ def for_advice(catalog: Catalog) -> LocalUsage:
     return LocalUsage(summary, pending)
 
 
-def fresh(config: paths.HarnessPaths, catalog: Catalog, empty: Mapping[str, float] | None = None, below: float = 100, *, age: float = OLD_S) -> Catalog:
+def fresh(
+    config: paths.HarnessPaths,
+    catalog: Catalog,
+    empty: Mapping[str, float] | None = None,
+    below: float = 100,
+    *,
+    age: float = OLD_S,
+    reports: Mapping[str, float] | None = None,
+) -> Catalog:
     now, old = catalog.now.timestamp(), dict[str, float]()
     resets: dict[str, float] = {}
+    only_report: set[str] = set()
     for one in catalog.ready():
         if one not in PROVIDERS:
             continue
@@ -168,7 +178,12 @@ def fresh(config: paths.HarnessPaths, catalog: Catalog, empty: Mapping[str, floa
             resets[one] = reset
         if reset or at > now or now - at >= (AGAIN_S if full or retry else age):
             old[one] = at
-    due = _due(config, old, now, resets) if old else []
+        if reports and 0 < at < (reported := reports.get(one, 0)) <= now and catalog.instances.get(one) == one:
+            resets[one] = max(reset, reported)
+            if one not in old:
+                only_report.add(one)
+                old[one] = at
+    due = _due(config, old, now, resets, only_report) if old else []
     if not due:
         return catalog
     from harness_core import move_t3
@@ -195,21 +210,27 @@ def grant(state: Path, ask: dict[str, Any]) -> dict[str, Any]:
 
     with neighbours.writing(state, 1) as db:
         now = time.time()
-        last = migration_view.kept(db, "limits_minute").get("limits_minute", {})
+        kept = migration_view.kept(db, "limits_minute", "called")
+        last = kept.get("limits_minute", {})
         granted = [one for one in PROVIDERS if one in ask["providers"] and now - last.get(one, 0.0) >= 60]
+        changes: dict[str, Any] = {}
         if granted:
-            neighbours_list.keep(db, now, limits_minute=last | dict.fromkeys(granted, now))
+            changes["limits_minute"] = last | dict.fromkeys(granted, now)
+        if (keeper := ask.get("keeper")) and keeper == kept.get("called") and any(one in ask["providers"] for one in PROVIDERS):
+            changes["limits_keeper"] = {"name": keeper, "at": now}
+        if changes:
+            neighbours_list.keep(db, now, **changes)
     return {"ok": True, "providers": granted}
 
 
-def _due(config: paths.HarnessPaths, old: Mapping[str, float], now: float, resets: Mapping[str, float]) -> list[str]:
+def _due(config: paths.HarnessPaths, old: Mapping[str, float], now: float, resets: Mapping[str, float], only_report: set[str]) -> list[str]:
     from harness_core import handed, machines, neighbours
 
     file = config.ensure_state_dir(config.state) / _FILE
 
     def eligible(last: Mapping[str, float], one: str) -> bool:
         at = last.get(one, 0.0)
-        return at < resets.get(one, 0.0) or not 0 <= now - at < AGAIN_S
+        return at < resets.get(one, 0.0) or (one not in only_report and not 0 <= now - at < AGAIN_S)
 
     previous = _asked(file)
     names = [one for one in old if eligible(previous, one)]
@@ -217,7 +238,10 @@ def _due(config: paths.HarnessPaths, old: Mapping[str, float], now: float, reset
         return []
     try:
         keeper = machines.keeper(machines.load(config))
-        result = handed.there(config, keeper, {"do": "limits", "providers": names})
+        request: dict[str, Any] = {"do": "limits", "providers": names}
+        if keeper and keeper != neighbours.name_here(config.state):
+            request["keeper"] = keeper
+        result = handed.there(config, keeper, request)
         if not result.get("providers"):
             return []
     except neighbours.broken():
@@ -257,7 +281,7 @@ def tend(config: paths.HarnessPaths) -> None:
         with suppress(OSError, ValueError, HarnessError):
             write_log.sample(state)
         with neighbours.opened(state) as db:
-            kept = migration_view.kept(db, "here", "offer", "last_agent", "counts") if db else {}
+            kept = migration_view.kept(db, "here", "offer", "last_agent", "counts", "called", "limits_keeper") if db else {}
         if kept.get("here", {}).get("id", here) != here:
             return
         machine_fit.observe(config, time.time())
@@ -266,15 +290,20 @@ def tend(config: paths.HarnessPaths) -> None:
         receives = rules.reader_slots or (rules.take and (peers or kept.get("offer", {}).get("said", {}).get("links")))
         last = kept.get("last_agent")
         recent = (peers and kept.get("counts", {}).get(here)) if last is None else 0 <= time.time() - last <= 86400
-        if not receives and not recent:
-            return
-        snapshot = fresh(config, Catalog(), age=_RENEW_S)
         offer = kept.get("offer", {}).get("said", {})
-        health = listener_cost.pressure(state)
-        old_busy = offer.get("t3_main", 0) > listener_cost.T3_BUSY
-        busy = health.get("t3_main", 0) > listener_cost.T3_BUSY
-        changed = old_busy != busy or (busy and health["t3_at"] - offer.get("t3_at", 0) >= listener_cost.T3_PUBLISH_S)
-        if not changed and offer.get("read", {}) == _readings(snapshot, snapshot.ready(), state):
+        keeper = public_resets.source(config, known=(machines.keeper(peers), kept))
+        feed = public_resets.read(config, keeper, time.time(), poll=True)
+        changed = offer.get("public_resets", {}) != (feed if keeper == "" else {})
+        if receives or recent:
+            before = Catalog()
+            snapshot = fresh(config, before, age=_RENEW_S, reports=public_resets.reports(feed, before.now.timestamp()))
+            public_resets.remember(state, feed, before, snapshot)
+            health = listener_cost.pressure(state)
+            old_busy = offer.get("t3_main", 0) > listener_cost.T3_BUSY
+            busy = health.get("t3_main", 0) > listener_cost.T3_BUSY
+            changed |= old_busy != busy or (busy and health["t3_at"] - offer.get("t3_at", 0) >= listener_cost.T3_PUBLISH_S)
+            changed |= offer.get("read", {}) != _readings(snapshot, snapshot.ready(), state)
+        if not changed:
             return
         if not neighbours.switched_on():
             return

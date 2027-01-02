@@ -1,6 +1,6 @@
-# Project checks between edits
+# Listener
 
-In `~/.config/agent-harness/host.toml` on Linux, use the main checkout's path. Its worktrees inherit the entry.
+Linux worktrees inherit the main checkout's entry in `~/.config/agent-harness/host.toml`.
 
 ```toml
 [listener.checks."~/work/acme"]
@@ -10,16 +10,16 @@ command = ["~/bin/check"]
 pause = 90
 ```
 
-Choose one full check. Use `command` locally, `line` for a program that sends the work elsewhere, or
-`tools = ["ruff", "pyright"]`. A remote failure has no local fallback.
-`pause` sets the idle time in seconds before a full check.
+After `pause` idle seconds run one full check via local `command`, remote `line` (no fallback) or
+`tools = ["ruff", "pyright"]`. With `light = true` under `[listener]`, only `quick` runs locally.
+A quick pass is partial. Set `equals` only for matching checks and baseline to skip a clean rerun.
 
-With `light = true` under `[listener]`, use `quick` alone for local project commands.
-Silence from a quick check says nothing about the whole checkout.
+Programs take checkout-relative paths. Return JSON listing completed `tools`, `unavailable` tools and
+`findings` with `path`, one-based `line` and `column`, `rule`, `message` and `"new": true` for verified new
+dependency findings. Exit 0 clean, 1 findings, 2 incomplete.
 
-Programs receive checkout-relative paths as arguments. Return JSON with completed `tools`, `findings` and any
-`unavailable` tools. Each finding needs `path`, one-based `line` and `column`, `rule` and `message`.
-Mark a verified new finding in a dependency with `"new": true`.
-Exit 0 for clean, 1 for findings, 2 for incomplete.
+## Public resets
 
-Only set `equals` to a command if the same checks and baseline apply. A clean reply tells the writer to skip it.
+Only the grant host polls reset-tracker.com, at most every five minutes. Peers read its offer.
+A report can prompt one usage check and grants no room. See `public_reset` in
+`harness roster --json`. Heavy use before the next reading can leave a reset marked "announced".
