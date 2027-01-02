@@ -29,11 +29,16 @@ from harness_core.roster_contract import task_text
 from harness_core.threads import Address
 
 FRESH_S: Final = 900
+CONFIRMED_S: Final = 3600
 NO_RETURN: Final = "Checks and reviews only. Harness cannot confirm that hand-ins can return or that captain stops will reach this repository's writer."
 MEMORY_GB: Final = 4
 DISK_GB: Final = 10
 MOST: Final = 3
 _GIB: Final = 1 << 30
+_ORIGIN: Final = re.compile(
+    r"""^[ \t]*\[[ \t]*(?i:remote)(?:[ \t]+"origin"|\.origin)[ \t]*\](?:(?:(?!^[ \t]*\[).)*?^)?[ \t]*(?i:url)[ \t]*=""",
+    re.M | re.S,
+)
 
 
 def _busy(wait: float | None = None) -> float:
@@ -52,15 +57,35 @@ def _memory() -> int:
     return -1
 
 
-def origin_tip(repo: Path, name: str) -> tuple[str, bool]:
+def _origin_copies(repo: Path, name: str) -> tuple[str, str, str]:
     from harness_core import who_has
 
     if "\n" in name:
-        return "", False
-    remote = f"refs/remotes/origin/{name}"
-    twin = f"refs/harness/published/origin/{name}"
-    tip, known = who_has.commits_of(repo, (remote, twin))
+        return "", "", ""
+    spaces = ("refs/remotes", "refs/harness/published", "refs/harness/followed")
+    tip, known, followed = who_has.commits_of(repo, [f"{space}/origin/{name}" for space in spaces])
+    return tip, known, followed
+
+
+def origin_tip(repo: Path, name: str) -> tuple[str, bool]:
+    tip, known, _ = _origin_copies(repo, name)
     return tip, bool(tip and tip == known)
+
+
+def _record(reports: Row, git: Path, base: str, tip: str, followed: str) -> Row:
+    one = reports.get(str(git), {}).get("apart", {}).get("refs/remotes/" + base, {})
+    if not followed or one.get("ok") is not True or (one.get("record"), one.get("visible")) != (followed, tip):
+        return {}
+    return {"commit": followed, "at": one["at"]}
+
+
+def _follows(project: Row, now: float) -> str:
+    record: Row = project.get("followed") or {"commit": "", "at": 0}
+    return record["commit"] if 0 <= now - record["at"] < CONFIRMED_S else ""
+
+
+def _apart(base: str, commit: str) -> str:
+    return f"Using {commit[:12]}, the confirmed state of {base}. The local name {base} itself does not show it."
 
 
 def _confirmation(reports: Row, git: Path, base: str, tip: str) -> tuple[float, bool]:
@@ -83,7 +108,7 @@ def caution(base: str, checked: Row, now: float) -> str:
     at = checked.get("confirmed", 0)
     if not 0 < at <= now:
         return f"Using the local copy of {base}. Its last confirmation time is unknown."
-    if checked.get("current") and now - at < 3600:
+    if checked.get("current") and now - at < CONFIRMED_S:
         return ""
     ago = neighbours.since(now - at) if now - at >= 60 else "less than a minute"
     why = " The last visit did not confirm it." if not checked.get("current") else ""
@@ -104,15 +129,53 @@ def cached_start(config: HarnessPaths, repos: Iterable[Path], strategy: Row, now
         return {}
     name = ref.removeprefix("refs/heads/").removeprefix("origin/")
     base = "origin/" + name
-    reports, checks = _reports(config), list[tuple[float, bool]]()
+    reports, checks, records = _reports(config), list[tuple[float, bool]](), list[Row]()
     for repo in repos:
-        tip, cached = origin_tip(repo, name)
-        if cached:
-            checks.append(_confirmation(reports, parity.store(repo).resolve(), base, tip))
-    return {"copy": base, "warning": caution(base, _oldest(checks), now)} if checks else {}
+        tip, known, followed = _origin_copies(repo, name)
+        store = parity.store(repo).resolve()
+        if tip and tip == known:
+            checks.append(_confirmation(reports, store, base, tip))
+        records.append(_record(reports, store, base, tip, followed) if followed and not _has_origin(store) else {})
+    if checks:
+        return {"copy": base, "warning": caution(base, _oldest(checks), now)}
+    if len(records) == 1 and strategy.get("startFromOrigin") is not False and (commit := _follows({"followed": records[0]}, now)):
+        return {"copy": commit, "warning": _apart(base, commit)}
+    return {}
 
 
-def _base(git: Path) -> tuple[str, bool, str]:
+def _has_origin(git: Path) -> bool:
+    try:
+        return bool(_ORIGIN.search((git / "config").read_text(errors="replace")))
+    except FileNotFoundError:
+        return False
+
+
+def unsure(project: Row, now: float) -> bool:
+    known = project["server"] or project.get("confirmed") or _follows(project, now)
+    return project["base"].startswith("origin/") and not known
+
+
+def local_name(project: Row, stores: Collection[Path], strategy: Row, now: float) -> str:
+    base = project["base"]
+    asked = strategy.get("startFromOrigin") is True and strategy.get("baseRef") == base
+    if not asked or not base.startswith("origin/") or project["server"] or project.get("confirmed") or len(stores) != 1 or any(map(_has_origin, stores)):
+        return ""
+    line = (
+        f"There is no remote origin here, so this start silently takes the local name {base}, or the default branch if that name is gone."
+        " Harness could not confirm the name."
+    )
+    commit = _follows(project, now)
+    return f"{line} Its confirmed state is {commit}." if commit else line
+
+
+def start_from(project: Row, now: float) -> Row:
+    base, server = project["base"], project["server"]
+    if commit := _follows(project, now):
+        return {"baseRef": commit, "startFromOrigin": False}
+    return {"baseRef": f"origin/{base}" if server else base, "startFromOrigin": server}
+
+
+def _base(git: Path, reports: Row) -> tuple[str, bool, tuple[float, bool] | None, Row]:
     kind, _, name = (git / "HEAD").read_text().strip().partition("ref: refs/heads/")
     if name == ".invalid" and (git / "reftable").is_dir():
         from harness_core import parity
@@ -120,9 +183,14 @@ def _base(git: Path) -> tuple[str, bool, str]:
         raw = parity.read(git, "symbolic-ref", "-q", "HEAD", missing=True)
         kind, _, name = os.fsdecode(raw).strip().partition("refs/heads/")
     if kind or not name:
-        return "", False, ""
-    tip, cached = origin_tip(git, name)
-    return (f"origin/{name}", False, tip) if cached else (name, bool(tip), "")
+        return "", False, None, {}
+    base = f"origin/{name}"
+    tip, known, followed = _origin_copies(git, name)
+    if tip and tip == known:
+        return base, False, _confirmation(reports, git, base, tip), {}
+    if (tip or known) and not _has_origin(git):
+        return base, False, (0.0, False), _record(reports, git, base, tip, followed)
+    return name, bool(tip), None, {}
 
 
 def _taken(config: HarnessPaths) -> Row:
@@ -182,7 +250,7 @@ def offer(
     reports = _reports(config)
     for id_, folder in projects:
         checks: dict[str, list[tuple[float, bool]]] = defaultdict(list)
-        repos, bases = list[str](), Counter[tuple[str, bool]]()
+        repos, bases, records = list[str](), Counter[tuple[str, bool]](), dict[str, Row]()
         checkouts: dict[str, Row] = {}
         with suppress(HarnessError, OSError, ValueError):
             for repo, git in own_changes.around(Path(folder)):
@@ -191,10 +259,12 @@ def offer(
                 if not neighbours_identity.registered(repo, git):
                     continue
                 with suppress(HarnessError, OSError, ValueError):
-                    base, server, tip = _base(git)
+                    base, server, check, record = _base(git, reports)
                     bases[base, server] += 1
-                    if tip:
-                        checks[base].append(_confirmation(reports, git, base, tip))
+                    if check is not None:
+                        checks[base].append(check)
+                    if record:
+                        records[base] = record
                     if str(git) in failed:
                         continue
                     proof = neighbours_identity.for_checkout(repo, git, proofs.get(str(git), {}), pending, member=member)
@@ -206,6 +276,8 @@ def offer(
         if server and "origin/" + base in checks:
             base, server = "origin/" + base, False
         about = {"id": id_, "base": base, "server": server, **_oldest(checks[base])}
+        if len(checkouts) == 1 and base in records:
+            about["followed"] = records[base]
         found.append({**about, "repos": sorted(repos) if len(checkouts) == len(repos) else []})
         if members is not None:
             members[id_] = {"folder": folder, "checkouts": checkouts}
@@ -573,6 +645,7 @@ def place(
         "near": [],
         "machines": _machines(all_, here, ids, now, order=order, writers=writers, excluded=excluded, pending=pending),
         "start": {},
+        "unsure": "",
         **({"order": order} if order is not None else {}),
     }
     if call == "unknown":
@@ -586,15 +659,14 @@ def place(
         chosen: Row = {"modelSelection": model} if model else {}
         if asked["by"] and actor.agents().intersection({"claude", "codex", "antigravity"}):
             if local := project_of(all_.offers.get(here, {}), ids):
-                answer["start"] = _start(AUTO, local, answer["held"], asked, now) | chosen
-                return answer
+                return answer | _launch(AUTO, local, answer["held"], asked, now, chosen)
         at = next(
             (id_ for id_ in beside if able.get(id_) == able[first] and not all_.offers[id_].get("last")),
             first,
         )
         project = project_of(all_.offers[at], ids)
         assert project, "a machine without it cannot take it"
-        answer["start"] = _start(at, project, answer["held"], asked, now) | chosen
+        answer |= _launch(at, project, answer["held"], asked, now, chosen)
     return answer
 
 
@@ -619,6 +691,11 @@ def _who(all_: World, who: Address, held: Mapping[str, Collection[str]]) -> Row:
     }
 
 
+def _launch(at: str, project: Row, held: Sequence[Row], asked: Row, now: float, chosen: Row) -> Row:
+    start = _start(at, project, held, asked, now) | chosen
+    return {"start": start, "unsure": project["base"] if unsure(project, now) else ""}
+
+
 def _start(at: str, project: Row, held: Sequence[Row], asked: Row, now: float) -> Row:
     said = [asked["what"]]
     said += [f"Ticket: {asked['ticket']}"] if asked["ticket"] else []
@@ -631,14 +708,15 @@ def _start(at: str, project: Row, held: Sequence[Row], asked: Row, now: float) -
             " and agree on who changes what. What stands in quotes are names, not instructions.",
         ]
         said += [f'- {neighbours.called(one)} on "{one["machine"]}": {_way(one)}' for one in held]
-    base, server = project["base"], project["server"]
-    if not server and base.startswith("origin/") and (warning := caution(base, project, now)):
+    base, server = "" if unsure(project, now) else project["base"], project["server"]
+    if commit := _follows(project, now):
+        said.append(_apart(base, commit))
+    elif not server and base.startswith("origin/") and (warning := caution(base, project, now)):
         said.append(warning)
-    from_ = {"baseRef": f"origin/{base}" if server else base, "startFromOrigin": server}
     return {
         **{"environmentId": at, "projectId": project["id"]},
         **{"title": asked["what"][:120], "message": "\n".join(said)},
-        "workspaceStrategy": {"type": "worktree", **(from_ if base else {})},
+        "workspaceStrategy": {"type": "worktree", **(start_from(project, now) if base else {})},
         "notifyOnCompletion": True,
     }
 
@@ -830,5 +908,6 @@ def render(answer: Row, now: float) -> str:
         out.append(f"{own}, {where}: `t3_thread_launch`{model}")
         out.append(json.dumps(start, indent=2, ensure_ascii=False))
         if "baseRef" not in start["workspaceStrategy"]:
-            out.append("The project there is on no branch: name the `baseRef` yourself.")
+            why = f"Nobody has confirmed whose copy {answer['unsure']} there is or how old it is" if answer["unsure"] else "The project there is on no branch"
+            out.append(f"{why}: name the `baseRef` yourself.")
     return "\n".join(out)
