@@ -111,8 +111,20 @@ SAYS: Final[dict[str, str]] = {
 }
 
 
+_GIT_FAILURE: Final = {
+    "timeout": "Git verification timed out.",
+    "git": "Git was unavailable or failed during verification.",
+    "incomplete": "Git returned incomplete information for this project.",
+    "changed": "The project changed during Git verification.",
+}
+
+
 def words(exc: HarnessError) -> str:
     text = SAYS.get(exc.code)
+    if exc.code == "vault_repository_unverified":
+        reason = exc.detail.get("reason")
+        if isinstance(reason, str) and reason in _GIT_FAILURE:
+            return f"{_GIT_FAILURE[reason]} Stop and report the verification failure."
     if exc.code.startswith("sign_in_"):
         from harness_core import sign_in
 
