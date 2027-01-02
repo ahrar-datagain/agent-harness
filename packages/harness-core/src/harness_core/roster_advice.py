@@ -796,12 +796,7 @@ class Advice:
             self.catalog.now.timestamp(),
             limits_read.OLD_S,
         )
-        return (
-            instance in self.catalog.ready()
-            and result["age_seconds"] <= catalog.DEFAULT_MAX_AGE_HOURS * 3600
-            and used is not None
-            and used < self.policy.thresholds["exhausted_percent"]
-        )
+        return instance in self.catalog.ready() and used is not None and used < self.policy.thresholds["exhausted_percent"]
 
     def advise(self, kind: str, *, task: str = "", ticket: str = "") -> Report:
         from harness_core import goes_on, neighbours, own_changes, places, selection, start_provider
