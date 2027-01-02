@@ -15,6 +15,7 @@ from .discovery import Agent, locations
 from .probes import Check
 
 type Row = dict[str, Any]
+_DRIVERS = {"Codex": "codex", "Claude Code": "claudeAgent"}
 _ERRORS = (HarnessError, OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError)
 
 
@@ -91,19 +92,44 @@ def checks(config: paths.HarnessPaths, rule: str, wanted: dict[Path, str]) -> li
         else:
             out.append(Check("rules", "rules.startup", "ok", f"{label} startup guidance verified on disk. Agent receipt is unverified."))
 
+    def unused(label: str) -> None:
+        out.append(Check("rules", "rules.startup", "ok", f"{label} has no standalone profile folder here, so nothing is needed there."))
+
     native = windows(config, rule, write=False)
     for name in native.get("installed", []):
         report(f"Windows {name}")
+    for name in native.get("unused", []) if rule else ():
+        unused(f"Windows {name}")
     for name, why in native.get("issues", {}).items():
         report(f"Windows {name}", why)
     if not rule:
         return out
-    agents = locations(config.home)
-    for agent in agents:
+    expected = set[str]()
+    try:
+        data = paths.t3_home(home=config.home) / "userdata"
+        if (raw := host.read(data / "settings.json")) is not None:
+            roles, uncertain = rules_windows.profiles(config.home, raw)
+            expected = {*roles.values()}
+            for name in uncertain:
+                report(f"T3 {name}", "alternate or conflicting home")
+            for name, driver in roles.items():
+                if driver == "antigravity" and rules_windows.antigravity(data, name) / "GEMINI.md" not in wanted:
+                    report(f"T3 {name}", "profile not installed or unverified")
+        elif data.is_dir():
+            report("T3", "no provider settings to verify")
+    except _ERRORS:
+        report("T3", "unverifiable profile settings")
+    managed = rules_source.said(config, "here").get("wrote", {})
+    usual = [config.home / name for name in (".claude", ".codex", ".gemini")]
+    for agent in locations(config.home):
         path, label = agent.instructions, agent.provider
         try:
             if not path.parent.is_dir():
-                report(label, "profile not installed or unreachable")
+                optional = path.parent in usual and _DRIVERS.get(label) not in expected and str(path) not in managed
+                if optional and rules_windows.absent(path.parent):
+                    unused(label)
+                else:
+                    report(label, "expected profile is missing or unreachable")
             elif path.parent.is_symlink() or path not in wanted or host.read(path) != wanted[path].encode():
                 report(label, "missing, edited or stale instructions")
             elif path.name == "AGENTS.md" and (host.read(path.with_name("AGENTS.override.md")) or b"").strip():
@@ -116,17 +142,4 @@ def checks(config: paths.HarnessPaths, rule: str, wanted: dict[Path, str]) -> li
                 report(label)
         except (*_ERRORS, AttributeError):
             report(label, "unverifiable instructions or hook settings")
-    try:
-        data = paths.t3_home(home=config.home) / "userdata"
-        if (raw := host.read(data / "settings.json")) is not None:
-            roles, uncertain = rules_windows.profiles(config.home, raw)
-            for name in uncertain:
-                report(f"T3 {name}", "alternate or conflicting home")
-            for name, driver in roles.items():
-                if driver == "antigravity" and rules_windows.antigravity(data, name) / "GEMINI.md" not in wanted:
-                    report(f"T3 {name}", "profile not installed or unverified")
-        elif data.is_dir():
-            report("T3", "no provider settings to verify")
-    except _ERRORS:
-        report("T3", "unverifiable profile settings")
     return out

@@ -93,6 +93,14 @@ def _info(path: Path) -> os.stat_result:
     return info
 
 
+def absent(folder: Path) -> bool:
+    try:
+        folder.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def _folder(path: Path) -> None:
     for folder in (*reversed(path.parents), path):
         if not stat.S_ISDIR(_info(folder).st_mode):
@@ -212,6 +220,8 @@ def project(home: Path, identity: str, rule: str, receipts: Row, own: str, pendi
             raise ValueError
 
     check()
+    optional = _DEFAULTS.keys() - ({*roles.values()} - {"antigravity"})
+    unused: list[str] = []
     installed: list[str] = []
     changed: list[str] = []
     kept = receipts.copy()
@@ -220,6 +230,9 @@ def project(home: Path, identity: str, rule: str, receipts: Row, own: str, pendi
         if not rule and not previous and not pending:
             continue
         try:
+            if label in optional and not previous and absent(file.parent):
+                unused.append(label)
+                continue
             if (why := _available(file, label)) and rule:
                 issues[label] = why
                 continue
@@ -249,7 +262,7 @@ def project(home: Path, identity: str, rule: str, receipts: Row, own: str, pendi
                 kept.pop(label, None)
         except FileNotFoundError:
             if rule or previous:
-                issues[label] = "profile not installed or no longer reachable"
+                issues[label] = "expected profile is missing"
         except _PROBLEMS:
             issues[label] = "conflicting, edited or unverifiable guidance"
     pending = pending and bool(issues.keys() & targets.keys())
@@ -262,7 +275,7 @@ def project(home: Path, identity: str, rule: str, receipts: Row, own: str, pendi
     except _PROBLEMS:
         installed.clear()
         issues["T3"] = "identity or settings changed during verification"
-    return dict(installed=installed, changed=changed, issues=issues, receipts=kept, pending=pending)
+    return dict(installed=installed, unused=unused, changed=changed, issues=issues, receipts=kept, pending=pending)
 
 
 def run(expected: str, identity: str, rule: str, receipts: Row, own: str, pending: bool, write: bool, limit: int) -> None:
