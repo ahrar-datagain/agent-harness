@@ -78,22 +78,46 @@ def _own_key(conf: paths.HarnessPaths, use: str) -> bytes:
 
 
 def project(conf: paths.HarnessPaths) -> str:
+    from contextvars import Context
+
+    from harness_core import vault_origin, workspace_policy
+
+    proof = vault_origin.Proof(conf)
+    try:
+        selection = Context().run(_selection, conf)
+        ws, repos = selection
+        identities = proof.repositories([ws] if repos is None else repos)
+        if selection != Context().run(_selection, conf):
+            raise no("repository_unverified")
+    except OSError, ValueError, workspace_policy.InDoubt:
+        raise no("repository_unverified") from None
+    proof.remaining()
+    if repos is None:
+        return f"{_repository(ws, identities[0])}~{_place(conf, ws)}"
+    of = sorted({_repository(repo, identity) for repo, identity in zip(repos, identities, strict=True)})
+    return "|".join([f"{_plain(ws.name)}#~{_place(conf, ws)}", *of])
+
+
+def _selection(conf: paths.HarnessPaths) -> tuple[Path, list[Path] | None]:
     from harness_core import radar
 
     here_ = Path.cwd()
     with radar.one_look():
         above = (here_, *here_.parents)
-        if inside := next((one for one in above if (one / ".git").exists()), None):
+        if inside := next((one for one in above if radar.is_there(one / ".git")), None):
             home = radar.canonical_workspace(inside)
-            alone = (home / ".git").exists()
+            alone = radar.is_there(home / ".git")
             around = home.parent if alone else home
             if _marked(conf, around):
-                return _folder(conf, around, radar.discover_repos(around))
-            return _repository(conf, home if alone else inside)
+                repos = radar.discover_repos(around)
+                if (home if alone else inside) not in repos:
+                    raise no("repository_unverified")
+                return around, repos
+            return (home if alone else inside), None
         for home in map(radar.canonical_workspace, above):
             if _marked(conf, home):
-                return _folder(conf, home, radar.discover_repos(home))
-    return _folder(conf, here_, [])
+                return home, radar.discover_repos(home)
+    return here_, []
 
 
 def _marked(conf: paths.HarnessPaths, folder: Path) -> bool:
@@ -103,18 +127,9 @@ def _marked(conf: paths.HarnessPaths, folder: Path) -> bool:
     return not alone and radar.is_workspace(folder)
 
 
-def _folder(conf: paths.HarnessPaths, ws: Path, repos: Sequence[Path]) -> str:
-    of = sorted({_repository(conf, one).rpartition("~")[0] for one in repos})
-    return "|".join([f"{_plain(ws.name)}#~{_place(conf, ws)}", *of])
-
-
-def _repository(conf: paths.HarnessPaths, ws: Path) -> str:
-    from harness_core import vault_origin
-
-    first = vault_origin.first(ws)
-    name, from_ = vault_origin.of(conf, ws)
-    known_ = f"{first}@{from_}" if first else ""
-    return f"{_plain(name) or _plain(ws.name)}#{known_}~{_place(conf, ws)}"
+def _repository(ws: Path, identity: tuple[str, str, str]) -> str:
+    name, first, source = identity
+    return f"{_plain(name) or _plain(ws.name)}#{first}@{source}"
 
 
 def _place(conf: paths.HarnessPaths, folder: Path) -> str:
