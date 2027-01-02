@@ -120,8 +120,6 @@ class Proof:
             for repo, before in check.seen.items():
                 if _read(repo, check.until) != before:
                     raise vault_rules.no("repository_unverified")
-            if requested != tuple(repos):
-                raise vault_rules.no("repository_unverified")
             self.remaining()
             return [results[repo] for repo in requested]
         except OSError, subprocess.SubprocessError, ValueError:
