@@ -225,6 +225,7 @@ def offer(
         **_taken(config),
         **listener_cost.pressure(config.state),
         **limits_read.said(catalog, ready, state=config.state),
+        **limits_read.public_resets.offer(config),
         **local,
     }
     return has, known, [git for git in all_ if git not in known]
