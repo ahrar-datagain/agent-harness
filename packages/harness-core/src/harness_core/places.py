@@ -468,14 +468,16 @@ def _direct(
         held: dict[str, Row] = {}
         ways: dict[str, str] = {}
         stores: dict[str, Path] = {}
+        gits: dict[str, str] = {}
         ones = cast(list[Row], call["threads"] if tool == BULK else [call])
         given = [cast(Row, one.get("target") or {}) if helper else one for one in ones if _builds(one, tool)]
         fixed = {dest.get("environmentId") for dest in given}
         peers = machines.load(config) if fixed - {None, "", machines.AUTO} else {}
         with neighbours.opened(config.state) as db:
             if db:
-                saved = migration_view.kept(db, "here", "placed")
+                saved = migration_view.kept(db, "here", "placed", "offer")
                 here = saved.get("here", {}).get("id", "")
+                gits = saved.get("offer", {}).get("ids", {})
                 if request and (old := _previous(saved.get("placed", []), request)):
                     request["previous"] = old, here
                     return None
@@ -652,6 +654,11 @@ def _direct(
         updated = call | {"threads": [change(one) for one in call["threads"]]} if tool == BULK else change(call)
         if stopped:
             return _context(stopped, updatedInput=updated)
+        if tool == LAUNCH and request is not None and call.get("environmentId", here) in ("", here):
+            mine = next((p for p in world.offers.get(here, {}).get("projects", ()) if p["id"] == (call.get("projectId") or own)), None)
+            its = {Path(git) for git, root in gits.items() if mine and root in mine["repos"]}
+            if mine and (line := neighbours_place.local_name(mine, its, call.get("workspaceStrategy") or {}, now)):
+                warning = f"{warning} {line}".strip()
         if unverified:
             warning = f"{neighbours_place.NO_RETURN} Named destinations preserved ({', '.join(sorted(unverified))}). {warning}".strip()
         if unconfirmed:
@@ -1821,7 +1828,7 @@ def _place(
     request: Row,
     wish: start_provider.Preference = start_provider.Preference(),
 ) -> Row:
-    from harness_core import goes_on
+    from harness_core import goes_on, parity
 
     call, strategy, route, worktree, parent, here, now, end, pinned, writes, binds, ticket = order
     after = _AGAIN if ticket else _FRESH_CHOICE
@@ -1881,6 +1888,8 @@ def _place(
         request.update(neighbours_place.cached_start(config, repos.values(), strategy, now))
         if (copy := request.get("copy", "")) and not copy.startswith("origin/"):
             strategy = strategy | {"baseRef": copy, "startFromOrigin": False}
+        elif not copy and (line := neighbours_place.local_name(mine, {parity.store(repo).resolve() for repo in repos.values()}, strategy, now)):
+            request["warning"] = line
     choices: dict[str, Row] = {}
     target = {"providerInstanceId": instance, "model": name}
 

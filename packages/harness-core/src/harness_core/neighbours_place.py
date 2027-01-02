@@ -154,6 +154,19 @@ def unsure(project: Row, now: float) -> bool:
     return project["base"].startswith("origin/") and not known
 
 
+def local_name(project: Row, stores: Collection[Path], strategy: Row, now: float) -> str:
+    base = project["base"]
+    asked = strategy.get("startFromOrigin") is True and strategy.get("baseRef") == base
+    if not asked or not base.startswith("origin/") or project["server"] or project.get("confirmed") or len(stores) != 1 or any(map(_has_origin, stores)):
+        return ""
+    line = (
+        f"There is no remote origin here, so this start silently takes the local name {base}, or the default branch if that name is gone."
+        " Harness could not confirm the name."
+    )
+    commit = _follows(project, now)
+    return f"{line} Its confirmed state is {commit}." if commit else line
+
+
 def start_from(project: Row, now: float) -> Row:
     base, server = project["base"], project["server"]
     if commit := _follows(project, now):
