@@ -134,8 +134,13 @@ def _self_tag(ask: Ask, call: Row) -> bool:
     return bool(here and parent["environmentId"] == here)
 
 
+def _assigns(call: Row) -> bool:
+    title = str(call.get("title", "")).partition(" · ")[0].strip().casefold()
+    return call.get("role") != "research" or title in ("captain", "writer", "reviewer")
+
+
 def _places(ask: Ask) -> str | Row:
-    from harness_core import paths, places, waiting
+    from harness_core import paths, places, rules_source, waiting
 
     thread = os.environ.get("T3CODE_THREAD_ID", "")
     payload = ask.payload
@@ -169,7 +174,14 @@ def _places(ask: Ask) -> str | Row:
     visible = name == places.LAUNCH and isinstance(args, dict) and _self_tag(ask, cast(Row, args))
     if lazy and not visible:
         return ""
-    answer = places.decide(paths.resolve(), payload, thread, time.time(), ask.deadline)
+    config = paths.resolve()
+    answer = places.decide(config, payload, thread, time.time(), ask.deadline)
+    if not acp and name == places.DELEGATE and isinstance(args, dict) and _assigns(cast(Row, args)):
+        with unsaid.noted("rules"):
+            if advice := rules_source.startup(config):
+                answer = answer or {"hookSpecificOutput": {}}
+                context = answer["hookSpecificOutput"]
+                context["additionalContext"] = _joined((advice, context.get("additionalContext", "")))
     if not answer and not visible:
         return ""
     answer = answer or {"hookSpecificOutput": {}}

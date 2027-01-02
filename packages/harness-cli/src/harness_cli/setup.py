@@ -146,7 +146,7 @@ def _instructions(config: paths.HarnessPaths, source: Path, plan: Plan) -> None:
     shared = rules_bring.source(config)
     known = rules_source.said(config, "here").get("wrote", {})
     wanted = rules_bring.targets(config, *shared) if shared else {}
-    link = f"If you lead a project or start agents, read the Agent Harness role guide at `{rules_bring.leads_shown(config)}`.\n".encode()
+    link = rules_bring.guide_link(config)
     agents = {agent.instructions: agent.provider for agent in locations(config.home) if agent.instructions.parent.is_dir()}
     for path, label in {leads: "Lead", **agents}.items():
         try:
