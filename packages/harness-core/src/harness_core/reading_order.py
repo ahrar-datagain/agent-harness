@@ -1,6 +1,6 @@
 from typing import Final
 
-from harness_core import desk, readings
+from harness_core import readings
 from harness_core.readings import FIX, NAMELESS, OLDER, TOO_MUCH, Piece, Step
 
 HERE_FIRST: Final = ("b5d46474bfecf005c02371c2482df0486f8a4d52", "c5c8e81d51cbfba1e08aea64f6a3bdfb1945d7d5")
@@ -23,6 +23,11 @@ USE IT. `harness ways try {range}` lays out both versions (up to 3 min) and name
 differently: wanted, or broken? Then do with both what people do with it: on what the old one has left, twice in a \
 row, from another machine or as somebody else, on a full list, while somebody else works there. Go through all that uses what changed \
 (`harness reach --users {range}`)."""
+
+_LIMITED_USE: Final = """\
+USE IT. Within the limits above, compare both versions twice on what the old one left behind. Where permitted, check a full list, \
+simultaneous use and another machine or user. Go through all that uses what changed (`harness reach --users {range}`). \
+Say what you could not verify."""
 
 STOPS: Final = f"""\
 WHAT MAY STOP IT, by the owner's decision, is only this: it doesn't do what was asked and its writer doesn't say so, or something \
@@ -57,9 +62,13 @@ HIGH <file:line> · <what isn't as asked, or worked and breaks> · MADE: <nothin
 One such line for each fault that stops it. None: GO."""
 
 
-def task(id_: str, unit: str, piece: Piece, step: Step, called: str, *, form: str = readings.SHORT_FORM) -> str:
+def replay(id_: str, unit: str, piece: Piece, step: Step, called: str, *, version: str) -> str:
+    return task(id_, unit, piece, step, called, form=readings.verdict_form(version), scope_first=version in readings.PROMPT_FORMS)
+
+
+def task(id_: str, unit: str, piece: Piece, step: Step, called: str, *, form: str = readings.SHORT_FORM, scope_first: bool = True) -> str:
     if form == readings.ORDINARY_FORM:
-        return readings.task(id_, unit, piece, step, called)
+        return readings.task(id_, unit, piece, step, called, scope_first=scope_first)
     if form == readings.REPRODUCE_FORM:
         older = "Reproduce it once on that version. Record the input, action, expected result and observed result. Leave out guesses."
         example = f"<fault> · <file:line> · {readings.REPRODUCTION}"
@@ -69,9 +78,11 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str, *, form: st
     else:
         raise ValueError(readings.UNKNOWN_FORM)
     end = END.format(id=id_, tip=piece.tip, example=example)
+    limits, claims = readings.review_claims(piece, include_asked=False, scope_first=scope_first)
     if step.before and step.before.tip == piece.tip:
         what = "names nothing real that may stop it" if step.before.why == NAMELESS else "had no verdict in the form that counts"
-        return f"{readings.mark(id_)} Your last answer about {unit} {what}. If you have finished, give it now. Else finish first.\n\n{end}"
+        head = readings.opening(id_, f"Your last answer about {unit} {what}.", limits, "If you have finished, give it now. Else finish first.")
+        return f"{head}\n\n{end}"
     mine, last = readings.since_when(piece, step), step.last
     repair = last if last and last.state == FIX and not readings.anew(last) else None
     known, unread = mine or repair, readings.not_read(piece, step)
@@ -88,7 +99,6 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str, *, form: st
         what.append(f"{_REPAIR.format(points=points)} {readings.REPAIR_SCOPE} {unread}".rstrip())
     elif mine:
         what.append(f"Use what is new in it, and what that reaches. {unread}".rstrip())
-    claims = desk.claims("", piece.seen, piece.unchecked, piece.different)
     rows = [
         f"The commit: {piece.tip}. What is new: git diff {new.replace('..', ' ')}{f'. The whole piece: {whole}' if new != whole else ''}",
         readings.lies(piece, bool(called), called),
@@ -100,5 +110,5 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str, *, form: st
         "",
         _RULES,
     ]
-    use = USE.format(range=new)
-    return "\n\n".join([f"{readings.mark(id_)} {head}", *what, use, STOPS.format(base=piece.base[:12], older=older), "\n".join(rows), end])
+    use = (_LIMITED_USE if limits else USE).format(range=new)
+    return "\n\n".join([readings.opening(id_, head, limits), *what, use, STOPS.format(base=piece.base[:12], older=older), "\n".join(rows), end])

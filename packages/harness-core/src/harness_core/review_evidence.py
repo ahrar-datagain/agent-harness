@@ -427,7 +427,7 @@ def answered(ask: Row, state: Path | None = None) -> Row:
 
 _ORDERS: Final = f"""
     SELECT r.id, r.thread, r.repo, r.base, r.tip, r.state, r.reader, r.began, r.ended, r.target, r.found,
-           h.about ->> '$.project', h.about ->> '$.ticket', h.at, h.about ->> '$.said', h.lead, h.unit, r.at, h.about ->> '$.piece.folder', {readings.FORM_SQL}
+           h.about ->> '$.project', h.about ->> '$.ticket', h.at, h.about ->> '$.said', h.lead, h.unit, r.at, h.about ->> '$.piece.folder', {readings.PROMPT_SQL}
       FROM json_each(?) k CROSS JOIN readings r ON r.repo = k.value AND r.at >= ?2 AND r.state IN ('go','fix')
       JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip AND h.unit = r.unit AND h.lead = r.lead
      WHERE json_valid(h.about) AND h.about ->> '$.piece.repo' = r.repo AND h.about ->> '$.piece.tip' = r.tip
@@ -447,7 +447,7 @@ class _Hand(NamedTuple):
     lead: str
     said: float
     folder: str
-    form: str = ""
+    version: str = ""
 
 
 class _Proof(NamedTuple):
@@ -507,7 +507,7 @@ def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mappi
             rows = db.execute(query, (json.dumps(keys),)).fetchall()
     found: dict[str, _Proof] = {}
     for id_, raw in rows:
-        machine, writer, project, repo, unit, order, lead, said, folder, form = candidates[id_]
+        machine, writer, project, repo, unit, order, lead, said, folder, version = candidates[id_]
         if (project, repo) not in projects:
             continue
         with suppress(*readings.broken()):
@@ -517,8 +517,8 @@ def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mappi
             piece = readings.Piece(**(fields | {"folder": Path(folder)}))
             if (piece.repo, piece.base, piece.tip) != (repo, order.base, order.tip):
                 continue
-            supplied = form or (readings.SHORT_FORM if repo in reading_order.HERE_FIRST else readings.ORDINARY_FORM)
-            prompt = reading_order.task(id_, unit, piece, readings.Step(""), called, form=supplied)
+            supplied = version or (readings.SHORT_FORM if repo in reading_order.HERE_FIRST else readings.ORDINARY_FORM)
+            prompt = reading_order.replay(id_, unit, piece, readings.Step(""), called, version=supplied)
             earlier = ""
             before = [past[oid] for oid in piece.older if oid != piece.base and oid in past]
             if before:
@@ -536,7 +536,7 @@ def _issued(state: Path, here: str, candidates: Mapping[str, _Hand], past: Mappi
             origin = join((here, writer))
             same_day = ""
             if (
-                not form
+                not version
                 and not earlier
                 and supplied == readings.SHORT_FORM
                 and order.state == readings.GO
@@ -605,7 +605,7 @@ def recover(
     past: dict[str, tuple[str, _Hand, float]] = {}
     copies = Counter(row[4] for row in rows)
     for row in rows:
-        id_, writer, repo, base, tip, vote, reader, began, ended, raw, found, project, ticket, _, said, lead, unit, _, folder, form = row
+        id_, writer, repo, base, tip, vote, reader, began, ended, raw, found, project, ticket, _, said, lead, unit, _, folder, version = row
         if copies[tip] != 1:
             continue
         if (repo, project) not in projects:
@@ -615,7 +615,7 @@ def recover(
         if not machine or not thread.startswith(readings.OURS) or not target or target.get("environmentId", machine) != machine:
             continue
         by[machine, repo][id_] = Order(thread, tip, base, vote, began, ticket, "" if ticket else unit, target.get("projectId", ""), digest(json.loads(found)))
-        given = _Hand(machine, writer, project, repo, unit, by[machine, repo][id_], lead, said, folder, form)
+        given = _Hand(machine, writer, project, repo, unit, by[machine, repo][id_], lead, said, folder, version)
         past[tip] = id_, given, ended
         if machine == world.here and folder:
             folders[id_] = (project, folder)
@@ -627,9 +627,9 @@ def recover(
             and rooted(folder)
         ):
             candidates[id_] = given
-        if form:
-            forms[id_] = form
-        originals[id_] = repo, writer, reader, tip, project, digest(row if form else row[:-1])
+        if version:
+            forms[id_] = readings.verdict_form(version)
+        originals[id_] = repo, writer, reader, tip, project, digest(row if version else row[:-1])
     issued: dict[str, _Proof] = {}
     with suppress(*readings.broken()):
         issued = _issued(state, world.here, candidates, past)
@@ -687,7 +687,7 @@ def recover(
 
 def successive(
     state: Path, its: readings.Known, hand: readings.Hand, earlier: readings.Earlier, called: str, there: Callable[[str, Row], Row]
-) -> dict[str, tuple[readings.Piece, str, str]]:
+) -> dict[str, tuple[readings.Piece, str, str, str]]:
     orders = {step.order.id: step.order for step in earlier.following}
     repo = hand.about["piece"]["repo"]
     rows, raw = historical_orders(state, {repo}, its.world.at - readings.KEPT_S, orders)
@@ -698,11 +698,12 @@ def successive(
     if [row[0] for row in selected] != list(orders):
         return {}
     requests: dict[str, Row] = {}
-    pieces_by_id: dict[str, readings.Piece] = {}
+    pieces_by_id: dict[str, tuple[readings.Piece, str]] = {}
     by_thread: defaultdict[str, list[str]] = defaultdict(list)
     previous = earlier.refused
     for row in selected:
-        id_, writer, _, base, tip, vote, reader, began, ended, target, found, project, ticket, at, said, lead, unit, when, folder, form = row
+        id_, writer, _, base, tip, vote, reader, began, ended, target, found, project, ticket, at, said, lead, unit, when, folder, version = row
+        form = readings.verdict_form(version)
         one = orders[id_]
         machine, name = one.reader
         if (
@@ -733,8 +734,8 @@ def successive(
         if form:
             request.setdefault("forms", {})[id_] = form
         fields = json.loads(raw[id_])
-        pieces_by_id[id_] = readings.Piece(**(fields | {"folder": Path(folder)}))
-    result: dict[str, tuple[readings.Piece, str, str]] = {}
+        pieces_by_id[id_] = readings.Piece(**(fields | {"folder": Path(folder)})), version
+    result: dict[str, tuple[readings.Piece, str, str, str]] = {}
     for machine, request in requests.items():
         reply = there(machine, {"do": "reader-stands", "readers": [], "evidence": request}).get("evidence", {})
         if (
@@ -746,7 +747,7 @@ def successive(
             return {}
         for id_, records in reply["records"].items():
             ((_, prompt, answer),) = records
-            result[id_] = pieces_by_id[id_], prompt, answer
+            result[id_] = *pieces_by_id[id_], prompt, answer
     return result
 
 
@@ -802,7 +803,7 @@ def history(
         if machine != old.writer[0] and (not (called := neighbours.name_here(state)) or machine not in kept_messages.places(state)):
             return ""
         request["assignment"] = digest([join(old.writer), called, old.repo])
-    if forms := {row[0]: row[-1] for row in rows if row[-1]}:
+    if forms := {row[0]: readings.verdict_form(row[-1]) for row in rows if row[-1]}:
         request["forms"] = forms
     reply = there(machine, {"do": "reader-stands", "readers": [], "evidence": request}).get("evidence", {})
     if reply.get("forms") != request.get("forms"):

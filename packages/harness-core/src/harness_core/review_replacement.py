@@ -58,7 +58,7 @@ def _sequence(state: Path, its: Known, hand: Hand, repair: Repair, earlier: read
     expected = {oid: list(hand.about["piece"]["mends"][oid]) for oid in (earlier.first, earlier.second)}
     for step in earlier.following:
         one = step.order
-        piece, prompt, answer = history[one.id]
+        piece, version, prompt, answer = history[one.id]
         confirmed = [review_repairs.point(source) for source in review_repairs.findings(one, earlier.project_name, answer)]
         if confirmed != [step.point] or {oid: list(ns) for oid, ns in (piece.mends or {}).items() if ns} != expected:
             return ""
@@ -78,8 +78,7 @@ def _sequence(state: Path, its: Known, hand: Hand, repair: Repair, earlier: read
                 piece = piece._replace(around=(("Read these merged commits in full", one.also), *piece.around))
             current = readings.Step("", before=refused, last=refused, had=readings.looked(had))
             location = "" if one.reader[0] == its.world.here else called
-            options: Row = {} if one.form == readings.SHORT_FORM else {"form": one.form}
-            task = reading_order.task(one.id, one.unit, piece, current, location, **options)
+            task = reading_order.replay(one.id, one.unit, piece, current, location, version=version)
             if body.partition("\n\nYou begin anew with this:")[0] != task.removeprefix(readings.mark(one.id)).lstrip():
                 return ""
         record = f"Reading {one.id} by {join(one.reader)} for {one.writer[1]}, {one.state.upper()} on {one.base}..{one.tip}"

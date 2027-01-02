@@ -197,11 +197,13 @@ def history(state: Path, its: Known, hand: Hand, repair: Repair, there: Callable
     called = neighbours.name_here(state) if first.reader[0] != its.world.here else ""
     expected: dict[str, str] = {}
     for one, about, previous in ((first, original, first._replace(tip=prior) if prior else None), (last, corrected, first)):
+        version = readings.recorded_version(about["order"], one)
         if (
             any(about[k] != hand.about[k] for k in ("project", "ticket"))
             or about.get("merged")
             or about.get("integration")
-            or about["order"] != {one.id: [], "form": {one.id: one.form}}
+            or not version
+            or about["order"] != {one.id: [], "form": {one.id: version}}
             or one.handed != about["said"]
             or one.model != f"{one.target['providerInstanceId']}/{one.target['model']}"
         ):
@@ -209,7 +211,7 @@ def history(state: Path, its: Known, hand: Hand, repair: Repair, there: Callable
         fields: Row = {**about["piece"], "folder": Path(folder)}
         piece = readings.Piece(**fields)
         step = readings.Step("", before=first if one == last else None, last=previous, had=tuple(piece.unread))
-        task = reading_order.task(one.id, hand.unit, piece, step, called, form=one.form)
+        task = reading_order.replay(one.id, hand.unit, piece, step, called, version=version)
         if one == last:
             task = readings.remind(task, one.id, repair.points)
         expected[one.id] = task
