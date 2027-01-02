@@ -1,5 +1,4 @@
 import json
-import os
 import re
 import sqlite3
 import sys
@@ -10,7 +9,6 @@ from secrets import token_hex
 from typing import Final, NamedTuple, cast
 
 from harness_core import (
-    actor,
     desk,
     handed,
     kept_messages,
@@ -577,7 +575,6 @@ _INDEXES: Final = {
     _SCOPES + "_thread_idx": ("thread_id",),
     _P + "plans_thread_idx": ("thread_id",),
 }
-_NATIVE: Final = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId') END"
 
 
 def _unique(pairs: list[tuple[str, object]]) -> Row:
@@ -797,8 +794,8 @@ def _paired(provider: sqlite3.Row, native: str, run: Row) -> bool:
         and who["ownerNodeId"] is provider["owner_node_id"] is None
         and who["id"] == provider["provider_thread_id"] == run["providerThreadId"]
         and who["providerInstanceId"] == provider["provider_instance_id"] == run["providerInstanceId"]
-        and who["driver"] == "codex"
-        and who["nativeThreadRef"] == dict(driver="codex", nativeId=native, strength="strong")
+        and who["driver"] == provider["driver"]
+        and who["nativeThreadRef"] == dict(driver=provider["driver"], nativeId=native, strength="strong")
         and who["status"] == provider["status"]
         and who["status"] in ("idle", "active")
     )
@@ -988,26 +985,32 @@ class _Proof(NamedTuple):
 
 
 def _origin(mine: Address) -> _Proof | None:
-    native = os.getenv("CODEX_THREAD_ID")
-    if not native or not native.strip() or actor.is_native_child() or mine != desk.me():
-        return None
-    thread = mine[1]
+    thread, children = mine[1], _P + "subagents"
+    columns = {**_COLUMNS, children: {**_COLUMNS[children], "origin": "TEXT", "status": "TEXT"}}
     try:
-        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_valid", "json_extract")) as db:
+        who = review_successor.session()
+        if mine != desk.me():
+            return None
+        with t3_runs.table_reader(columns, _INDEXES, functions=("coalesce", "json_valid", "json_extract")) as db:
             db.row_factory = sqlite3.Row
-            (provider,) = _rows(db, _ACTORS, f"driver='codex' AND {_NATIVE} IS NOT NULL AND {_NATIVE}=? LIMIT 2", native)
+            sender = review_successor.bound(db, who, thread)
+            (provider,) = _rows(db, _ACTORS, "provider_thread_id=?", sender["provider_thread_id"])
             (active,) = _rows(db, _RUNS, "thread_id=? AND status NOT IN ('completed','failed','cancelled','interrupted','rolled_back') LIMIT 2", thread)
             (shell,) = _rows(
                 db, _ITEMS, "thread_id=? AND type='command_execution' AND status NOT IN ('completed','failed','cancelled','interrupted') LIMIT 2", thread
             )
             run = _run(active)
-            if not _paired(provider, native, run) or not _live(shell, run, ["harness", *sys.argv[1:]]):
+            if not _paired(provider, who.native, run) or not _live(shell, run, ["harness", *sys.argv[1:]]):
                 return None
             head, *later = _rows(db, _RUNS, "thread_id=? AND ordinal>=? ORDER BY ordinal", thread, active["ordinal"])
             if head != active or any(r["ordinal"] != active["ordinal"] + i for i, r in enumerate(later, 1)):
                 return None
             parts = _unused(db, thread, later) if later else []
-            return _Proof(shell["turn_item_id"], (provider, active, shell, *later, *parts))
+            return _Proof(shell["turn_item_id"], (sender, active, shell, *later, *parts))
+    except desk.No:
+        if {_ISSUE, _ALLOW} & {*sys.argv}:
+            raise
+        return None
     except HarnessError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, OverflowError, RecursionError:
         return None
 

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shlex
+import sqlite3
 import sys
 import time
 from collections.abc import Collection, Mapping
@@ -64,7 +64,7 @@ def _unproven(why: str) -> desk.No:
     return desk.No("reading_sender", f"{why} {proven}")
 
 
-def _origin(mine: Address) -> str:
+def session() -> actor.Session:
     who = actor.session()
     if len(actor.named()) > 1:
         raise _unproven("This shell carries signs of more than one agent, so Harness can't tell which one sent this command.")
@@ -72,39 +72,53 @@ def _origin(mine: Address) -> str:
         raise _unproven("A child agent can't send this command.")
     if not who.native:
         raise _unproven("Harness has no way to prove that this agent sent the command.")
+    return who
+
+
+def bound(db: sqlite3.Connection, who: actor.Session, thread: str) -> sqlite3.Row:
+    its_id = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId') END"
+    sessions = f"""SELECT provider_thread_id, thread_id, driver, {its_id} native, json_extract(payload_json, '$.nativeThreadRef.strength') strength
+                     FROM {_B} WHERE driver = ? COLLATE BINARY AND {its_id} = ? AND {its_id} IS NOT NULL LIMIT 2"""
+    child = f"""SELECT 1 FROM {_S} WHERE thread_id = ? COLLATE BINARY AND coalesce(origin, '') <> 'app_owned'
+                   AND coalesce(status, '') NOT IN ('idle', 'completed', 'failed', 'cancelled', 'interrupted') LIMIT 1"""
+    found = db.execute(sessions, (who.driver, who.native)).fetchall()
+    if len(found) != 1 or (found[0]["thread_id"], found[0]["strength"]) != (thread, "strong"):
+        raise _unproven("T3's records don't tie this agent's session to this thread alone.")
+    if not who.child_has_its_own and db.execute(child, (thread,)).fetchone():
+        raise _unproven("A child agent of this thread is still running, so Harness can't tell which of you sent this. Wait until it has finished.")
+    return found[0]
+
+
+def _origin(mine: Address) -> str:
+    return sender(mine, "plan")
+
+
+def sender(mine: Address, action: str) -> str:
+    who = session()
     if mine != desk.me():
         return ""
     key, command = _command(mine)
-    if command != ["harness", *sys.argv[1:]] or command[1:3] != ["desk", "plan"]:
+    if command != ["harness", *sys.argv[1:]] or command[1:3] != ["desk", action]:
         return ""
     columns: dict[str, dict[str, str]] = {
         _B: dict.fromkeys(("provider_thread_id", "thread_id", "driver", "payload_json"), "TEXT"),
         _I: dict.fromkeys(("turn_item_id", "thread_id", "provider_thread_id", "status", "payload_json"), "TEXT"),
         _S: dict.fromkeys(("thread_id", "origin", "status"), "TEXT"),
     }
-    session = "CASE WHEN json_valid(p.payload_json) THEN json_extract(p.payload_json, '$.nativeThreadRef.nativeId') END"
-    query = f"""SELECT p.thread_id = ?4 COLLATE BINARY AND json_extract(p.payload_json, '$.nativeThreadRef.strength') = 'strong',
-                       i.provider_thread_id = p.provider_thread_id COLLATE BINARY, length(CAST(json_extract(i.payload_json, '$.input') AS BLOB)),
-                       EXISTS (SELECT 1 FROM {_S} WHERE thread_id = ?4 COLLATE BINARY AND coalesce(origin, '') <> 'app_owned'
-                                                    AND coalesce(status, '') NOT IN ('idle', 'completed', 'failed', 'cancelled', 'interrupted'))
-                  FROM {_B} p LEFT JOIN {_I} i ON i.turn_item_id = ?3 COLLATE BINARY AND i.thread_id = ?4 COLLATE BINARY AND i.status = 'running'
-                 WHERE p.driver = ?1 COLLATE BINARY AND {session} = ?2 AND {session} IS NOT NULL
-                 LIMIT 2"""
+    ran = f"""SELECT length(CAST(json_extract(payload_json, '$.input') AS BLOB)) FROM {_I}
+               WHERE turn_item_id = ? COLLATE BINARY AND thread_id = ? COLLATE BINARY AND provider_thread_id = ? COLLATE BINARY AND status = 'running'"""
     with t3_runs.table_reader(columns, {}, functions=("coalesce", "json_extract", "json_valid", "length"), desk_command=True) as db:
-        rows = db.execute(query, (who.driver, who.native, key, mine[1])).fetchall()
-    if len(rows) != 1 or not rows[0][0]:
-        raise _unproven("T3's records don't tie this agent's session to this thread alone.")
-    _, ran_here, size, child = rows[0]
-    if not ran_here:
+        db.row_factory = sqlite3.Row
+        here = bound(db, who, mine[1])
+        size = db.execute(ran, (key, mine[1], here["provider_thread_id"])).fetchone()
+    if not size:
         raise _unproven("T3 didn't record this command under this agent's session.")
-    if child and not who.child_has_its_own:
-        raise _unproven("A child agent of this thread is still running, so Harness can't tell which of you sent this. Wait until it has finished.")
-    return key if size < _MAY_BE_CUT else ""
+    return key if size[0] < _MAY_BE_CUT else ""
 
 
 def command_origin(mine: Address, action: str) -> str:
-    native = os.getenv("CODEX_THREAD_ID")
-    if not native or actor.is_native_child() or mine != desk.me() or t3_runs.thread_of("codex", native) != mine[1]:
+    told_apart = actor.told_apart_from_children()
+    if len(told_apart) != 1 or actor.is_native_child() or mine != desk.me() or t3_runs.thread_of(told_apart[0].driver, told_apart[0].native) != mine[1]:
         return ""
     key, command = _command(mine)
     return key if command == ["harness", *sys.argv[1:]] and command[1:3] == ["desk", action] else ""
