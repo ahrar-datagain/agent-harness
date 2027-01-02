@@ -4,46 +4,55 @@ import re
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, LiteralString, NamedTuple
 
 if TYPE_CHECKING:
     from ast_grep_py import SgNode
 
 
 class Unproven(Exception):
-    pass
+    def __init__(self, node: SgNode | None = None, reason: LiteralString = "") -> None:
+        super().__init__()
+        self.line = node.range().start.line + 1 if node else 0
+        self.reason: LiteralString = reason
 
 
-def expect(condition: bool) -> None:
+def expect(condition: bool, node: SgNode | None = None, reason: LiteralString = "") -> None:
     if not condition:
-        raise Unproven
+        raise Unproven(node, reason)
 
 
 def required_field(node: SgNode, key: str) -> SgNode:
     value = node.field(key)
     if value is None:
-        raise Unproven
+        raise Unproven(node, "This expression is missing a required part.")
     return value
 
 
 def only_child(node: SgNode) -> SgNode:
     children = node.named_children()
-    expect(len(children) == 1)
+    expect(len(children) == 1, node, "This form requires exactly one child.")
     return children[0]
 
 
 def constant(node: SgNode) -> tuple[str, SgNode]:
-    expect(node.kind() == "lexical_declaration" and node.children()[0].kind() == "const")
-    var = only_child(node)
+    expect(node.kind() == "lexical_declaration" and node.children()[0].kind() == "const", node, "Expected a constant declaration.")
+    declarations = node.named_children()
+    expect(len(declarations) == 1, node, "Declare one constant per statement.")
+    var = declarations[0]
     name = required_field(var, "name")
-    expect(name.kind() == "identifier")
+    expect(name.kind() == "identifier", name, "The constant requires a single identifier.")
     return name.text(), required_field(var, "value")
 
 
 def iteration(node: SgNode) -> tuple[str, SgNode, SgNode]:
-    expect(node.kind() == "for_in_statement" and required_field(node, "kind").text() == "const" and required_field(node, "operator").text() == "of")
+    expect(
+        node.kind() == "for_in_statement" and required_field(node, "kind").text() == "const" and required_field(node, "operator").text() == "of",
+        node,
+        "Expected a constant binding in a for-of loop.",
+    )
     name = required_field(node, "left")
-    expect(name.kind() == "identifier")
+    expect(name.kind() == "identifier", name, "The for-of loop requires a single identifier. Destructuring is unsupported here.")
     return name.text(), required_field(node, "right"), required_field(node, "body")
 
 
@@ -53,7 +62,7 @@ def parameters(fn: SgNode) -> list[SgNode]:
     names: list[SgNode] = []
     for arg in required_field(fn, "parameters").named_children():
         if arg.kind() == "required_parameter":
-            expect(not arg.field("value"))
+            expect(not arg.field("value"), arg, "The parameter must have no default value.")
             arg = required_field(arg, "pattern")
         names.append(arg)
     return names
@@ -286,13 +295,15 @@ class Source:
             return value
         return node
 
-    def direct_calls(self, name: SgNode) -> list[SgNode]:
+    def direct_calls(self, name: SgNode, *, builder: bool = False) -> list[SgNode]:
         calls: list[SgNode] = []
         for use in self.uses.get(name.text(), ()):
             if name == use:
                 continue
             call = use.parent()
             if not call or call.kind() != "call_expression" or call.field("function") != use:
+                if builder:
+                    raise Unproven(use, "This use of the imported builder must be a direct call.")
                 return []
             calls.append(call)
         return calls
@@ -316,12 +327,18 @@ class Source:
             key = values[0].text()
         return key
 
-    def builder_calls(self, name: SgNode, sites: set[SgNode]) -> bool:
-        calls = self.direct_calls(name)
-        return set(calls) == sites and all(
-            (args := call.field("arguments")) and args.kind() == "arguments" and not args.named_children() and not call.field("optional_chain")
-            for call in calls
-        )
+    def check_builder_calls(self, name: SgNode, sites: set[SgNode]) -> None:
+        calls = self.direct_calls(name, builder=True)
+        if set(calls) != sites:
+            extra = next((call for call in calls if call not in sites), name)
+            raise Unproven(extra, "Every use of this import must be a direct builder call in a supported spread.")
+        for call in calls:
+            args = call.field("arguments")
+            expect(
+                bool(args and args.kind() == "arguments" and not args.named_children() and not call.field("optional_chain")),
+                call,
+                "The builder requires a direct call with no arguments.",
+            )
 
     @cached_property
     def validators(self) -> dict[str, tuple[str, set[SgNode]]]:

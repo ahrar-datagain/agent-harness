@@ -485,6 +485,7 @@ def analyze_ui_impact(
 
     affected: list[dict[str, Any]] = []
     config_problems: list[str] = []
+    config_causes: list[str] = []
     traps: list[dict[str, Any]] = []
     ui_files_changed: list[str] = []
     seen_route_keys: set[tuple[str, str]] = set()
@@ -495,6 +496,7 @@ def analyze_ui_impact(
         changed = sorted({p for p in by_repo[repo] if p.endswith(_UI_EXTENSIONS) and not _TEST_FILE_RE.search(p)})
         triggers = configured.get(repo, {})
         config_problems.extend(inputs.origins(repo, triggers))
+        config_causes.extend(inputs.causes(repo, triggers))
         if not changed and not triggers:
             continue
         ui_files_changed.extend(triggers.values())
@@ -624,6 +626,7 @@ def analyze_ui_impact(
         "workspace": str(ws),
         "ui_files_changed": sorted(set(ui_files_changed)),
         "config_problems": config_problems,
+        "config_causes": config_causes,
         "unread": [repo.name for repo in unread],
         "affected_routes": affected,
         "default_capture_routes": default_capture_routes,
@@ -1333,6 +1336,7 @@ def format_ui_routes_text(impact: Mapping[str, Any], specs: Sequence[Mapping[str
         f"{len(cast(list[Any], impact.get('ui_files_changed', [])))} UI file(s) -> "
         f"{len(affected)} affected route(s), {len(traps)} default-view trap(s)",
         *(f"  NOT READ: {name}. What has changed there is missing here." for name in impact.get("unread", ())),
+        *(f"  {cause}" for cause in impact.get("config_causes", ())),
         *(f"  {problem}" for problem in impact.get("config_problems", ())),
     ]
     if affected:
