@@ -153,6 +153,12 @@ def _unconfirmed(entry: Row) -> Row:
     return said
 
 
+def _confirm(entry: Row, own: Mapping[str, str], confirmed: dict[str, str]) -> None:
+    last: dict[str, Row] = entry.get("earlier", {}) | {name: {"tip": oid, "at": entry["at"]} for name, oid in entry.get("tips", {}).items()}
+    entry["earlier"] = {name: last[name] for name, oid in own.items() if name not in confirmed and name in last and last[name]["tip"] == oid}
+    entry.update(ok=True, at=time.time(), tips=confirmed)
+
+
 def _note(local: _Here, entry: Row) -> None:
     before: Row = entry.pop("apart", {})
     known = local.twins | local.followed
@@ -256,13 +262,13 @@ def _visit(config: paths.HarnessPaths, place: Place, repos: Mapping[Path, Path],
                     if missing:
                         _room(repo)
                     used |= bool(missing)
-                    before = len(why)
                     if tips:
                         with _whole(line, repo, row, commits, missing, anew):
                             _move(local, tips, result)
                     known = {name: oid for name, oid in (local.ours | tips).items() if oid}
-                    if known and len(why) == before and key not in answer["unread"] and all(row["tips"].get(name) == oid for name, oid in known.items()):
-                        result["repos"].setdefault(stores[key], {}).update(ok=True, at=time.time(), tips=known)
+                    confirmed = {name: oid for name, oid in known.items() if row["tips"].get(name) == oid}
+                    if confirmed and key not in answer["unread"]:
+                        _confirm(result["repos"].setdefault(stores[key], {"at": 0}), known, confirmed)
                 except _ERRORS as exc:
                     why.append(shared.plain(f"{repo.name}: {exc}"))
             for key, row in answer["lines"].items():
