@@ -22,6 +22,10 @@ _FIELDS: Final = {"provider", "model_index", "model_count", "catalog_at", "usage
 _WINDOW: Final = {"used_pct", "reset_at", "read_at", "pace_pct_hour", "pace_at"}
 
 
+class _Unconfirmed(ValueError):
+    pass
+
+
 def _leased(fd: int) -> tuple[int, ...]:
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1:
@@ -30,7 +34,7 @@ def _leased(fd: int) -> tuple[int, ...]:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
         return _directories.key(info)
-    raise ValueError
+    raise _Unconfirmed
 
 
 @contextmanager
@@ -204,6 +208,8 @@ def read(catalog: Catalog) -> Summary:
         return Summary("current", targets, identity)
     except FileNotFoundError:
         return Summary("missing")
+    except _Unconfirmed:
+        return Summary("unconfirmed")
     except OSError, HarnessError:
         return Summary("unavailable")
     except AttributeError, LookupError, ValueError, TypeError, OverflowError, RecursionError:

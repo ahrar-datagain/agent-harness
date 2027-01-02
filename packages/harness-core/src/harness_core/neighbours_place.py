@@ -25,6 +25,7 @@ from harness_core.machines import AUTO
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import GOES_ON, SETTINGS, World
 from harness_core.paths import HarnessPaths
+from harness_core.roster_contract import task_text
 from harness_core.threads import Address
 
 FRESH_S: Final = 900
@@ -352,6 +353,8 @@ def why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float, 
     said, heard = all_.offers.get(id_, {}), all_.machines[id_][2]
     if id_ != here and now - heard > FRESH_S:
         return f"last heard {neighbours.since(now - heard)} ago"
+    if writing and (why := said.get("trouble")):
+        return why
     if not said:
         return "it says nothing of its room yet"
     if why := match(said, ids)[1]:
@@ -387,7 +390,7 @@ def resources(all_: World, id_: str, now: float) -> str:
     return f"only {disk:g} GiB of disk free" if disk < DISK_GB else ""
 
 
-def _order(repos: Sequence[tuple[str, Path]], named: Sequence[Row], kind: str, now: float) -> Row:
+def _order(repos: Sequence[tuple[str, Path]], named: Sequence[Row], kind: str, now: float, task: str, ticket: str) -> Row:
     from harness_core import consult, roster_advice
 
     because, risky = "You named the kind.", list[str]()
@@ -405,29 +408,29 @@ def _order(repos: Sequence[tuple[str, Path]], named: Sequence[Row], kind: str, n
     try:
         said = roster_advice.order(kind, now)
     except HarnessError as exc:
-        return about | {"not": f"the roster cannot be read ({exc.code})"}
-    return about | {key: said[key] for key in ("critical", "lines", "effort")}
+        return about | {"not": roster_advice.config_reason(exc)}
+    return about | said | {"project": sorted({root for root, _ in repos}), "task": task, "ticket": ticket}
 
 
-def _fits(said: Row, order: Row, now: float) -> tuple[list[tuple[int, float, Row]], dict[str, str]]:
+def _fits(said: Row, order: Row, now: float) -> tuple[list[tuple[float, Row]], dict[str, str]]:
     from harness_core import catalog, places, start_provider
 
     fresh = said.get("fresh", {})
     offered = {(row["providerInstanceId"], catalog.model_line(row["model"])): row for row in fresh.get("named", ())}
     offered |= {(row["providerInstanceId"], line): row for row in fresh.get("readers", ()) for line in row["lines"]}
-    fits: list[tuple[int, float, Row]] = []
+    fits: list[tuple[float, Row]] = []
     nots: dict[str, str] = {}
     lines: list[str] = order["lines"] if said else []
-    for at, selector in enumerate(lines):
+    for selector in sorted(lines):
         instance, _, line = selector.partition("/")
         row = offered.get((instance, line), {})
         why = places.no_start(said, instance, row.get("model", ""), {}, now, line)
         options = catalog.reader_options({}, order["effort"], row, False) if row else None
         amount = places.used(said, instance, row["model"], now) if row else None
-        if why or options is None or amount is None:
+        if why or options is None or order["effort"] not in options.values() or amount is None:
             nots[selector] = why or f"{selector} does not offer the effort {order['effort']}"
         else:
-            fits.append((at, amount, start_provider.model({"providerInstanceId": instance, "model": row["model"], "options": options})))
+            fits.append((amount, start_provider.model({"providerInstanceId": instance, "model": row["model"], "options": options})))
     return fits, nots
 
 
@@ -442,10 +445,11 @@ def _machines(
     excluded: Mapping[str, str] | None = None,
     pending: Collection[Row] = (),
 ) -> list[Row]:
-    from harness_core import machine_table, places
+    from harness_core import machine_table, places, roster_advice
 
     rows: list[Row] = []
     ranks: dict[str, tuple[Any, ...]] = {}
+    offers: dict[str, list[tuple[places.Rank, roster_advice.Choice, Row]]] = {}
     critical = order is not None and order["critical"]
     ratings = machine_table.by_destination(all_.offers, now)
     counts = places.processor_counts(all_, now, ratings, places.running(all_))
@@ -460,7 +464,7 @@ def _machines(
         nots: dict[str, str] = {}
         if order is not None:
             fits, nots = _fits(said, order, now)
-            providers = {model["instanceId"] for _, _, model in fits}
+            providers = {model["instanceId"] for _, model in fits}
             if not why and not fits:
                 why = order["not"] or "; ".join(dict.fromkeys(nots.values()))
         else:
@@ -475,7 +479,7 @@ def _machines(
                 for provider, slug in options
                 if (amount := places.used(said, provider, slug, now)) is not None and amount < places.FULL
             }
-            fits = [(0, min(able.values()), dict[str, Any]())] if able else []
+            fits = [(min(able.values()), dict[str, Any]())] if able else []
             providers = {key[0] for key in able}
             if not why and not able:
                 why = places.account(said, *options[0], now) if selected else "no model has a current limit with room"
@@ -483,16 +487,14 @@ def _machines(
         state = rating.get("state", "away")
         if not why and (why := places.room(said, rating, counts[id_], promised[id_])):
             state = "full" if state != "away" else state
-        chosen: Row = {}
         if not why:
-            keys: list[tuple[tuple[Any, ...], int, Row]] = []
-            for at, amount, model in fits:
+            for amount, model in fits:
                 rank = places.rank(said, counts[id_], amount, rating=rating, pending=promised[id_])
-                keys.append(((at, rank) if critical else (rank, at), at, model))
-            ranks[id_], first, model = min(keys, key=lambda one: one[0])
-            if order is not None:
-                before = order["lines"][:first]
-                chosen = {"model": model, "before": {line: nots.get(line, "little room left on its account") for line in before}}
+                if order is None:
+                    ranks[id_] = (rank,)
+                else:
+                    choice = roster_advice.Choice(model["instanceId"], model["model"], order["effort"], id_ == here)
+                    offers.setdefault(id_, []).append((rank, choice, model))
         rows.append(
             {
                 "id": id_,
@@ -502,11 +504,22 @@ def _machines(
                 "reason": rating.get("reason", "no current report"),
                 "busy_processors": why == "insufficient processor headroom",
                 "providers": sorted(providers),
-                **chosen,
+                **({"excluded": nots} if order is not None else {}),
                 **{k: said[k] for k in ("busy", "memory", "t3_main", "t3_at", "t3_wal") if k in said},
                 **({"memory": rating["memory_free_gb"]} if "physical" in said and rating.get("memory_free_gb") is not None else {}),
             }
         )
+    if order is not None and offers:
+        evidence = roster_advice.ranking(order, {c for options in offers.values() for _, c, _ in options}, now)
+        for row in rows:
+            id_ = row["id"]
+            for rank, choice, model in offers.get(id_, ()):
+                comparison = evidence[choice]
+                quality = comparison["level"], comparison["draw"], choice.instance, choice.version
+                key = (quality, rank) if critical else (rank, quality)
+                if id_ not in ranks or key < ranks[id_]:
+                    ranks[id_] = key
+                    row.update(model=model, ranking=comparison)
     return sorted(
         rows,
         key=lambda row: (row["id"] not in ranks, ranks.get(row["id"], ()), row["id"]),
@@ -667,12 +680,18 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
     ids = {id_ for id_, _ in repos}
     if not ids:
         raise HarnessError("place_no_project")
-    plain = {key: _plain(asked[key]) for key in ("what", "ticket")}
+    plain = {key: task_text(asked[key]) for key in ("what", "ticket")}
     more: Row = {
         **{"by": os.environ.get("T3CODE_THREAD_ID", "")},
-        "files": _named(ws.resolve(), repos, [*map(_plain, asked["files"])]),
+        "files": _named(ws.resolve(), repos, [*map(task_text, asked["files"])]),
     }
     excluded: dict[str, str] = {}
+    if why := places.trouble(config):
+        refused: Row = {"kind": asked.get("kind", ""), "because": "", "critical": False, "lines": [], "effort": "", "not": why}
+        answer = place(all_, here, ids, plain | more, now, silent, order=refused, pending=pending.values())
+        if answer["answer"] == "unknown":
+            answer["lacks"].append(why)
+        return answer
     places.current(config, all_, here)
     from harness_core import places_linked
 
@@ -699,7 +718,7 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
                 writers[machine] = start_provider.model(target)
             else:
                 excluded.setdefault(machine, f"waiting for an eligible {wish.provider} writer")
-    order = None if active else _order(repos, more["files"], asked.get("kind", ""), now)
+    order = None if active else _order(repos, more["files"], asked.get("kind", ""), now, plain["what"], plain["ticket"])
     answer = place(
         all_,
         here,
@@ -724,10 +743,6 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
         if project and wish.covers(project["repos"]) and (target := places.writer(offer_, wish.provider, now, required=wish.required)):
             start["modelSelection"] = start_provider.model(target)
     return answer
-
-
-def _plain(text: str) -> str:
-    return "".join(c for c in " ".join(text.split()) if c.isprintable())
 
 
 def _line(one: Row, now: float) -> str:
@@ -756,10 +771,10 @@ def _chosen(order: Row, able: Sequence[Row], start: Row) -> list[str]:
         why = f": {order['not']}" if order["not"] else f" for {order['kind']} work. {order['because']} Each machine says above why not"
         return [f"No model was chosen{why}. A launch without `modelSelection` takes the caller's provider, so there is no call to copy here."]
     row = next((row for row in able if row["id"] == start["environmentId"]), able[0])
-    first = "The model counts before the load of a machine." if order["critical"] else "The room of a machine counts before the model."
-    out = [f"Model for {order['kind']} work: {_model(row['model'])}. {order['because']} {first}"]
-    if before := row["before"]:
-        out.append(f"Before it in the roster order, on {row['name']}: {'; '.join(f'{line} ({why})' for line, why in before.items())}.")
+    first = "model before load" if order["critical"] else "room before model"
+    out = [f"Model for {order['kind']} work · {_model(row['model'])} · {row['ranking']['reason']} · {first}. {order['because']}"]
+    if excluded := row["excluded"]:
+        out.append(f"Excluded on {row['name']} · " + " · ".join(f"{line} ({why})" for line, why in excluded.items()))
     return out
 
 
@@ -767,6 +782,7 @@ def render(answer: Row, now: float) -> str:
     asked: Row = answer["asked"]
     lacks, held, start = answer["lacks"], answer["held"], answer["start"]
     machines = {row["id"]: row for row in answer["machines"]}
+    warnings = answer.get("order", {}).get("benchmark_warnings", [])
     if answer["answer"] == "unknown":
         why = "; ".join(lacks) or "a title alone does not say it"
         out = [f"I don't know who holds it: {why}."]
@@ -775,8 +791,9 @@ def render(answer: Row, now: float) -> str:
             out += [f"  * {_line(one, now)}: {_way(one)}" for one in answer["near"]]
         if not asked["files"] or any(one["like"] != 1 for one in asked["files"]):
             out.append('Ask again with the files: `harness work place "…" --files PATH …`')
-        return "\n".join(out)
+        return "\n".join([*out, *warnings])
     out = [f"Others may be missing here: {'; '.join(lacks)}."] if lacks else []
+    out.extend(warnings)
     for n, one in enumerate(held):
         out.append(f"{_line(one, now)} {_changes(one, asked)}.")
         first = "Give it this work, or agree on the split first: "

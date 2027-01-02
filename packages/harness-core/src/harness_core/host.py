@@ -1,5 +1,6 @@
 import math
 import os
+import re
 import stat
 import tomllib
 from pathlib import Path
@@ -37,28 +38,31 @@ def settings(config: paths.HarnessPaths) -> dict[str, Any]:
         return {}
     try:
         found = tomllib.loads(raw.decode("utf-8"))
-    except UnicodeDecodeError, tomllib.TOMLDecodeError:
+    except tomllib.TOMLDecodeError as exc:
+        raise _invalid("not_readable_as_toml", key=f"line.{exc.lineno}") from None
+    except UnicodeDecodeError, RecursionError:
         raise _invalid("not_readable_as_toml") from None
-    if found.keys() - set(PARTS):
-        raise _invalid("unknown_part", known=".".join(PARTS))
+    if extra := found.keys() - set(PARTS):
+        raise _invalid("unknown_part", key=min(extra), known=".".join(PARTS))
     listener: object = found.get("listener", {})
     if not isinstance(listener, dict) or type(cast(dict[str, object], listener).get("light", False)) is not bool:
-        raise _invalid("listener_light_must_be_boolean")
+        raise _invalid("listener_light_must_be_boolean", key="listener.light")
     moves: object = found.get("moves", {})
     if not isinstance(moves, dict) or set(cast(dict[str, object], moves)) - {ONLY_READERS_TO}:
-        raise _invalid("moves_knows_only", known=ONLY_READERS_TO)
+        key = f"moves.{min(set(cast(dict[str, object], moves)) - {ONLY_READERS_TO})}" if isinstance(moves, dict) else "moves"
+        raise _invalid("moves_knows_only", key=key, known=ONLY_READERS_TO)
     to: object = cast(dict[str, object], moves).get(ONLY_READERS_TO, [])
     if not isinstance(to, list) or any(x not in PROVIDERS for x in cast(list[object], to)):
-        raise _invalid("only_readers_to_needs_a_list_of_providers", known=".".join(PROVIDERS))
+        raise _invalid("only_readers_to_needs_a_list_of_providers", key=f"moves.{ONLY_READERS_TO}", known=".".join(PROVIDERS))
     commands: object = cast(dict[str, object], listener).get("run", {})
     if not isinstance(commands, dict) or any(
         not root.startswith(("/", "~/")) or not isinstance(text, str) or not text.strip() or "\n" in text or "\r" in text
         for root, text in cast(dict[str, object], commands).items()
     ):
-        raise _invalid("listener_run_needs_project_paths_and_one_line_commands")
+        raise _invalid("listener_run_needs_project_paths_and_one_line_commands", key="listener.run")
     checks: object = cast(dict[str, object], listener).get("checks", {})
     if not isinstance(checks, dict) or any(not root.startswith(("/", "~/")) or not _check(entry) for root, entry in cast(dict[str, object], checks).items()):
-        raise _invalid("listener_checks_need_project_paths_and_a_command_or_tools")
+        raise _invalid("listener_checks_need_project_paths_and_a_command_or_tools", key="listener.checks")
     return found
 
 
@@ -175,6 +179,18 @@ def read(path: Path) -> bytes | None:
 
 def _invalid(reason: str, **more: str) -> HarnessError:
     return HarnessError("host_settings_invalid", detail={"reason": reason, **more})
+
+
+def setting_error(file: str, key: object = "", reason: object = "") -> str:
+    if reason in ("not_a_plain_file", "not_readable"):
+        return f"{file} cannot be read as a regular file"
+    if reason == "wrong_owner":
+        return f"{file} has the wrong owner"
+    if isinstance(key, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", key):
+        if key.startswith("line.") and key[5:].isdigit():
+            return f"{file} has invalid TOML on line {key[5:]}"
+        return f"{key} in {file} is invalid"
+    return f"{file} is invalid"
 
 
 def trouble(config: paths.HarnessPaths) -> str:

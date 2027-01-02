@@ -131,6 +131,11 @@ def decide(
         return None
     call = cast(Row, given)
     wish = start_provider.Preference() if pinned else start_provider.read(config, now)
+    calls = call.get("threads", []) if tool == BULK else [call]
+    if reservation or any(_builds(one, tool) for one in calls):
+        if why := trouble(config, wish=None if pinned else wish):
+            stopped = call | {"threads": [_stopped(one, tool) for one in calls]} if tool == BULK else _stopped(call, tool)
+            return _context(f"{why}. So nothing starts until it is corrected.", updatedInput=stopped)
     if not pinned and tool != BULK and call.get("clientRequestId"):
         from harness_core import start_roles
 
@@ -250,6 +255,8 @@ def _most() -> int:
 
 
 def no_start(said: Row, instance: str, model: str, options: Row, now: float, line: str = "") -> str:
+    if why := said.get("trouble"):
+        return why
     if instance not in said.get("providers", ()):
         return account(said, instance, model, now)
     limits = said.get("capacity", {}).get(instance)
@@ -336,6 +343,8 @@ def no_offer(world: World, machine: str, provider: str, now: float) -> str:
         lacks = "Harness has never had an offer from it. Link it to Harness first"
     elif not 0 <= now - at <= neighbours_place.FRESH_S:
         lacks = f"its last offer is from {day(at)}. Check that Harness runs there and can be reached"
+    elif why := world.offers.get(machine, {}).get("trouble"):
+        return why
     elif not world.offers.get(machine, {}).get("fresh"):
         lacks = "its offer does not say which models it can start. Update Harness there"
     else:
@@ -1349,6 +1358,28 @@ def reserve_research(config: paths.HarnessPaths, world: World, order: Row, now: 
     _reserve(config, world, here, [choice], now, key, request=request, helper=order["tool"] == DELEGATE)
 
 
+def _binding(config: paths.HarnessPaths, wish: start_provider.Preference | None = None) -> str:
+    try:
+        places_files.rules(config)
+    except places_files.InvalidRule as exc:
+        return host.setting_error("host.toml", exc.key)
+    except HarnessError as exc:
+        return host.setting_error("host.toml", exc.detail.get("key"), exc.detail.get("reason"))
+    return (wish or start_provider.read(config, time.time())).trouble
+
+
+def trouble(config: paths.HarnessPaths, *, wish: start_provider.Preference | None = None) -> str:
+    from harness_core import roster_advice
+
+    if why := _binding(config, wish):
+        return why
+    try:
+        roster_advice.validate(config, time.time())
+    except HarnessError as exc:
+        return roster_advice.config_reason(exc)
+    return ""
+
+
 def local_limits(config: paths.HarnessPaths, *, writers: bool = False) -> Row:
     from harness_core import goes_on, limits_read
 
@@ -1366,7 +1397,16 @@ def local_limits(config: paths.HarnessPaths, *, writers: bool = False) -> Row:
     if writers:
         from harness_core import roster_advice
 
-        result["fresh"] = roster_advice.placement_targets(snapshot)
+        result["fresh"] = {}
+        why = _binding(config)
+        if not why:
+            try:
+                result["fresh"] = roster_advice.placement_targets(snapshot)
+            except HarnessError as exc:
+                if exc.code != "roster_config_invalid":
+                    raise
+                why = roster_advice.config_reason(exc)
+        result["trouble"] = why
     return result
 
 
@@ -1418,6 +1458,8 @@ def admit(
     if not reservation or len(reservation) > 80:
         raise Stays("it needs a placement reservation")
     wish = start_provider.read(config, now)
+    if not reading and (why := trouble(config, wish=wish)):
+        raise Stays(why)
     if research is None and wish.all_projects and (reading or not pinned) and target.get("providerInstanceId") != wish.provider:
         raise Stays(f"only {wish.provider} may start automatically here")
     with neighbours.opened(config.state) as db:
@@ -1445,6 +1487,8 @@ def admit(
     if disk < 0:
         raise Stays("the receiving machine cannot measure the backing volume")
     limits = places_linked.native_models(config) if native else local_limits(config, writers=not reading and ("options" in target or writer_target is not None))
+    if not reading and (why := limits.get("trouble")):
+        raise Stays(why)
     if native and (limits.get("environmentId") != native or not _offered(limits, target, now)):
         raise Stays("the native T3 environment or model is unavailable")
     if native and not physical:
@@ -1477,7 +1521,7 @@ def admit(
             raise Stays("no research model is available")
     if writer_target is not None and (why := fitting(said, writer_target, now, swaps=False)[1]):
         raise Stays(why)
-    if not reading and "options" in target and target not in said["fresh"]["writer"] and not _offered(said, target, now):
+    if not reading and "options" in target and target not in said["fresh"].get("writer", ()) and not _offered(said, target, now):
         raise Stays("the receiving machine no longer offers this writer")
     if why := account(
         said,

@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from harness_core import catalog, public_resets, roster_advice
 from harness_core.catalog import Report
 from harness_core.errors import HarnessError
-from harness_core.roster_contract import KINDS
+from harness_core.roster_contract import KINDS, task_text
 
 from . import roster_runs, roster_versions
 from .roster_runs import age
@@ -100,7 +100,8 @@ def _local_usage(entry: Report) -> None:
     if not (usage := entry.get("local_usage")):
         return
     if not usage.get("windows"):
-        print(f"    Local usage {usage['status']}.")
+        status = "not confirmed at the moment" if usage["status"] == "unconfirmed" else usage["status"]
+        print(f"    Local usage {status}.")
         return
     details = [f"{window['used_pct']:g}% used, resets {window['reset_at']}" for window in usage["windows"]]
     pace = usage["pace_pct_hour"]
@@ -120,21 +121,35 @@ def _advice(result: Report) -> None:
     for warning in result["warnings"]:
         print("Warning:", warning)
     for entry in result["candidates"]:
-        mark = "Recommended" if result["recommended"] == entry["selector"] else "Eligible" if entry["eligible"] else "Excluded"
-        detail = entry["target"]["model"] + _version(entry) if entry["ok"] else f"{entry['code']} · {entry['hint']}"
+        mark = "Eligible" if entry["eligible"] else "Excluded"
+        if entry["selector"] in result["tied"]:
+            mark = "Tied"
+        if result["recommended"] == entry["selector"]:
+            mark = "Recommended"
+        detail = f"{entry['target']['model']}{_version(entry)} {entry['applied_effort']}" if entry["ok"] else f"{entry['code']} · {entry['hint']}"
         print(f"{mark} · {entry['selector']} · {detail} · {entry['capacity']} · {entry['billing_model']}")
         _local_usage(entry)
-        if entry["reason"] == "local_headroom":
-            print("    Equally suitable for this task, with more room at the measured pace.")
+        if mark == "Recommended" or mark == "Excluded" and entry["ok"]:
+            print(f"    {entry['reason']}")
+        if numbers := entry.get("ranking", {}).get("technical"):
+            print(
+                f"    This version here · {numbers['failures']}/{numbers['runs']} technical failures · "
+                f"{numbers['unclassified']} unclassified · {numbers['since']} to {numbers['through']}"
+            )
         for warning in entry.get("warnings", []):
             print("  Warning:", warning)
         if entry["ok"] and result["local_evidence"] == "available":
             _samples(entry, result)
         _facts(entry)
         for prior in entry["priors"]:
-            flags = ", ".join(prior["stale"]) or "current"
+            flags = ", ".join(prior["stale"]).replace("_", " ") or "current"
+            listed = prior.get("listed_as", prior["tested_version"])
+            label = f"{prior['metric']} {prior['score']}"
+            if suite := prior.get("suite"):
+                label = f"{suite} · {prior['population']} · {label}" if not label.startswith(suite) else f"{label} {prior['unit']}"
             print(
-                f"    {prior['metric']} {prior['score']} · {prior['tested_version']} · {prior['tested_effort']} · {prior['tested_harness']} · {prior['observed_at']} · {flags} · {prior['source_url']}"
+                f"    {label} · {listed} · {prior['tested_effort']} · {prior['tested_harness']} · "
+                f"{prior['observed_at']} · review by {prior['review_by']} · {flags} · {prior['source_url']}"
             )
     if result["enabled_instances"]:
         print("Enabled providers · " + ", ".join(result["enabled_instances"]))
@@ -195,6 +210,8 @@ def run(argv: Sequence[str]) -> int:
     )
     parser.add_argument("command", nargs="?", choices=["resolve", "advise"])
     parser.add_argument("--kind", choices=KINDS, help="Task kind for read-only advice")
+    parser.add_argument("--task", help="Title used for work place, to break ties repeatably")
+    parser.add_argument("--ticket", help="Ticket used for work place, if any")
     parser.add_argument("selector", nargs="?", metavar="INSTANCE/LINE")
     parser.add_argument("--effort", metavar="TIER")
     parser.add_argument(
@@ -210,6 +227,10 @@ def run(argv: Sequence[str]) -> int:
         parser.error("--max-age-hours must be a positive integer")
     if args.kind is not None and args.command != "advise":
         parser.error("--kind requires advise")
+    if args.task is not None and (args.command != "advise" or not task_text(args.task)):
+        parser.error("--task requires advise and a nonempty title")
+    if args.ticket is not None and not args.task:
+        parser.error("--ticket requires --task")
     if args.command == "resolve":
         instance, _, line = (args.selector or "").partition("/")
         if not catalog.valid_selector(instance, line, args.effort):
@@ -223,7 +244,7 @@ def run(argv: Sequence[str]) -> int:
         snapshot = catalog.Catalog(max_age_hours=args.max_age_hours)
         try:
             advice = roster_advice.Advice(snapshot)
-            result = advice.advise(args.kind) if args.kind else advice.inventory()
+            result = advice.advise(args.kind, task=args.task or "", ticket=args.ticket or "") if args.kind else advice.inventory()
         except HarnessError as exc:
             if exc.code != "roster_config_invalid":
                 raise

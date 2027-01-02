@@ -18,6 +18,7 @@ class Preference(NamedTuple):
     project: str = ""
     required: bool = False
     all_projects: bool = False
+    trouble: str = ""
 
     def covers(self, roots: Collection[str]) -> bool:
         return self.all_projects or (bool(roots) and self.repos.issuperset(roots))
@@ -37,6 +38,7 @@ class Preference(NamedTuple):
 
 
 def read(config: paths.HarnessPaths, now: float) -> Preference:
+    binding, key = True, ""
     try:
         file = config.config / "starts.toml"
         try:
@@ -49,16 +51,33 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
             return Preference()
         from harness_core import limits_read
 
-        data = tomllib.loads(raw.decode())
+        text = raw.decode()
+        binding = bool(re.search(r"""(?m)^[ \t]*["']?all_projects["']?(?=\s|=|$)""", text))
+        data = tomllib.loads(text)
         if not data:
             return Preference()
         projects = data.get("repos")
+        binding = binding or "all_projects" in data or (isinstance(projects, dict) and "all_projects" in projects)
         if isinstance(projects, dict) and ("provider" in projects or "until" in projects):
-            return Preference(warning="Ignoring invalid starts.toml. Put provider and until above [repos].")
-        provider, until = data.pop("provider"), data.pop("until")
-        if provider not in limits_read.PROVIDERS or not isinstance(until, datetime) or until.utcoffset() is None:
+            return Preference(
+                warning="Ignoring invalid starts.toml. Put provider and until above [repos].",
+                trouble=host.setting_error(file.name, "repos.provider" if "provider" in projects else "repos.until") if binding else "",
+            )
+        key = "provider"
+        provider = data.pop(key)
+        if provider not in limits_read.PROVIDERS:
             raise ValueError
-        if data.get("all_projects") is True and len(data) == 1:
+        key = "until"
+        until = data.pop(key)
+        if not isinstance(until, datetime) or until.utcoffset() is None:
+            raise ValueError
+        if binding:
+            if data.get("all_projects") is not True:
+                key = "all_projects"
+                raise ValueError
+            if len(data) != 1:
+                key = min(data.keys() - {"all_projects"})
+                raise ValueError
             if now >= until.timestamp():
                 return Preference()
             return Preference(provider=provider, until=until, project="all projects", required=True, all_projects=True)
@@ -87,9 +106,13 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
         ValueError,
         OverflowError,
         RecursionError,
-    ):
+    ) as exc:
+        if isinstance(exc, tomllib.TOMLDecodeError):
+            key = f"line.{exc.lineno}"
+        reason = "not_readable" if isinstance(exc, (HarnessError, OSError, UnicodeDecodeError)) else ""
         return Preference(
-            warning="Ignoring invalid starts.toml. Set provider and until with a UTC offset. Use all_projects = true, [repos] or a single repo with an optional project name."
+            warning="Ignoring invalid starts.toml. Set provider and until with a UTC offset. Use all_projects = true, [repos] or a single repo with an optional project name.",
+            trouble=host.setting_error("starts.toml", key, reason) if binding else "",
         )
 
 

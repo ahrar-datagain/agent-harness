@@ -1,13 +1,12 @@
-# The model for new work
+# Choosing a model
 
-`harness work place` prints its choice as `modelSelection`. Without it T3 uses the caller's provider.
-For `hard_change`, `plan_challenge` and `audit` the roster order counts before machine load.
-Files under `review.high_risk_paths` are `hard_change`.
+If you name a model or machine, Harness uses it or starts nothing. Otherwise it chooses.
 
-## A temporary provider for new work
+`harness work place` puts evidence before load for `hard_change` (including `review.high_risk_paths`), `audit` and `plan_challenge`. In `roster-facts.toml`, `prefer_proven` favors scores within tolerance of the best over unrated models.
 
-Where rules originate, write `~/.config/agent-harness/starts.toml` and [distribute it](everywhere.md).
-`provider` is `claudeAgent`, `codex` or `antigravity`.
+`harness roster advise --kind writer` shows ties. Repeat with `--task TITLE` and optional `--ticket KEY`.
+
+[Distribute](everywhere.md) `~/.config/agent-harness/starts.toml` with `codex`, `claudeAgent` or `antigravity`. Clear with a comment.
 
 ```toml
 provider = "NAME"
@@ -17,5 +16,4 @@ until = 2027-02-01T00:00:00Z
 "ROOT" = "Acme"
 ```
 
-Take `ROOT` from `git rev-list --first-parent --max-parents=0 HEAD` and list every repository of the project.
-For no preference leave only a comment in the file. Deleting it leaves copies active.
+List each root from `git rev-list --first-parent --max-parents=0 HEAD`.
