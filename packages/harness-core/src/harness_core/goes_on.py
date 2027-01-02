@@ -767,7 +767,9 @@ def _selection_reader(review_return: bool) -> AbstractContextManager[sqlite3.Con
 def limits(*, review_return: bool = False) -> dict[tuple[str, str], tuple[float, float]]:
     from harness_core.catalog import version_key
 
-    with _selection_reader(review_return) as db:
+    tables, index = {name: _COLUMNS[name] for name in (_RUNS, _ITEMS)}, _ITEMS + "_usage_limit_idx"
+    narrow = t3_runs.table_reader(tables, {index: _INDEXES[index]}, functions=_FUNCTIONS)
+    with _selection_reader(review_return) if review_return else narrow as db:
         return {(str(by), version_key(str(model))): (_seconds(at), _seconds(reset)) for by, model, at, reset in db.execute(_EMPTY)}
 
 

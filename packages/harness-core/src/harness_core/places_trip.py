@@ -442,6 +442,7 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
             reading=reading,
             continuing=continuing,
             pinned=asked.get("pinned") is True,
+            writer_target=asked.get("writer"),
             research=research,
             helper=asked.get("v") == HELPER or (asked.get("v") == ROOT and asked.get("helper") is True),
             allow_busy=asked.get("allow_busy") is True,

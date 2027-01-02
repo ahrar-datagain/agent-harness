@@ -50,6 +50,8 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
         from harness_core import limits_read
 
         data = tomllib.loads(raw.decode())
+        if not data:
+            return Preference()
         projects = data.get("repos")
         if isinstance(projects, dict) and ("provider" in projects or "until" in projects):
             return Preference(warning="Ignoring invalid starts.toml. Put provider and until above [repos].")
@@ -91,6 +93,22 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
         )
 
 
+def reads(call: Row) -> bool:
+    from harness_core import goes_on
+
+    title = str(call.get("title", ""))
+    task = str(call.get("task") or call.get("message") or call.get("prompt") or "")
+    return bool(
+        call.get("reviewPullRequest")
+        or call.get("role") == "review"
+        or goes_on.reads(title)
+        or title.lower().startswith("second opinion")
+        or task.startswith(("# Review Brief", "# Second Opinion Brief"))
+        or goes_on.reads(task.partition("\n")[0])
+        or task.lstrip().startswith("[reading ")
+    )
+
+
 def for_call(wish: Preference, call: Row, inherited: str = "", *, pinned: bool = False) -> Preference:
     if pinned:
         return Preference()
@@ -100,16 +118,7 @@ def for_call(wish: Preference, call: Row, inherited: str = "", *, pinned: bool =
 
     title = str(call.get("title", ""))
     task = str(call.get("task") or call.get("message") or call.get("prompt") or "")
-    if (
-        call.get("reviewPullRequest")
-        or call.get("role") == "review"
-        or goes_on.reads(title)
-        or goes_on.stays(title)
-        or title.lower().startswith("second opinion")
-        or task.startswith(("# Review Brief", "# Second Opinion Brief"))
-        or goes_on.reads(task.partition("\n")[0])
-        or task.lstrip().startswith("[reading ")
-    ):
+    if reads(call) or goes_on.stays(title):
         return Preference()
     for match in re.finditer(
         r"(?im)(?:^|(?<=[.!?])[ \t])[ \t]*(?:(?:[-*+•]|\d+[.)])[ \t]+)?"

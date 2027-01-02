@@ -6,17 +6,28 @@ from typing import Final
 
 from harness_core import neighbours, neighbours_place, paths
 from harness_core.errors import HarnessError
+from harness_core.roster_contract import KINDS
 
 from . import radar as radar_cli
 
 ABOUT: Final = (
-    "Ask this before you open a thread: who already changes these files or has the ticket, which machine has room, and"
-    " the finished call. It starts nothing and keeps nothing."
+    "Ask this before you open a thread: who already changes these files or has the ticket, which machine has room, which"
+    " model the roster gives this work, and the finished call. It starts nothing and keeps nothing."
 )
 _SAID: Final = {
     "place_no_list": "The list of who works where is not there yet. The next edit or turn of a T3 thread on this machine makes it.",
     "place_no_project": "There is no repository with a commit here. Ask from the folder of the project, or name it with --workspace.",
 }
+
+
+def _kind(said: str) -> str:
+    from harness_core.roster_advice import READING
+
+    if said in READING:
+        raise argparse.ArgumentTypeError("a review follows the project's review policy, so ask `harness consult` for it")
+    if said not in KINDS:
+        raise argparse.ArgumentTypeError(f"choose from {', '.join(one for one in KINDS if one not in READING)}")
+    return said
 
 
 def arguments(cli: argparse.ArgumentParser) -> None:
@@ -34,6 +45,12 @@ def arguments(cli: argparse.ArgumentParser) -> None:
         default=[],
         metavar="PATH",
         help="files or folders it will change, as far as you know, also with commas. Without them nobody can say much",
+    )
+    cli.add_argument(
+        "--kind",
+        type=_kind,
+        help="the kind of work, such as hard_change or docs, for the order of models."
+        " Without it hard_change if a file matches review.high_risk_paths, else writer",
     )
 
 
@@ -63,7 +80,7 @@ def vault_check(as_json: bool) -> int:
 def run(opts: argparse.Namespace, ws: Path, as_json: bool, named: Path | None = None) -> int:
     files = [one for said in opts.files for one in said.split(",") if one.strip()]
     files = radar_cli.names_typed(ws, files, named)
-    asked = {"what": opts.what, "ticket": opts.ticket, "files": files}
+    asked = {"what": opts.what, "ticket": opts.ticket, "files": files, "kind": opts.kind or ""}
     try:
         answer = neighbours_place.ask(paths.resolve(), ws, asked)
     except neighbours.broken() as exc:

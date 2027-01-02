@@ -1,26 +1,21 @@
-# A temporary provider for new work
+# The model for new work
 
-On the machine that distributes rules, set `~/.config/agent-harness/starts.toml`.
-Use the full result of `git rev-list --first-parent --max-parents=0 HEAD` for every repository in the project.
-One unlisted repository leaves the usual provider choices in effect.
+`harness work place` prints its choice as `modelSelection`. Without it T3 uses the caller's provider.
+For `hard_change`, `plan_challenge` and `audit` the roster order counts before machine load.
+Files under `review.high_risk_paths` are `hard_change`.
+
+## A temporary provider for new work
+
+Where rules originate, write `~/.config/agent-harness/starts.toml` and [distribute it](everywhere.md).
+`provider` is `claudeAgent`, `codex` or `antigravity`.
 
 ```toml
-provider = "codex"
-until = 2027-01-02T00:00:00+05:30
+provider = "NAME"
+until = 2027-02-01T00:00:00Z
 
 [repos]
-"1234567890abcdef1234567890abcdef12345678" = "Acme"
+"ROOT" = "Acme"
 ```
 
-Before `[end]` in `everywhere.toml`, add this once.
-
-```toml
-[[row]]
-id = "starts"
-what = "Provider for new work"
-file = "~/.config/agent-harness/starts.toml"
-same = true
-```
-
-To cancel early, distribute a past expiry. Deleting the source leaves copies active.
-Check each checkout with `harness roster advise --kind writer --json`.
+Take `ROOT` from `git rev-list --first-parent --max-parents=0 HEAD` and list every repository of the project.
+For no preference leave only a comment in the file. Deleting it leaves copies active.

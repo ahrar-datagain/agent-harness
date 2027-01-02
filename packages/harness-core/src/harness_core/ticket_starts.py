@@ -273,7 +273,10 @@ def begins(state: Path, said: Row) -> Row:
             return wait
     try:
         places.confirm_ticket(config, new.order, new.model, now, said.get("physical"))
-    except (places_files.Stays, *neighbours.broken()):
+    except places_files.Stays as no:
+        why = f"The chosen machine cannot start it now ({str(no).rstrip('.')}). It will try again."
+        return {"ok": True, "how": "later", "why": why, "unavailable": True}
+    except neighbours.broken():
         return {"ok": True, "how": "later", "why": "Harness could not confirm enough capacity on the selected machine. It will try again.", "unavailable": True}
     with desk.writing(state) as db:
         row = (new.thread, "\t".join(desk.address(*lead)) if lead else "", now)
@@ -1175,8 +1178,11 @@ class Starts:
         try:
             machine = here
             if here not in found:
-                machine, model = places.remote_project(self.config, all_, here, found, model, now, provider, reservation=f"harness:ticket:{number}")
-        except (places_files.Stays, *neighbours.broken()):
+                order = f"harness:ticket:{number}"
+                machine, model = places.remote_project(self.config, all_, here, found, model, now, provider, pinned=pinned, reservation=order)
+        except places_files.Stays as no:
+            return {}, threads.one_line(no, 600)
+        except neighbours.broken():
             return {}, "Harness could not confirm a writer for this ticket. It will try again."
         project = found[machine]
         base, server = project["base"], project["server"]
@@ -1217,9 +1223,13 @@ class Starts:
         elif retry:
             repos = self.repos(key.rpartition("-")[0])
             model = self._model(its, leads_of(self.world, repos))
+            offer = self.offers().offers.get(row["machine"], {})
             if not its.model and wish.covers(repos):
-                offer = self.offers().offers.get(row["machine"], {})
                 if target := places.writer(offer, wish.provider, now, model.get("instanceId", "")):
+                    model = start_provider.model(target)
+            elif wanted := start_provider.requested({"modelSelection": model}, False):
+                target, _ = places.fitting(offer, wanted, now, swaps=not its.model)
+                if target and target != wanted:
                     model = start_provider.model(target)
         if not model:
             self.waits(key, _NO_WRITER)
